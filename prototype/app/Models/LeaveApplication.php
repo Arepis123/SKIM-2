@@ -1,0 +1,180 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Carbon;
+
+/**
+ * A worker's application for leave to return to their home country. Staff submit it; Management approve
+ * or reject it (confirmed by CLAB, 7 Dec 2026). Once approved, CLAB issues a letter for Immigration
+ * (Jabatan Imigresen Malaysia).
+ */
+class LeaveApplication extends Model
+{
+    protected $guarded = [];
+
+    /** Leave rules and reasons confirmed by CLAB (6 Dec 2026); maximum raised from 30 to 60 days. */
+    public const MAX_DAYS = 60;
+
+    public const REASONS = ['Annual home leave', 'Family emergency', 'Death in the family', 'Wedding', 'Medical treatment', 'Others'];
+
+    /**
+     * How the worker leaves Malaysia, and the exit points (airports, ferry terminals, land checkpoints)
+     * in Peninsular Malaysia for each. Any terminal may be used (confirmed by CLAB, 6 Dec 2026).
+     */
+    public const TRANSPORTS = [
+        'flight' => ['label' => 'Flight', 'exit_points' => [
+            'Kuala Lumpur International Airport, Terminal 1',
+            'Kuala Lumpur International Airport, Terminal 2',
+            'Penang International Airport',
+            'Senai International Airport, Johor',
+            'Langkawi International Airport',
+            'Sultan Abdul Aziz Shah Airport, Subang',
+        ]],
+        'ferry' => ['label' => 'Ferry', 'exit_points' => [
+            'Port Klang Ferry Terminal',
+            'Melaka International Ferry Terminal',
+            'Stulang Laut Ferry Terminal, Johor Bahru',
+            'Puteri Harbour International Ferry Terminal, Johor',
+            'Pasir Gudang Ferry Terminal',
+        ]],
+        'land' => ['label' => 'Land', 'exit_points' => [
+            'Sultan Iskandar Building CIQ, Johor Bahru',
+            'Sultan Abu Bakar CIQ, Tanjung Kupang',
+            'Bukit Kayu Hitam, Kedah',
+            'Padang Besar, Perlis',
+            'Rantau Panjang, Kelantan',
+            'Pengkalan Hulu, Perak',
+        ]],
+    ];
+
+    /** Shown status: stored status plus where an approved leave is in time. */
+    public const STATUSES = [
+        'pending' => ['label' => 'Pending approval', 'color' => 'amber'],
+        'approved' => ['label' => 'Approved', 'color' => 'blue'],
+        'on_leave' => ['label' => 'On leave', 'color' => 'teal'],
+        'overdue' => ['label' => 'Not returned', 'color' => 'red'],
+        'returned' => ['label' => 'Returned', 'color' => 'green'],
+        'rejected' => ['label' => 'Rejected', 'color' => 'zinc'],
+        'cancelled' => ['label' => 'Cancelled', 'color' => 'zinc'],
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'leave_from' => 'date',
+            'return_by' => 'date',
+            'returned_at' => 'date',
+            'applied_at' => 'datetime',
+            'decided_at' => 'datetime',
+        ];
+    }
+
+    public function transportLabel(): ?string
+    {
+        return self::TRANSPORTS[$this->transport]['label'] ?? null;
+    }
+
+    /** Only pending applications can be edited; once decided, the letter depends on them. */
+    public function canEdit(): bool
+    {
+        return $this->status === 'pending';
+    }
+
+    /** Leave that hasn't started can still be cancelled. */
+    public function canCancel(): bool
+    {
+        return in_array($this->status(), ['pending', 'approved'], true);
+    }
+
+    /** The worker has left (or should be back): CLAB records the return. */
+    public function canMarkReturned(): bool
+    {
+        return in_array($this->status(), ['on_leave', 'overdue'], true);
+    }
+
+    public function hasLetter(): bool
+    {
+        return in_array($this->status(), ['approved', 'on_leave', 'overdue', 'returned'], true);
+    }
+
+    /** The request to Management (the latest, if it was ever sent again). */
+    public function approvalRequest(): MorphOne
+    {
+        return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
+    }
+
+    public function worker(): BelongsTo
+    {
+        return $this->belongsTo(Worker::class);
+    }
+
+    public function contractor(): BelongsTo
+    {
+        return $this->belongsTo(Contractor::class);
+    }
+
+    public function status(): string
+    {
+        if ($this->status !== 'approved') {
+            return $this->status;
+        }
+
+        return match (true) {
+            $this->returned_at !== null => 'returned',
+            $this->return_by->lt(today()) => 'overdue',
+            $this->leave_from->lte(today()) => 'on_leave',
+            default => 'approved',
+        };
+    }
+
+    public function statusLabel(): string
+    {
+        return self::STATUSES[$this->status()]['label'];
+    }
+
+    public function statusColor(): string
+    {
+        return self::STATUSES[$this->status()]['color'];
+    }
+
+    public function days(): int
+    {
+        return (int) $this->leave_from->diffInDays($this->return_by) + 1;
+    }
+
+    /** LV-2612-00001, given when the application is made; the Immigration letter uses it too. */
+    public function assignReferenceNo(?Carbon $on = null): void
+    {
+        $prefix = 'LV-'.($on ?? now())->format('ym').'-';
+        $last = static::where('reference_no', 'like', $prefix.'%')->max('reference_no');
+        $next = $last ? (int) substr($last, -5) + 1 : 1;
+
+        $this->update(['reference_no' => $prefix.str_pad((string) $next, 5, '0', STR_PAD_LEFT)]);
+    }
+
+    /**
+     * Why $worker can't take leave from $from to $returnBy, or null when it can.
+     * The worker must be active, the leave at most MAX_DAYS, the permit and passport valid until the
+     * return date (to re-enter Malaysia), and no other pending or approved leave may overlap.
+     */
+    public static function problemFor(Worker $worker, Carbon $from, Carbon $returnBy, ?int $ignoreId = null): ?string
+    {
+        $days = (int) $from->diffInDays($returnBy) + 1;
+
+        return match (true) {
+            $worker->status !== 'active' => "The worker is not active ({$worker->substatusLabel()}).",
+            $returnBy->lt($from) => 'The return date must be on or after the leave date.',
+            $days > self::MAX_DAYS => 'Leave can be at most '.self::MAX_DAYS." days (this is {$days}).",
+            ! $worker->permit_expires_at || $worker->permit_expires_at->lt($returnBy) => 'The work permit expires on '.($worker->permit_expires_at?->format('d M Y') ?? '—').', before the return date. Renew it first.',
+            ! $worker->passport_expires_at || $worker->passport_expires_at->lt($returnBy) => 'The passport expires on '.($worker->passport_expires_at?->format('d M Y') ?? '—').', before the return date.',
+            static::where('worker_id', $worker->id)->whereIn('status', ['pending', 'approved'])->whereNull('returned_at')
+                ->when($ignoreId, fn ($q) => $q->whereKeyNot($ignoreId))
+                ->whereDate('leave_from', '<=', $returnBy)->whereDate('return_by', '>=', $from)->exists() => 'The worker already has a leave application for these dates.',
+            default => null,
+        };
+    }
+}

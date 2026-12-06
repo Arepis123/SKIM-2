@@ -1,0 +1,265 @@
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\Contractor;
+use App\Models\LocalTransfer;
+use App\Models\Worker;
+use App\Models\WorkerDocument;
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Carbon;
+
+/**
+ * Worker details for every sample worker: biodata, next of kin, pay and contributions, skill and
+ * compliance, employment terms, employer history (some moved by a local transfer) and documents.
+ * Runs after OperationsSeeder so transfers can be linked to the workers they moved.
+ */
+class WorkerProfileSeeder extends Seeder
+{
+    private const STAFF = ['Aida Kamaruddin', 'Chong Mei Ling', 'Faizal Rahim', 'Lim Siew Peng', 'Farhana Zainal'];
+
+    /** Towns for place of birth and passport issue, per nationality. */
+    private const TOWNS = [
+        'Indonesia' => ['Medan', 'Pematang Siantar', 'Surabaya', 'Semarang', 'Mataram', 'Lombok Timur', 'Kupang'],
+        'Bangladesh' => ['Dhaka', 'Comilla', 'Chittagong', 'Sylhet', 'Tangail', 'Mymensingh'],
+        'Nepal' => ['Kathmandu', 'Pokhara', 'Butwal', 'Dhanusha', 'Morang'],
+        'Myanmar' => ['Yangon', 'Mandalay', 'Mawlamyine', 'Bago'],
+        'India' => ['Chennai', 'Tiruchirappalli', 'Madurai', 'Hyderabad'],
+        'Vietnam' => ['Hanoi', 'Nghe An', 'Thanh Hoa', 'Ha Tinh'],
+    ];
+
+    /** Given names for next of kin (the family name is the worker's). */
+    private const KIN = [
+        'Indonesia' => ['Saut', 'Sri', 'Siti', 'Bambang', 'Dewi', 'Sutrisno'],
+        'Bangladesh' => ['Md. Abul', 'Rokeya', 'Nasima', 'Md. Habib', 'Shirin'],
+        'Nepal' => ['Man Bahadur', 'Sita', 'Kamala', 'Gopal', 'Laxmi'],
+        'Myanmar' => ['Aye', 'Khin', 'Thein', 'Mya'],
+        'India' => ['Murugan', 'Lakshmi', 'Selvi', 'Rajan'],
+        'Vietnam' => ['Thi Lan', 'Van Hai', 'Thi Hoa', 'Van Minh'],
+    ];
+
+    private const RELATIONSHIPS = ['Father', 'Father', 'Mother', 'Wife', 'Wife', 'Brother', 'Sister'];
+
+    private const BANKS = ['Maybank', 'CIMB Bank', 'Bank Islam', 'RHB Bank', 'BSN', 'Bank Rakyat'];
+
+    /** Sample recruitment agencies in each source country (fictional). */
+    private const RECRUITERS = [
+        'Indonesia' => ['PT Karya Nusa Mandiri', 'PT Sumber Tenaga Sejahtera'],
+        'Bangladesh' => ['Padma Overseas Manpower', 'Green Delta Recruiting'],
+        'Nepal' => ['Annapurna Manpower Services', 'Sagarmatha Overseas'],
+        'Myanmar' => ['Golden Delta Employment'],
+        'India' => ['Coromandel Overseas Placement'],
+        'Vietnam' => ['Song Hong Labour Supply'],
+    ];
+
+    private const STREETS = ['Jalan Abdullah', 'Jalan Perindustrian', 'Jalan Kenanga', 'Jalan Sentosa', 'Jalan Bunga Raya', 'Jalan Merdeka', 'Jalan Hang Tuah'];
+
+    private const AREAS = ['Taman Sri Jaya', 'Taman Desa Indah', 'Kampung Baru', 'Taman Perindustrian', 'Taman Bukit Permai', 'Pekan Jabi'];
+
+    /** Local transfers already linked to workers: id => workers moved. */
+    private array $transferUse = [];
+
+    /** Running number for transfers created here (LT-YYMM-9xxxx, clear of OperationsSeeder's numbers). */
+    private int $newTransfers = 0;
+
+    public function run(): void
+    {
+        $contractors = Contractor::whereIn('status', ['active', 'suspended'])->get()->keyBy('id');
+        $transfers = LocalTransfer::where('status', 'completed')->orderBy('completed_at')->get()->groupBy('to_contractor_id');
+
+        Worker::with('contractor')->orderBy('id')->each(function (Worker $w) use ($contractors, $transfers) {
+            $this->profile($w);
+            $this->employment($w, $contractors, $transfers);
+            $this->documents($w);
+        });
+    }
+
+    private function pick(array $list): mixed
+    {
+        return $list[array_rand($list)];
+    }
+
+    private function chance(int $percent): bool
+    {
+        return mt_rand(1, 100) <= $percent;
+    }
+
+    private function profile(Worker $w): void
+    {
+        $c = $w->contractor;
+        $entered = $w->entered_at ?? today()->subYears(2);
+        $family = str($w->name)->afterLast(' ')->toString();
+        $trade = $this->chance(55) ? 'GW' : $this->pick(array_keys(Worker::WORK_TRADES));
+        $scc = $trade !== 'GW' && $this->chance(70) || $this->chance(15);
+        $sccAt = $scc ? $this->between($entered, today()->subDays(10)) : null;
+        $greenCardAt = $this->chance(88) ? $this->between($entered, today()->subDays(30)) : null;
+
+        $w->update([
+            'gender' => $this->chance(97) ? 'male' : 'female',
+            'date_of_birth' => today()->subYears(mt_rand(21, 46))->subDays(mt_rand(0, 364)),
+            'place_of_birth' => $this->pick(self::TOWNS[$w->nationality] ?? ['—']),
+            'passport_issue_place' => $this->pick(self::TOWNS[$w->nationality] ?? ['—']),
+            'old_passport_no' => $this->chance(15) ? chr(mt_rand(65, 90)).sprintf('%07d', mt_rand(0, 9999999)) : null,
+            'phone' => sprintf('01%d-%d%06d', mt_rand(0, 9), mt_rand(1, 9), mt_rand(0, 999999)),
+            'address_line1' => $this->chance(40) ? 'Rumah Kongsi, Lot '.mt_rand(1, 400) : 'No. '.mt_rand(1, 120).', '.$this->pick(self::STREETS).' '.mt_rand(1, 12),
+            'address_line2' => $this->pick(self::AREAS),
+            'address_line3' => $c->hq_city,
+            'postcode' => $c->postcode,
+            'state' => $c->state,
+
+            'next_of_kin_name' => $this->pick(self::KIN[$w->nationality] ?? ['—']).' '.$family,
+            'next_of_kin_relationship' => $this->pick(self::RELATIONSHIPS),
+            'next_of_kin_phone' => $this->chance(70) ? '+'.['Indonesia' => '62', 'Bangladesh' => '880', 'Nepal' => '977', 'Myanmar' => '95', 'India' => '91', 'Vietnam' => '84'][$w->nationality].' '.mt_rand(100000000, 999999999) : null,
+
+            'salary' => $this->pick([1700, 1700, 1800, 1900, 2000, 2200, 2500]),
+            'bank_name' => ($bank = $this->chance(72)) ? $this->pick(self::BANKS) : null,
+            'bank_account_no' => $bank ? (string) mt_rand(100000000, 999999999).mt_rand(100, 999) : null,
+            'bank_draft_no' => $this->chance(25) ? 'BD'.mt_rand(100000, 999999) : null,
+            'socso_no' => $this->chance(85) ? $entered->format('Ym').sprintf('%06d', mt_rand(0, 999999)) : null,
+            'kwsp_no' => $this->chance(35) ? (string) mt_rand(10000000, 99999999) : null,
+
+            'work_trade' => $trade,
+            'scc_accredited_at' => $sccAt,
+            'scc_ref_no' => $sccAt ? sprintf('SKK/%s/%s/%05d', $trade, $sccAt->format('Y'), mt_rand(1, 99999)) : null,
+            'green_card_no' => $greenCardAt ? 'GC'.mt_rand(1000000000, 9999999999) : null,
+            'green_card_expires_at' => $greenCardAt?->copy()->addYears(2),
+            'biometric_registered' => $this->chance(90),
+
+            // Contracts run with the permit; a few were never extended on record.
+            'contract_expires_at' => $this->chance(85) ? $w->permit_expires_at : $entered->copy()->addYears(2),
+            'recruiter' => $this->chance(80) ? $this->pick(self::RECRUITERS[$w->nationality] ?? ['—']) : null,
+            'person_in_charge' => $this->pick(self::STAFF),
+            'jtk_submitted' => $jtk = $this->chance(60),
+            'jtk_reference_no' => $jtk ? sprintf('JTK/60K/%s/%05d', $entered->format('Y'), mt_rand(1, 99999)) : null,
+        ]);
+    }
+
+    /**
+     * Every worker starts with a first employer on entry. About 1 in 7 (in Malaysia for over a year)
+     * has since moved by local transfer, once or twice. Working back from the current contractor, each
+     * move uses a completed transfer into that contractor with room for another worker when there is one
+     * (its sending contractor becomes the previous employer), otherwise a new single-worker transfer.
+     */
+    private function employment(Worker $w, $contractors, $transfers): void
+    {
+        $entered = $w->entered_at ?? today()->subYears(2);
+        $moves = $entered->lt(today()->subYear()) && $this->chance(15) ? ($this->chance(20) ? 2 : 1) : 0;
+
+        // [contractor id, started, transfer id] from the current employer back to the first.
+        $chain = [];
+        $to = $w->contractor_id;
+        $before = today()->subDays(20);
+        for ($i = 0; $i < $moves; $i++) {
+            $earliest = $entered->copy()->addMonths(4 * ($moves - $i));
+            if ($earliest->gte($before)) {
+                break;
+            }
+
+            $transfer = ($transfers[$to] ?? collect())->first(fn (LocalTransfer $t) => ($this->transferUse[$t->id] ?? 0) < $t->workers_count
+                && $t->completed_at->between($earliest, $before) && $t->from_contractor_id !== $to);
+            if (! $transfer) {
+                $from = $this->pick($contractors->keys()->reject(fn ($id) => $id === $to)->values()->all());
+                $on = $this->between($earliest, $before);
+                $transfer = LocalTransfer::create([
+                    'from_contractor_id' => $from,
+                    'to_contractor_id' => $to,
+                    'reference_no' => 'LT-'.$on->format('ym').'-9'.sprintf('%04d', ++$this->newTransfers),
+                    'workers_count' => 1,
+                    'status' => 'completed',
+                    'submitted_at' => $on->copy()->subDays(mt_rand(4, 14)),
+                    'completed_at' => $on,
+                ]);
+            }
+            $this->transferUse[$transfer->id] = ($this->transferUse[$transfer->id] ?? 0) + 1;
+
+            $chain[] = [$to, $transfer->completed_at, $transfer->id];
+            $to = $transfer->from_contractor_id;
+            $before = $transfer->completed_at->copy()->subDays(1);
+        }
+        $chain[] = [$to, $entered, null];
+
+        // Oldest first: each employment ends when the next one starts.
+        $chain = array_reverse($chain);
+        foreach ($chain as $i => [$contractorId, $started, $transferId]) {
+            $w->employments()->create([
+                'contractor_id' => $contractorId,
+                'local_transfer_id' => $transferId,
+                'started_at' => $started,
+                'ended_at' => $chain[$i + 1][1] ?? null,
+            ]);
+        }
+    }
+
+    /**
+     * Documents on file, every version kept as the legacy system does: a work permit (PLKS), a photo and
+     * a FOMEMA medical for each year (on entry and at each renewal), each passport, the contract (renewed
+     * every two years), the entry record and visa, and the Green Card and SKK certificate when there is one.
+     * Sample records only: there is no file behind them.
+     */
+    private function documents(Worker $w): void
+    {
+        $entered = $w->entered_at ?? today()->subYears(2);
+        $expires = $w->permit_expires_at ?? today()->addYear();
+
+        // Permit issue dates: yearly back from the current permit's expiry, down to the first one on entry.
+        $issues = [];
+        for ($d = $expires->copy()->subYear(); $d->gt($entered->copy()->addMonths(2)); $d->subYear()) {
+            if ($d->lte(today())) {
+                $issues[] = $d->copy();
+            }
+        }
+        $issues[] = $entered->copy();
+        $issues = array_reverse($issues);
+
+        $rows = [];
+        $add = function (string $type, Carbon $on, ?string $fileNo = null, ?string $description = null) use ($w, &$rows) {
+            $sequence = count(array_filter($rows, fn ($r) => $r['type'] === $type)) + 1;
+            $at = $on->copy()->min(today())->setTime(mt_rand(9, 17), mt_rand(0, 59));
+            $rows[] = [
+                'worker_id' => $w->id, 'type' => $type, 'sequence' => $sequence,
+                'file_name' => WorkerDocument::storedName($w, $type, $sequence, $type === 'photo' || $type === 'green_card' ? 'jpg' : 'pdf'),
+                'original_name' => null, 'file_no' => $fileNo, 'description' => $description,
+                'size' => mt_rand(60, 2400) * 1024, 'path' => null,
+                'uploaded_by' => $this->pick(self::STAFF), 'uploaded_at' => $at, 'created_at' => $at, 'updated_at' => $at,
+            ];
+        };
+
+        $add('passport', $entered->copy()->subDays(mt_rand(2, 20)), $w->old_passport_no ?? $w->passport_no);
+        $add('photo', $entered->copy()->subDays(mt_rand(2, 20)));
+        $add('entry', $entered->copy()->addDays(mt_rand(0, 3)));
+        $add('other', $entered->copy()->subDays(mt_rand(5, 30)), null, 'Visa');
+
+        foreach ($issues as $k => $issued) {
+            $last = $k === count($issues) - 1;
+            $until = $last ? $expires : $issues[$k + 1]->copy()->subDay();
+            $permitNo = $last ? $w->permit_no : sprintf('EP%06d%09d%s%02d', mt_rand(0, 999999), mt_rand(0, 999999999), chr(mt_rand(65, 90)), mt_rand(0, 99));
+
+            if ($k > 0) {
+                $add('photo', $issued->copy()->subDays(mt_rand(3, 15)));
+            }
+            $add('medical', $issued->copy()->subDays(mt_rand(5, 25)));
+            $add('permit', $issued->copy()->addDays(mt_rand(0, 7)), $permitNo, 'Valid until '.$until->format('d M Y'));
+            if ($k % 2 === 0) {
+                $add('contract', $issued->copy()->addDays(mt_rand(0, 10)));
+            }
+            // A renewed passport turns up at one of the renewals.
+            if ($w->old_passport_no && $k === max(1, intdiv(count($issues), 2))) {
+                $add('passport', $issued->copy()->subDays(mt_rand(10, 40)), $w->passport_no);
+            }
+        }
+
+        if ($w->green_card_no) {
+            $add('green_card', $w->green_card_expires_at->copy()->subYears(2));
+        }
+        if ($w->scc_ref_no) {
+            $add('skill', $w->scc_accredited_at);
+        }
+
+        WorkerDocument::insert($rows);
+    }
+
+    private function between(Carbon $from, Carbon $to): Carbon
+    {
+        return $from->gte($to) ? $to->copy() : $from->copy()->addDays(mt_rand(0, (int) $from->diffInDays($to)));
+    }
+}

@@ -1,0 +1,125 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Str;
+
+/**
+ * A document on file for a worker. Every version is kept: a work permit (PLKS) for each year, each
+ * passport, and a new photo with every permit renewal. Versions are numbered per type (PLKS-1, PLKS-2…)
+ * and stored under a name built from the passport no., e.g. E2087904-PLKS-2.pdf.
+ */
+class WorkerDocument extends Model
+{
+    protected $guarded = [];
+
+    /**
+     * Document types, in the order they are listed: label, the code used in stored file names, and
+     * whether a newer upload replaces the older one as current (older versions are kept as history).
+     * Placeholder list until CLAB confirms it.
+     */
+    public const TYPES = [
+        'photo' => ['label' => 'Photo', 'code' => 'PHOTO', 'renews' => true],
+        'permit' => ['label' => 'Work permit (PLKS)', 'code' => 'PLKS', 'renews' => true],
+        'passport' => ['label' => 'Passport', 'code' => 'PASS', 'renews' => true],
+        'contract' => ['label' => 'Employment contract', 'code' => 'CONTRACT', 'renews' => true],
+        'medical' => ['label' => 'Medical (FOMEMA)', 'code' => 'FOMEMA', 'renews' => true],
+        'entry' => ['label' => 'Entry record', 'code' => 'ENTRY', 'renews' => false],
+        'green_card' => ['label' => 'CIDB Green Card', 'code' => 'GC', 'renews' => true],
+        'skill' => ['label' => 'Skill certificate (SKK)', 'code' => 'SKK', 'renews' => false],
+        'other' => ['label' => 'Others', 'code' => 'DOC', 'renews' => false],
+    ];
+
+    /**
+     * Documents filed under Others, suggested when specifying one (staff may still type another).
+     * Confirmed by CLAB (7 Dec 2026); Visa as on the legacy system.
+     */
+    public const OTHER_KINDS = ['Visa', 'Death Certificate', 'Police Report', 'Cancel Permit'];
+
+    /** Types that carry a document number, and the worker field it defaults to. */
+    public const FILE_NO_FIELDS = ['passport' => 'passport_no', 'permit' => 'permit_no'];
+
+    protected function casts(): array
+    {
+        return ['uploaded_at' => 'datetime'];
+    }
+
+    public function worker(): BelongsTo
+    {
+        return $this->belongsTo(Worker::class);
+    }
+
+    public function typeLabel(): string
+    {
+        return self::TYPES[$this->type]['label'] ?? ucfirst($this->type);
+    }
+
+    /** "PLKS-2", as the legacy system lists it. */
+    public function code(): string
+    {
+        return (self::TYPES[$this->type]['code'] ?? 'DOC').'-'.$this->sequence;
+    }
+
+    public function isImage(): bool
+    {
+        return in_array(strtolower(pathinfo($this->file_name, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png', 'webp'], true);
+    }
+
+    public function sizeForHumans(): string
+    {
+        return $this->size >= 1048576
+            ? number_format($this->size / 1048576, 1).' MB'
+            : max(1, round($this->size / 1024)).' KB';
+    }
+
+    public static function nextSequence(Worker $worker, string $type): int
+    {
+        return (int) static::where('worker_id', $worker->id)->where('type', $type)->max('sequence') + 1;
+    }
+
+    /** Stored file name: passport no., type code and version, e.g. E2087904-PLKS-2.pdf. */
+    public static function storedName(Worker $worker, string $type, int $sequence, string $extension): string
+    {
+        return $worker->passport_no.'-'.(self::TYPES[$type]['code'] ?? 'DOC').'-'.$sequence.'.'.strtolower($extension);
+    }
+
+    /**
+     * Best guess at a file's type, and for Others what it is, from the file name
+     * (staff can change both before uploading).
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function guess(string $fileName): array
+    {
+        $name = Str::upper($fileName);
+        $other = match (true) {
+            Str::contains($name, 'VISA') => 'Visa',
+            Str::contains($name, ['DEATH', 'KEMATIAN']) => 'Death Certificate',
+            Str::contains($name, ['POLICE', 'POLIS']) => 'Police Report',
+            Str::contains($name, 'CANCEL') => 'Cancel Permit',
+            default => null,
+        };
+
+        return $other ? ['other', $other] : [self::guessType($fileName), ''];
+    }
+
+    public static function guessType(string $fileName): string
+    {
+        $name = Str::upper($fileName);
+        $image = in_array(strtolower(pathinfo($fileName, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png', 'webp'], true);
+
+        return match (true) {
+            Str::contains($name, ['PLKS', 'PERMIT']) => 'permit',
+            Str::contains($name, ['PASS']) => 'passport',
+            Str::contains($name, ['CONTRACT', 'KONTRAK']) => 'contract',
+            Str::contains($name, ['FOMEMA', 'MEDICAL']) => 'medical',
+            Str::contains($name, ['ENTRY']) => 'entry',
+            Str::contains($name, ['GREEN', 'CIDB']) => 'green_card',
+            Str::contains($name, ['SKK', 'SCC']) => 'skill',
+            Str::contains($name, ['PHOTO', 'GAMBAR']) || $image => 'photo',
+            default => 'other',
+        };
+    }
+}

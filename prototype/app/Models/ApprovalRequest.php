@@ -1,0 +1,237 @@
+<?php
+
+namespace App\Models;
+
+use App\Notifications\ApprovalDecided;
+use App\Notifications\ApprovalRequested;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Notifications\DatabaseNotification;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Notification;
+
+/**
+ * A request from staff for Management's approval. Every Management user is notified; the first to approve
+ * or reject decides (confirmed by CLAB, 7 Dec 2026). The staff member who asked is then notified and carries
+ * on with the next step: print the Immigration letter, upload the signed letter, or carry out the transfer.
+ */
+class ApprovalRequest extends Model
+{
+    protected $guarded = [];
+
+    /** What staff send for approval, keyed by the subject's morph alias (see AppServiceProvider). */
+    public const TYPES = [
+        'leave' => ['label' => 'Leave application', 'icon' => 'calendar', 'next' => 'Print the letter for Immigration.'],
+        'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'next' => "Upload the CEO's signed letter to issue the passes."],
+        'local_transfer' => ['label' => 'Local transfer', 'icon' => 'arrow-left-right', 'next' => 'Carry out the transfer.'],
+    ];
+
+    public const STATUSES = [
+        'pending' => ['label' => 'Pending', 'color' => 'amber'],
+        'approved' => ['label' => 'Approved', 'color' => 'green'],
+        'rejected' => ['label' => 'Rejected', 'color' => 'red'],
+        'withdrawn' => ['label' => 'Withdrawn', 'color' => 'zinc'],
+    ];
+
+    protected function casts(): array
+    {
+        return ['requested_at' => 'datetime', 'decided_at' => 'datetime'];
+    }
+
+    public function subject(): MorphTo
+    {
+        return $this->morphTo();
+    }
+
+    public function requester(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'requested_by');
+    }
+
+    public function decider(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'decided_by');
+    }
+
+    /** The subject with what its summary and details need. */
+    public static function withDetails(): array
+    {
+        return ['requester', 'decider', 'subject' => fn (MorphTo $morph) => $morph->morphWith([
+            LeaveApplication::class => ['worker', 'contractor'],
+            SpecialPassApplication::class => ['contractor', 'passes'],
+            LocalTransfer::class => ['fromContractor', 'toContractor'],
+        ])];
+    }
+
+    /** By reference no., worker, contractor or the staff member who asked. */
+    public function scopeSearch(Builder $query, string $term): Builder
+    {
+        $like = '%'.trim($term).'%';
+        $named = fn ($q) => $q->where('name', 'like', $like);
+
+        return $query->where(fn ($q) => $q
+            ->whereHas('requester', $named)
+            ->orWhereHasMorph('subject', [LeaveApplication::class], fn ($s) => $s->where('reference_no', 'like', $like)
+                ->orWhereHas('worker', fn ($w) => $w->where('name', 'like', $like)->orWhere('passport_no', 'like', $like))
+                ->orWhereHas('contractor', $named))
+            ->orWhereHasMorph('subject', [SpecialPassApplication::class], fn ($s) => $s->where('reference_no', 'like', $like)
+                ->orWhereHas('contractor', $named))
+            ->orWhereHasMorph('subject', [LocalTransfer::class], fn ($s) => $s->where('reference_no', 'like', $like)
+                ->orWhereHas('fromContractor', $named)->orWhereHas('toContractor', $named)));
+    }
+
+    public function typeLabel(): string
+    {
+        return self::TYPES[$this->subject_type]['label'] ?? 'Request';
+    }
+
+    public function icon(): string
+    {
+        return self::TYPES[$this->subject_type]['icon'] ?? 'clipboard-check';
+    }
+
+    public function nextStep(): string
+    {
+        return self::TYPES[$this->subject_type]['next'] ?? '';
+    }
+
+    public function statusLabel(): string
+    {
+        return self::STATUSES[$this->status]['label'];
+    }
+
+    public function statusColor(): string
+    {
+        return self::STATUSES[$this->status]['color'];
+    }
+
+    public function reference(): string
+    {
+        return $this->subject?->reference_no ?? '—';
+    }
+
+    /** "Leave application LV-2612-00003". */
+    public function title(): string
+    {
+        return $this->typeLabel().' '.$this->reference();
+    }
+
+    /** One line about what is being approved. */
+    public function summary(): string
+    {
+        $s = $this->subject;
+
+        return match ($this->subject_type) {
+            'leave' => "{$s->worker->name}, {$s->days()} days in {$s->destination} from {$s->leave_from->format('d M Y')}",
+            'special_pass' => "{$s->contractor->name}, {$s->passes->count()} ".str('worker')->plural($s->passes->count()).": {$s->reason}",
+            'local_transfer' => "{$s->workers_count} ".str('worker')->plural($s->workers_count)." from {$s->fromContractor->name} to {$s->toContractor->name}",
+            default => '',
+        };
+    }
+
+    /** Where staff carry on once it is decided. */
+    public function recordUrl(): ?string
+    {
+        $s = $this->subject;
+
+        return match ($this->subject_type) {
+            'leave' => route('labour.leave', ['view' => $s->id]),
+            'special_pass' => route('contractors.show', ['contractor' => $s->contractor_id, 'tab' => 'special-pass', 'application' => $s->id]),
+            // No Local Transfer module yet: the receiving contractor's workers.
+            'local_transfer' => route('contractors.show', ['contractor' => $s->to_contractor_id, 'tab' => 'workers']),
+            default => null,
+        };
+    }
+
+    /** Why it can't be approved as it stands, or null. Leave is checked again: the permit or passport may have changed. */
+    public function problem(): ?string
+    {
+        $s = $this->subject;
+
+        return match ($this->subject_type) {
+            'leave' => $s->status !== 'pending'
+                ? 'The application is no longer pending.'
+                : LeaveApplication::problemFor($s->worker, $s->leave_from, $s->return_by, $s->id),
+            'special_pass' => $s->cancelled ? 'The application was withdrawn.' : null,
+            default => null,
+        };
+    }
+
+    /** Management (and Super Admin) decide pending requests, never their own. */
+    public function canBeDecidedBy(User $user): bool
+    {
+        return $this->status === 'pending' && Gate::forUser($user)->allows('management') && $this->requested_by !== $user->id;
+    }
+
+    /** Whoever asked, and anyone who may decide, can see the request. */
+    public function isVisibleTo(User $user): bool
+    {
+        return $this->requested_by === $user->id || Gate::forUser($user)->allows('management');
+    }
+
+    /** Send $subject to Management. */
+    public static function submit(Model $subject, User $by): self
+    {
+        $request = static::create([
+            'subject_type' => $subject->getMorphClass(),
+            'subject_id' => $subject->getKey(),
+            'requested_by' => $by->id,
+            'requested_at' => now(),
+            'status' => 'pending',
+        ]);
+
+        Notification::send(User::approvers()->whereKeyNot($by->id)->get(), new ApprovalRequested($request));
+
+        return $request;
+    }
+
+    public function approve(User $by, ?string $note = null): void
+    {
+        $this->decide($by, 'approved', $note);
+    }
+
+    public function reject(User $by, string $note): void
+    {
+        $this->decide($by, 'rejected', $note);
+    }
+
+    /** Staff cancelled what they asked for before it was decided. */
+    public function withdraw(): void
+    {
+        if ($this->status === 'pending') {
+            $this->update(['status' => 'withdrawn', 'decided_at' => now()]);
+            $this->closeRequestNotifications();
+        }
+    }
+
+    private function decide(User $by, string $status, ?string $note): void
+    {
+        abort_unless($this->canBeDecidedBy($by), 403);
+        $note = trim((string) $note) ?: null;
+
+        DB::transaction(function () use ($by, $status, $note) {
+            match ($this->subject_type) {
+                'leave' => $this->subject->update(['status' => $status, 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]),
+                'special_pass' => $this->subject->update(['approval_status' => $status]),
+                'local_transfer' => $this->subject->update(['status' => $status]),
+            };
+            $this->update(['status' => $status, 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $note]);
+        });
+
+        $this->closeRequestNotifications();
+        $this->requester->notify(new ApprovalDecided($this->fresh(self::withDetails())));
+    }
+
+    /** Once decided or withdrawn, the request no longer waits in any Management user's unread list. */
+    private function closeRequestNotifications(): void
+    {
+        DatabaseNotification::query()
+            ->where('type', ApprovalRequested::class)
+            ->whereNull('read_at')
+            ->where('data->approval_request_id', $this->id)
+            ->update(['read_at' => now()]);
+    }
+}

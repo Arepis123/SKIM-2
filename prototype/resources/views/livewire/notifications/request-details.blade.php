@@ -1,0 +1,196 @@
+{{-- Flyout: one approval request ($request), as it stands now --}}
+@php
+    $subject = $request->subject;
+    $canDecide = $request->canBeDecidedBy(auth()->user());
+    $problem = $request->status === 'pending' ? $request->problem() : null;
+@endphp
+
+<div>
+    <flux:heading size="lg">{{ $request->title() }}</flux:heading>
+    <div class="status-now">
+        <flux:badge size="sm" :color="$request->statusColor()">{{ $request->statusLabel() }}</flux:badge>
+        <flux:text>Requested by {{ $request->requester->name }}, {{ $request->requested_at->format('d M Y, g:i a') }}</flux:text>
+    </div>
+</div>
+
+@switch ($request->subject_type)
+    @case('leave')
+        @php $worker = $subject->worker; @endphp
+        <div>
+            <div>
+                <flux:text>Worker</flux:text>
+                <flux:heading>{{ $worker->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Nationality</flux:text>
+                <flux:heading>{{ $worker->nationality }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Passport no.</flux:text>
+                <flux:heading>{{ $worker->passport_no }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Permit no.</flux:text>
+                <flux:heading>{{ $worker->permit_no ?? '—' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Permit expiry</flux:text>
+                <x-expiry-date :date="$worker->permit_expires_at" field />
+            </div>
+            <div>
+                <flux:text>Passport expiry</flux:text>
+                <x-expiry-date :date="$worker->passport_expires_at" field />
+            </div>
+            <div>
+                <flux:text>Contractor</flux:text>
+                <flux:heading>{{ $subject->contractor->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Reason</flux:text>
+                <flux:heading>{{ $subject->reason }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Destination</flux:text>
+                <flux:heading>{{ $subject->destination }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Leave</flux:text>
+                <flux:heading>{{ $subject->leave_from->format('d M Y') }} – {{ $subject->return_by->format('d M Y') }} ({{ $subject->days() }} days)</flux:heading>
+            </div>
+            <div>
+                <flux:text>Transportation</flux:text>
+                <flux:heading>{{ $subject->transportLabel() ?? '—' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Exit terminal</flux:text>
+                <flux:heading>{{ $subject->exit_point ?? '—' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Attachment</flux:text>
+                @if ($subject->attachment_path)
+                    <flux:link href="#" wire:click.prevent="downloadAttachment({{ $request->id }})">{{ $subject->attachment_name }}</flux:link>
+                @else
+                    <flux:heading>—</flux:heading>
+                @endif
+            </div>
+            <div>
+                <flux:text>Application status</flux:text>
+                <flux:badge size="sm" :color="$subject->statusColor()">{{ $subject->statusLabel() }}</flux:badge>
+            </div>
+        </div>
+        @break
+
+    @case('special_pass')
+        <div>
+            <div>
+                <flux:text>Contractor</flux:text>
+                <flux:heading>{{ $subject->contractor->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>CLAB ID</flux:text>
+                <flux:heading>{{ $subject->contractor->clab_id ?? '—' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Reason</flux:text>
+                <flux:heading>{{ $subject->reason }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Application date</flux:text>
+                <flux:heading>{{ $subject->applied_at->format('d M Y') }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Validity</flux:text>
+                <flux:heading>{{ \App\Models\SpecialPassApplication::VALID_DAYS }} days from the letter date</flux:heading>
+            </div>
+            <div>
+                <flux:text>Application status</flux:text>
+                <flux:badge size="sm" :color="$subject->statusColor()">{{ $subject->statusLabel() }}</flux:badge>
+            </div>
+        </div>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Workers ({{ $subject->passes->count() }})</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Worker</flux:table.column>
+                <flux:table.column>Passport no.</flux:table.column>
+                <flux:table.column>Nationality</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->passes as $pass)
+                    <flux:table.row :key="'pass-'.$pass->id">
+                        <flux:table.cell variant="strong">{{ $pass->worker_name }}</flux:table.cell>
+                        <flux:table.cell>{{ $pass->passport_no }}</flux:table.cell>
+                        <flux:table.cell>{{ $pass->nationality }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+        @break
+
+    @case('local_transfer')
+        <div>
+            <div>
+                <flux:text>From</flux:text>
+                <flux:heading>{{ $subject->fromContractor->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>To</flux:text>
+                <flux:heading>{{ $subject->toContractor->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Workers</flux:text>
+                <flux:heading>{{ $subject->workers_count }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Submitted</flux:text>
+                <flux:heading>{{ $subject->submitted_at->format('d M Y') }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Transfer status</flux:text>
+                <flux:badge size="sm" :color="$subject->stageColor()">{{ $subject->stageLabel() }}</flux:badge>
+            </div>
+        </div>
+        @break
+@endswitch
+
+@if ($problem)
+    <div class="approval-callout">
+        <flux:callout color="red" icon="circle-exclamation-point" heading="Can't be approved as it stands" :text="$problem" />
+    </div>
+@endif
+
+@if ($canDecide)
+    {{-- Management decide: the first to approve or reject closes the request for everyone --}}
+    <flux:separator variant="subtle" class="flyout-divider" />
+    <div class="modal-form">
+        <flux:textarea wire:model="decisionNote" label="Note" description="Optional when approving; needed when rejecting." rows="3"
+            placeholder="e.g. Approved. Make sure the worker returns before the permit renewal." />
+        <div class="modal-actions">
+            <flux:button variant="danger" icon="x" wire:click="reject">Reject</flux:button>
+            <flux:button variant="primary" icon="check" wire:click="approve" :disabled="(bool) $problem">Approve</flux:button>
+        </div>
+    </div>
+@else
+    @if ($request->status === 'withdrawn')
+        <div class="approval-callout">
+            <flux:callout icon="undo-2" :heading="'Withdrawn on '.$request->decided_at->format('d M Y')" text="Staff cancelled what they asked for before it was decided." />
+        </div>
+    @else
+        <x-approval-callout :request="$request" />
+    @endif
+
+    @if ($request->status === 'pending' && $request->requested_by === auth()->id() && auth()->user()->can('management'))
+        <div class="approval-callout">
+            <flux:callout icon="circle-question-mark" heading="This is your own request" text="Another Management user decides it." />
+        </div>
+    @endif
+
+    @if (auth()->user()->can('staff') && $request->recordUrl())
+        <div class="flyout-actions">
+            <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$request->recordUrl()" wire:navigate>
+                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', default => 'Open contractor' } }}
+            </flux:button>
+        </div>
+    @endif
+@endif

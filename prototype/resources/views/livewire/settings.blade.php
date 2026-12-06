@@ -1,0 +1,100 @@
+<div class="settings-page">
+    <flux:heading size="xl" level="1">Settings</flux:heading>
+
+    <flux:separator variant="subtle" class="settings-divider" />
+
+    {{-- Preferences (this device) --}}
+    <section class="settings-section">
+        <div>
+            <flux:heading size="lg">Preferences</flux:heading>
+            <flux:subheading>Customise how SKIM looks on this device. Changes apply instantly.</flux:subheading>
+        </div>
+
+        <div class="settings-body">
+            <flux:field>
+                <flux:label>Appearance</flux:label>
+                <flux:description>Choose light or dark, or follow your device's setting.</flux:description>
+                <flux:radio.group x-data variant="segmented" x-model="$flux.appearance">
+                    <flux:radio value="light" icon="sun">Light</flux:radio>
+                    <flux:radio value="system" icon="monitor">System</flux:radio>
+                    <flux:radio value="dark" icon="moon">Dark</flux:radio>
+                </flux:radio.group>
+            </flux:field>
+
+            <flux:separator variant="subtle" />
+
+            <flux:field
+                x-data="{ size: window.SkimTextSize.get() }"
+                x-init="$watch('size', value => window.SkimTextSize.set(value))"
+            >
+                <flux:label>Text size</flux:label>
+                <flux:description>Make text and controls smaller or larger across SKIM.</flux:description>
+                <flux:radio.group variant="segmented" x-model="size">
+                    <flux:radio value="small">Small</flux:radio>
+                    <flux:radio value="default">Default</flux:radio>
+                    <flux:radio value="large">Large</flux:radio>
+                </flux:radio.group>
+            </flux:field>
+        </div>
+    </section>
+
+    <flux:separator variant="subtle" />
+
+    {{-- Email notifications (saved to the account) --}}
+    <section class="settings-section">
+        <div>
+            <flux:heading size="lg">Email notifications</flux:heading>
+            <flux:subheading>Choose which emails you'd like to receive from SKIM.</flux:subheading>
+            <flux:text
+                size="sm"
+                class="saved-indicator"
+                x-data="{ shown: false, timer: null }"
+                x-on:settings-saved.window="shown = true; clearTimeout(timer); timer = setTimeout(() => shown = false, 2000)"
+                x-show="shown"
+                x-transition.opacity
+                x-cloak
+            >Saved</flux:text>
+        </div>
+
+        <div class="setting-rows">
+            <div class="setting-row">
+                <flux:switch
+                    wire:model.live="notifications.applications"
+                    label="Application updates"
+                    description="When the status of an application or submission changes."
+                />
+            </div>
+
+            <flux:separator variant="subtle" />
+
+            <div class="setting-row">
+                <flux:switch
+                    wire:model.live="notifications.reminders"
+                    label="Reminders"
+                    description="Upcoming deadlines, renewals and expiring documents."
+                />
+            </div>
+
+            <flux:separator variant="subtle" />
+
+            <div class="setting-row">
+                <flux:switch
+                    wire:model.live="notifications.announcements"
+                    label="Announcements"
+                    description="News, policy changes and updates from CLAB."
+                />
+            </div>
+
+            <flux:separator variant="subtle" />
+
+            <div class="setting-row">
+                <flux:switch
+                    wire:model="notifications.security"
+                    label="Security alerts"
+                    description="New sign-ins and changes to your account. Always on to keep your account safe."
+                    disabled
+                />
+            </div>
+        </div>
+    </section>
+</div>

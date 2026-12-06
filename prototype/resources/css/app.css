@@ -1,0 +1,362 @@
+@import 'tailwindcss';
+@import '../../vendor/livewire/flux/dist/flux.css';
+
+@source '../views';
+@source '../../vendor/livewire/flux/stubs/**/*.blade.php';
+@source '../../vendor/livewire/flux-pro/stubs/**/*.blade.php';
+@source '../../storage/framework/views/*.php';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+    --font-sans: Geist, ui-sans-serif, system-ui, sans-serif;
+
+    /* SKIM brand accent (#1BA79D) — drives Flux primary buttons, links, active nav, tabs, checkboxes, etc. */
+    --color-accent: #1ba79d;
+    --color-accent-content: #138a82;   /* slightly darker teal for readable text on white */
+    --color-accent-foreground: #ffffff;
+}
+
+@layer theme {
+    .dark {
+        --color-accent: #1ba79d;
+        --color-accent-content: #3cc9be; /* brighter teal for readable text on dark */
+        --color-accent-foreground: #ffffff;
+    }
+}
+
+/*
+ * Prototype layout helpers — plain CSS only (no Tailwind utilities in markup).
+ * Flux handles every component; these few rules only position things on the page.
+ */
+
+body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased; }
+.dark body { background: #27272a; }
+
+/* Auth pages */
+.auth-shell {
+    /* SKIM brand teal #1BA79D */
+    --skim: var(--color-accent);
+    --shader-base: #f4f4f5; --shader-accent: var(--skim); --shader-ink: #18181b;
+    position: relative; isolation: isolate; contain: paint;
+    min-height: 100vh; display: grid; place-items: center; padding: 1.5rem;
+    background-color: var(--shader-base);
+}
+.dark .auth-shell { --shader-base: #09090b; --shader-accent: var(--skim); --shader-ink: #fafafa; }
+
+/* Animated WebGL backdrop (resources/js/shader-art.js) */
+.shader-art-canvas { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; }
+[data-shader-art][data-renderer="css"] {
+    background-image: radial-gradient(120% 90% at 20% 0%, color-mix(in oklab, var(--shader-accent) 30%, transparent), transparent 70%);
+}
+.auth-panel { width: 100%; max-width: 26rem; }
+.auth-logo { display: block; width: 100%; max-width: 13rem; height: auto; margin-inline: auto; }
+.dark .auth-logo { background: #fff; border-radius: 0.5rem; } /* logo text is black: keep it legible in dark mode */
+
+/* Vertical spacing between stacked Flux components */
+.stack > * + * { margin-top: 1.5rem; }
+
+/* App shell */
+.app-sidebar { background: #fafafa; border-inline-end: 1px solid #e4e4e7; }
+.dark .app-sidebar { background: #18181b; border-color: #3f3f46; }
+.app-header { min-height: 3rem; background: #fff; border-bottom: 1px solid #e4e4e7; gap: 0.5rem; }
+.dark .app-header { background: #18181b; border-color: #3f3f46; }
+.header-search { max-width: 24rem; }
+@media (width >= 1024px) { .mobile-only { display: none !important; } }
+@media (width < 640px) { .header-search { display: none; } }
+
+.search-modal { width: 100%; max-width: 40rem; margin-top: 12vh; }
+.full-width { width: 100%; }
+
+/* Account switcher */
+.account-avatar { margin-inline-end: 0.5rem; }
+
+/* Lucide glyphs fill their box more than Heroicons: size dropdown-menu icons down to 16px */
+[data-flux-menu-item-icon] { width: 1rem; height: 1rem; }
+
+/* Settings-style pages (profile) — modelled on the Flux settings demo */
+[x-cloak] { display: none !important; }
+.settings-page { max-width: 44rem; padding-top: 0.5rem; }
+.settings-divider { margin-top: 2rem; }
+.settings-section { display: grid; gap: 1.5rem 2.5rem; padding-block: 2.5rem; grid-template-columns: 1fr; }
+@media (width >= 768px) { .settings-section { grid-template-columns: 19rem 1fr; } }
+.settings-section > div:first-child > * + * { margin-top: 0.5rem; }
+.settings-body > * + * { margin-top: 1.5rem; }
+.settings-actions { display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem; }
+.photo-row { display: flex; align-items: center; gap: 1rem; }
+.profile-avatar { width: 4rem; height: 4rem; font-size: 1.25rem; }
+.setting-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.5rem; padding-block: 1rem; }
+.setting-row:first-child { padding-top: 0; }
+.setting-row:last-child { padding-bottom: 0; }
+.setting-row > div > * + * { margin-top: 0.25rem; }
+.tabular { font-variant-numeric: tabular-nums; }
+
+/* Settings page */
+html[data-text-size="small"] { font-size: 87.5%; }  /* 14px base — Flux sizes are rem-based, so everything scales */
+html[data-text-size="large"] { font-size: 112.5%; } /* 18px base */
+.settings-body > [data-flux-separator] { margin-block: 1.5rem; }
+.settings-body > [data-flux-separator] + * { margin-top: 0; }
+.setting-row > [data-flux-field] { width: 100%; }
+.saved-indicator { color: var(--color-accent-content); }
+
+/* Sidebar section headings ("MAIN", "SUPER ADMIN") */
+.sidebar-heading > div:first-child { font-size: 0.6875rem; text-transform: uppercase; letter-spacing: 0.06em; padding-top: 1rem; }
+.sidebar-heading:first-child > div:first-child { padding-top: 0.25rem; }
+
+/* Home page (staff) */
+.home-page { max-width: 64rem; }
+.home-section { padding-top: 2rem; }
+.home-section > * + * { margin-top: 1rem; }
+.module-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
+.module-link { display: block; border-radius: 0.75rem; }
+.module-card { display: flex; align-items: flex-start; gap: 0.875rem; height: 100%; transition: border-color 0.15s, background-color 0.15s; }
+.module-link:hover .module-card { border-color: color-mix(in oklab, var(--color-accent) 45%, transparent); }
+.module-icon { width: 1.25rem; height: 1.25rem; flex: none; margin-top: 0.125rem; color: var(--color-accent-content); }
+.module-card > div > * + * { margin-top: 0.125rem; }
+.empty-state { display: flex; flex-direction: column; align-items: center; text-align: center; padding-block: 2.5rem; gap: 0.25rem; }
+.empty-state-icon { width: 1.5rem; height: 1.5rem; color: #a1a1aa; margin-bottom: 0.5rem; }
+
+/* List pages (contractors) */
+.list-page > * + * { margin-top: 1.5rem; }
+.list-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.list-search { flex: 1 1 20rem; max-width: 28rem; }
+.list-status { width: 13rem; }
+.table-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding-block: 2.5rem; text-align: center; }
+
+/* Breadcrumbs (submenu pages) */
+.list-page > .page-breadcrumbs + * { margin-top: 1rem; }
+/* Less space between the sticky header and the page content */
+.app-main { padding-top: 1rem !important; }
+.expiry-date { white-space: nowrap; }
+.expiry-expired { color: #dc2626; }
+.expiry-soon { color: #d97706; }
+.dark .expiry-expired { color: #f87171; }
+.dark .expiry-soon { color: #fbbf24; }
+
+/* Contractor table: one value per cell, single-line rows; table scrolls sideways with CLAB ID and actions pinned */
+
+/* Sticky first/last table columns (Flux `sticky`) need an opaque background to cover scrolled content */
+.sticky-col { background: #fff; }
+.dark .sticky-col { background: color-mix(in srgb, #fff 10%, #27272a); } /* matches Flux card (white/10 over the page) */
+/* Table row hover (opaque so sticky cells match) */
+.hover-row > td { transition: background-color 120ms ease; }
+.hover-row:hover > td { background: #fafafa; }
+.dark .hover-row:hover > td { background: color-mix(in srgb, #fff 14%, #27272a); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* List page: header, saved views, filter bar, chips, table container */
+.list-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.list-header [data-flux-subheading] { margin-top: 0.25rem; }
+.saved-views { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.saved-views-icon { color: #a1a1aa; }
+.filter-area > * + * { margin-top: 0.75rem; }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.filter-count { margin-inline-start: 0.25rem; }
+.filter-popover { width: 18rem; }
+.filter-popover-body { display: flex; flex-direction: column; gap: 1rem; }
+.card-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.card-header-text { margin-top: 0.25rem; }
+/* Card hugs the table: Flux's card cancels its own padding around a `bleed` table */
+.table-card { overflow: hidden; }
+.table-card [data-flux-pagination] { padding-block: 0.75rem; }
+.save-view-modal { width: 28rem; }
+.modal-form > * + * { margin-top: 1.5rem; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+
+/* Contractor details page (compact) */
+.detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.375rem; }
+.detail-actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
+.detail-alerts > * + * { margin-top: 0.5rem; }
+.list-page > .detail-alerts + *, .list-page > .stat-strip + *, .list-page > .detail-grid + * { margin-top: 1rem; }
+.list-page > .detail-alerts { margin-top: 1rem; }
+/* Stat strip: one card, cells split by dashed dividers */
+.stat-strip { display: grid; grid-template-columns: 1fr; padding: 0; }
+@media (width >= 640px) { .stat-strip { grid-template-columns: repeat(2, 1fr); } }
+@media (width >= 1280px) { .stat-strip { grid-template-columns: repeat(4, 1fr); } }
+.stat { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 1.25rem; min-width: 0; }
+.stat + .stat { border-top: 1px dashed rgb(0 0 0 / 0.1); }
+@media (width >= 640px) {
+    .stat + .stat { border-top: 0; }
+    .stat:nth-child(even) { border-left: 1px dashed rgb(0 0 0 / 0.1); }
+    .stat:nth-child(n+3) { border-top: 1px dashed rgb(0 0 0 / 0.1); }
+}
+@media (width >= 1280px) {
+    .stat:nth-child(n+3) { border-top: 0; }
+    .stat:not(:first-child) { border-left: 1px dashed rgb(0 0 0 / 0.1); }
+}
+.dark .stat { border-color: rgb(255 255 255 / 0.12) !important; }
+.stat-text { min-width: 0; }
+.stat-value { margin-top: 0.125rem; font-weight: 600; }
+.stat-note { margin-top: 0.125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Stat icons sit on a soft tinted tile; each stat has its own colour (no red/green: those mean status) */
+.stat-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex-shrink: 0; border-radius: 0.5rem; color: #71717a; background: #f4f4f5; }
+.stat-icon [data-flux-icon] { width: 1.25rem; height: 1.25rem; }
+.stat-icon-blue { color: #2563eb; background: #eff6ff; }
+.stat-icon-violet { color: #7c3aed; background: #f5f3ff; }
+.stat-icon-teal { color: #1BA79D; background: #e8f6f5; }
+.stat-icon-amber { color: #d97706; background: #fffbeb; }
+.dark .stat-icon { color: #a1a1aa; background: rgb(255 255 255 / 0.06); }
+.dark .stat-icon-blue { color: #60a5fa; background: rgb(96 165 250 / 0.14); }
+.dark .stat-icon-violet { color: #a78bfa; background: rgb(167 139 250 / 0.14); }
+.dark .stat-icon-teal { color: #2dd4bf; background: rgb(45 212 191 / 0.14); }
+.dark .stat-icon-amber { color: #fbbf24; background: rgb(251 191 36 / 0.14); }
+.detail-grid { display: grid; gap: 1rem; grid-template-columns: 1fr; align-items: start; }
+@media (width >= 1024px) { .detail-grid { grid-template-columns: minmax(0, 1fr) 22rem; } }   /* Activity: fixed, enough for a title and date on one line */
+.activity { margin-top: 0.75rem; --flux-timeline-indicator-size: 1.5rem; }
+.activity-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+.directors-table { margin-top: 0.5rem; }
+.table-compact [data-flux-cell] { padding-block: 0.5rem; }
+.status-options { display: grid; grid-template-columns: 1fr 1fr; }
+.person-cell { display: flex; align-items: center; gap: 0.625rem; }
+.activity-flyout { width: 26rem; }
+.activity-full { margin-top: 1.5rem; }
+.activity-date { margin-top: 0.25rem; }
+
+/* Contractor detail tabs */
+.tab-panel { padding-top: 1rem; }
+.tab-panel > * + * { margin-top: 1rem; }
+.tab-count { margin-inline-start: 0.375rem; }
+.status-now { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+.cell-wrap { white-space: normal; min-width: 16rem; }
+.doc-icon { color: #a1a1aa; }
+.upload-preview { margin-top: 0.75rem; }
+.card-form { margin-top: 1rem; align-items: start; }
+.form-grid { display: grid; gap: 1rem 1.25rem; grid-template-columns: 1fr; }
+@media (width >= 768px) { .form-grid { grid-template-columns: 1fr 1fr; } }
+@media (width >= 1024px) { .form-grid { grid-template-columns: repeat(3, 1fr); } .form-grid > .span-2 { grid-column: span 2; } }
+.application-flyout { width: 34rem; }
+.flyout-divider { margin-block: 1.5rem 1rem; }
+.flyout-table { margin-top: 0.5rem; }
+.application-form > * + * { margin-top: 1rem; }
+.worker-search { width: 18rem; }
+.worker-error { margin-top: 0.5rem; }
+.check-col { width: 2.5rem; }
+
+/* Contractor details: who the page is about, under the title */
+.identity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; margin-top: 0.375rem; }
+.identity-sep { color: #a1a1aa; }
+.identity-line [data-flux-badge] { margin-inline-start: 0.25rem; }
+/* A field that needs two columns (e.g. a date range) */
+/* Activity fills its column so the Overview row ends evenly */
+@media (width >= 1024px) { .detail-grid:has(.activity-card) { align-items: stretch; } }
+
+/* Printable letters (A4). Always light: it is a paper document. */
+.letter-body { background: #f4f4f5; color: #18181b; color-scheme: light; }
+.dark .letter-body { background: #f4f4f5; }
+.letter-toolbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.625rem 1.5rem; background: #fff; border-bottom: 1px solid #e4e4e7; }
+.letter-toolbar-actions { display: flex; gap: 0.5rem; }
+.letter { box-sizing: border-box; width: 210mm; min-height: 297mm; margin: 1.5rem auto; padding: 20mm 22mm; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); font-size: 11pt; line-height: 1.55; }
+.letter p { margin: 0 0 0.85em; }
+.letter-head { display: flex; align-items: center; gap: 0.875rem; padding-bottom: 0.875rem; margin-bottom: 1.25rem; border-bottom: 2px solid #1BA79D; }
+.letter-logo { height: 3.75rem; width: auto; }
+.letter-head p { margin: 0; }
+.letter-muted { color: #52525b; }
+.letter-meta { margin-bottom: 1.25rem; border-collapse: collapse; }
+.letter-meta td { padding: 0 1.25rem 0 0; }
+.letter-meta td:first-child { color: #52525b; }
+.letter-to { font-style: normal; margin-bottom: 1.25rem; }
+.letter-subject { font-weight: 600; text-decoration: underline; }
+.letter-workers { width: 100%; border-collapse: collapse; margin: 0.25rem 0 1em; font-size: 10pt; }
+.letter-workers th, .letter-workers td { border: 1px solid #d4d4d8; padding: 0.3rem 0.5rem; text-align: start; }
+.letter-workers th { background: #f4f4f5; font-weight: 600; }
+.letter-list { margin: 0 0 0.85em; padding-inline-start: 1.5rem; list-style: decimal; }
+.letter-list li { margin-bottom: 0.25em; }
+.letter-sign { margin-top: 2rem; }
+.letter-sign-line { width: 14rem; height: 3.5rem; border-bottom: 1px solid #71717a; margin-bottom: 0.375rem; }
+.letter-footnote { margin-top: 2.5rem !important; font-size: 8.5pt; color: #71717a; }
+@media print {
+    @page { size: A4; margin: 0; }
+    .letter-body { background: #fff; }
+    .letter-toolbar { display: none; }
+    .letter { margin: 0; box-shadow: none; }
+}
+.flyout-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+
+
+/* Section header: title + description left, actions right (used at the top of tabs) */
+.section-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1.5rem; }
+.section-header-text { min-width: 0; }
+.section-header-description { margin-top: 0.25rem; }
+.section-header-meta { margin-top: 0.25rem; color: #71717a; }
+.section-header-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; flex-shrink: 0; }
+
+/* Card fields (div > flux:text label + flux:heading value): the label steps back, the value comes forward */
+
+/*
+ * Card fields, classless. Markup is pure Flux:
+ *   <div>                                   ← group: laid out as a grid
+ *     <div><flux:text>Label</flux:text><flux:heading>Value</flux:heading></div>
+ *     <div><flux:text>Label</flux:text><div><flux:badge/>…</div></div>   ← badge list: full row
+ *   </div>
+ * A group is a class-less div holding class-less field divs (label followed by a heading or badge),
+ * so styled components (cards, stat strip) never match.
+ */
+div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.875rem 1.5rem; margin-top: 0.875rem;
+}
+div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) > * { min-width: 0; overflow-wrap: anywhere; }   /* on the plain field div; inherited, so long values (emails) wrap */
+/* Overview cards (Company): always 3 fields per row on larger screens */
+@media (width >= 640px) { .detail-grid div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* A field whose value is a list of badges takes a full row; the badges wrap with a gap */
+div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) > *:has(> div > [data-flux-badge]) { grid-column: 1 / -1; }
+div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) > * > div:has(> [data-flux-badge]) { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+
+/* Header bell: unread count on the button; the latest notifications in a dropdown */
+.bell { position: relative; display: inline-flex; }
+.bell-count {
+    position: absolute; top: -0.25rem; inset-inline-end: -0.25rem; display: grid; place-items: center;
+    min-width: 1.125rem; height: 1.125rem; padding-inline: 0.3rem; border-radius: 9999px;
+    background: #dc2626; color: #fff; font-size: 0.625rem; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 2px #fff; pointer-events: none;
+}
+.dark .bell-count { box-shadow: 0 0 0 2px #18181b; }
+.bell-popover { width: 25rem; max-width: calc(100vw - 1rem); }
+.bell-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.bell-approvals { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; padding: 0.5rem 0.75rem; border-radius: 0.5rem; color: #b45309; background: #fffbeb; }
+.bell-approvals:hover { background: #fef3c7; }
+.dark .bell-approvals { color: #fbbf24; background: rgb(251 191 36 / 0.12); }
+.dark .bell-approvals:hover { background: rgb(251 191 36 / 0.2); }
+.bell-list { margin: 0.5rem -0.5rem 0; max-height: 27rem; overflow-y: auto; }
+.bell-empty { display: flex; flex-direction: column; align-items: center; gap: 0.375rem; padding-block: 2rem; color: #a1a1aa; }
+.bell-foot { display: flex; justify-content: center; margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid #e4e4e7; }
+.dark .bell-foot { border-color: #52525b; }
+
+/* One notification (bell and Notifications page): icon tile, title, text, time; unread ones tinted with a dot */
+.notification-row { position: relative; display: flex; align-items: flex-start; gap: 0.75rem; width: 100%; padding: 0.625rem 0.75rem; border-radius: 0.5rem; text-align: start; cursor: pointer; transition: background-color 120ms ease; }
+.notification-row:hover { background: #f4f4f5; }
+.notification-row.is-unread { padding-inline-end: 2rem; background: color-mix(in oklab, var(--color-accent) 6%, transparent); }
+.notification-row.is-unread:hover { background: color-mix(in oklab, var(--color-accent) 11%, transparent); }
+.dark .notification-row:hover { background: rgb(255 255 255 / 0.06); }
+.notification-icon { display: grid; place-items: center; width: 2rem; height: 2rem; flex: none; border-radius: 0.5rem; color: #71717a; background: #f4f4f5; }
+.notification-icon-amber { color: #d97706; background: #fffbeb; }
+.notification-icon-green { color: #16a34a; background: #f0fdf4; }
+.notification-icon-red { color: #dc2626; background: #fef2f2; }
+.notification-icon-blue { color: #2563eb; background: #eff6ff; }
+.notification-icon-teal { color: #1BA79D; background: #e8f6f5; }
+.dark .notification-icon { color: #a1a1aa; background: rgb(255 255 255 / 0.06); }
+.dark .notification-icon-amber { color: #fbbf24; background: rgb(251 191 36 / 0.14); }
+.dark .notification-icon-green { color: #4ade80; background: rgb(74 222 128 / 0.14); }
+.dark .notification-icon-red { color: #f87171; background: rgb(248 113 113 / 0.14); }
+.dark .notification-icon-blue { color: #60a5fa; background: rgb(96 165 250 / 0.14); }
+.dark .notification-icon-teal { color: #2dd4bf; background: rgb(45 212 191 / 0.14); }
+.notification-body { flex: 1; min-width: 0; }
+.notification-body > * + * { margin-top: 0.125rem; }
+.notification-row.is-compact .notification-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notification-dot { position: absolute; top: 1.125rem; inset-inline-end: 0.875rem; width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: var(--color-accent); }
+/* Notifications page */
+.notification-list { margin: -0.75rem; }
+.notification-list > * + * { margin-top: 0.125rem; }
+.notification-pages { margin-top: 1.25rem; }
+.notification-message { margin-top: 1rem; }
+.approval-callout { margin-top: 1rem; }
+
+/* ⌘K search: one line per result (Flux command items are one row high), grouped under small headings */
+.search-scroll { max-height: min(32rem, 70vh); overflow-y: auto; }
+.search-group { padding: 0.625rem 0.5rem 0.25rem; }
+.search-group:first-child { padding-top: 0.25rem; }
+.search-result { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; flex: 1; overflow: hidden; }
+.search-title { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: #71717a; }
+.dark .search-meta { color: #a1a1aa; }
+.search-note { flex: none; margin-inline: 0.5rem; font-size: 0.75rem; font-weight: 500; color: var(--color-accent-content); }
+.search-more { font-weight: 400; color: var(--color-accent-content); }
