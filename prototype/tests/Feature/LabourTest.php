@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Livewire\Labour\ChangeStatus;
+use App\Livewire\Labour\Dashboard;
 use App\Livewire\Labour\LeaveApplications;
 use App\Livewire\Labour\Workers;
 use App\Livewire\Notifications\Index as Notifications;
@@ -13,6 +14,7 @@ use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -170,7 +172,7 @@ class LabourTest extends TestCase
 
     public function test_pending_leave_can_be_edited_with_travel_details_and_an_attachment(): void
     {
-        \Illuminate\Support\Facades\Storage::fake();
+        Storage::fake();
         $c = $this->contractor();
         $worker = $this->worker($c, 'Farid Ahsanul', ['nationality' => 'Indonesia']);
         $leave = LeaveApplication::create([
@@ -188,13 +190,13 @@ class LabourTest extends TestCase
             ->assertSet('exitPoint', '') // the airport isn't a land checkpoint
             ->set('exitPoint', 'Sultan Iskandar Building CIQ, Johor Bahru')
             ->set('returnBy', today()->addDays(25)->toDateString())
-            ->set('attachment', \Illuminate\Http\UploadedFile::fake()->create('ticket.pdf', 100, 'application/pdf'))
+            ->set('attachment', UploadedFile::fake()->create('ticket.pdf', 100, 'application/pdf'))
             ->call('submitApplication')
             ->assertHasNoErrors();
 
         $leave->refresh();
         $this->assertSame(['land', 'Sultan Iskandar Building CIQ, Johor Bahru', 16, 'ticket.pdf'], [$leave->transport, $leave->exit_point, $leave->days(), $leave->attachment_name]);
-        \Illuminate\Support\Facades\Storage::assertExists($leave->attachment_path);
+        Storage::assertExists($leave->attachment_path);
         $this->assertSame(1, LeaveApplication::count());
 
         $page->call('downloadAttachment', $leave->id)->assertFileDownloaded('ticket.pdf');
@@ -263,5 +265,97 @@ class LabourTest extends TestCase
         $this->assertSame(['rejected', 'cancelled'], [$a->fresh()->status(), $b->fresh()->status()]);
         $this->assertSame('Project handover', $a->fresh()->decision_note);
         $this->assertSame(['rejected', 'withdrawn'], [$requestA->fresh()->status, $requestB->fresh()->status]);
+    }
+
+    private function leave(Worker $worker, array $attributes): LeaveApplication
+    {
+        return LeaveApplication::create(array_merge([
+            'worker_id' => $worker->id, 'contractor_id' => $worker->contractor_id, 'reason' => 'Wedding', 'destination' => 'Kathmandu',
+            'leave_from' => today()->addDays(5), 'return_by' => today()->addDays(30), 'status' => 'approved', 'applied_by' => 'Aida', 'applied_at' => now()->subDays(10),
+        ], $attributes));
+    }
+
+    public function test_labour_dashboard_counts_workers_and_open_leave(): void
+    {
+        $c = $this->contractor();
+        $ram = $this->worker($c, 'Ram', ['permit_expires_at' => today()->addDays(30), 'passport_expires_at' => today()->addDays(60), 'created_at' => today()->startOfMonth()]);
+        $hari = $this->worker($c, 'Hari', ['type' => 'outsource', 'passport_expires_at' => today()->addDays(61)]);
+        $karim = $this->worker($c, 'Karim', ['nationality' => 'Bangladesh', 'passport_expires_at' => today()->subDay()]);
+        $this->worker($c, 'Gone', ['nationality' => 'India', 'status' => 'inactive', 'substatus' => 'Runaway', 'created_at' => today()->startOfMonth()->subSecond()]);
+        $this->leave($ram, ['status' => 'pending']);
+        $this->leave($hari, ['leave_from' => today()->addDay()]);
+        $this->leave($karim, ['leave_from' => today()]);
+        $this->leave($ram, ['leave_from' => today()->subDays(20), 'return_by' => today()->subDays(2)]);
+        $this->leave($hari, ['leave_from' => today()->subDays(40), 'return_by' => today()->subDays(20), 'returned_at' => today()->subDays(21)]);
+        $rows = fn (array $rows) => array_map(fn (array $row) => [$row['label'], $row['count']], $rows);
+
+        $dashboard = Livewire::actingAs($this->staff())->test(Dashboard::class)->instance();
+
+        $this->assertSame(['active' => 3, 'inactive' => 1, 'added' => 3, 'addedLastMonth' => 1, 'expiring' => 1, 'notBack' => 1], $dashboard->stats);
+        $this->assertSame([['Nepal', 2], ['Bangladesh', 1]], $rows($dashboard->nationalityRows));
+        $this->assertSame([['Normal', 2], ['Outsource', 1]], $rows($dashboard->typeRows));
+        $this->assertSame([['Expired', 1], ['Within 60 days', 1], ['61 days to 6 months', 1], ['More than 6 months', 0]], $rows($dashboard->passportRows));
+        $this->assertSame([['Pending approval', 1], ['Approved', 1], ['On leave', 1], ['Not returned', 1]], $rows($dashboard->leaveRows));
+        $this->assertSame(
+            [
+                route('labour.workers', ['status' => 'active', 'nationality' => 'Nepal']), route('labour.workers', ['status' => 'active', 'type' => 'outsource']),
+                route('labour.workers', ['status' => 'active', 'passport' => 'expired', 'sortBy' => 'passport_expires_at']), route('labour.leave', ['status' => 'on_leave']),
+            ],
+            [$dashboard->nationalityRows[0]['url'], $dashboard->typeRows[1]['url'], $dashboard->passportRows[0]['url'], $dashboard->leaveRows[2]['url']],
+        );
+
+        $this->get(route('labour.dashboard'))->assertOk()
+            ->assertSeeInOrder(['Dashboard', 'All labours', 'Change Status', 'Leave application', 'Labour dashboard']);
+    }
+
+    public function test_leave_list_counts_leave_starting_today_as_on_leave_and_day_14_as_upcoming(): void
+    {
+        $c = $this->contractor();
+        $this->leave($this->worker($c, 'Leaves Today'), ['leave_from' => today()]);
+        $this->leave($this->worker($c, 'Leaves In Two Weeks'), ['leave_from' => today()->addDays(14)]);
+        $this->leave($this->worker($c, 'Leaves Later'), ['leave_from' => today()->addDays(15)]);
+
+        $list = Livewire::actingAs($this->staff())->test(LeaveApplications::class);
+        $shown = fn () => collect($list->instance()->applications->items())->map(fn (LeaveApplication $leave) => $leave->worker->name)->sort()->values()->all();
+
+        $list->set('status', 'on_leave');
+        $this->assertSame(['Leaves Today'], $shown());
+
+        $list->set('status', 'approved');
+        $this->assertSame(['Leaves In Two Weeks', 'Leaves Later'], $shown());
+
+        $list->set('status', '')->set('upcoming', true);
+        $this->assertSame(['Leaves In Two Weeks', 'Leaves Today'], $shown());
+    }
+
+    public function test_worker_list_filters_by_how_soon_the_passport_expires(): void
+    {
+        $c = $this->contractor();
+        foreach (['Yesterday' => -1, 'Today' => 0, 'Day 60' => 60, 'Day 61' => 61] as $name => $days) {
+            $this->worker($c, $name, ['passport_expires_at' => today()->addDays($days)]);
+        }
+        $this->worker($c, 'Six Months', ['passport_expires_at' => today()->addMonths(6)]);
+        $this->worker($c, 'Later', ['passport_expires_at' => today()->addMonths(6)->addDay()]);
+
+        $list = Livewire::actingAs($this->staff())->test(Workers::class);
+        $shown = fn (string $band) => collect($list->set('passport', $band)->instance()->workers->items())->pluck('name')->sort()->values()->all();
+
+        $this->assertSame(['Yesterday'], $shown('expired'));
+        $this->assertSame(['Day 60', 'Today'], $shown('60d'));
+        $this->assertSame(['Day 61', 'Six Months'], $shown('6m'));
+        $this->assertSame(['Later'], $shown('later'));
+        $list->assertSee('Passport expires: More than 6 months');
+    }
+
+    public function test_worker_list_filters_to_workers_added_this_month(): void
+    {
+        $c = $this->contractor();
+        $this->worker($c, 'Added This Month', ['created_at' => today()->startOfMonth()]);
+        $this->worker($c, 'Added Last Month', ['created_at' => today()->startOfMonth()->subSecond()]);
+
+        $list = Livewire::actingAs($this->staff())->test(Workers::class)->set('added', true);
+
+        $this->assertSame(['Added This Month'], collect($list->instance()->workers->items())->pluck('name')->all());
+        $list->assertSee('Added this month');
     }
 }

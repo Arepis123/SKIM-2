@@ -164,21 +164,6 @@ class LeaveApplications extends Component
         ]);
     }
 
-    /** Stored status filter for a shown status (on leave, not returned, returned are approved leave at a point in time). */
-    private function applyStatus($query): void
-    {
-        $today = today()->toDateString();
-
-        match ($this->status) {
-            'pending', 'rejected', 'cancelled' => $query->where('leave_applications.status', $this->status),
-            'approved' => $query->where('leave_applications.status', 'approved')->whereNull('returned_at')->where('leave_from', '>', $today),
-            'on_leave' => $query->where('leave_applications.status', 'approved')->whereNull('returned_at')->where('leave_from', '<=', $today)->where('return_by', '>=', $today),
-            'overdue' => $query->where('leave_applications.status', 'approved')->whereNull('returned_at')->where('return_by', '<', $today),
-            'returned' => $query->where('leave_applications.status', 'approved')->whereNotNull('returned_at'),
-            default => null,
-        };
-    }
-
     #[Computed]
     public function applications()
     {
@@ -198,10 +183,10 @@ class LeaveApplications extends Component
                 ->orWhere('workers.permit_no', 'like', $term)
                 ->orWhere('contractors.name', 'like', $term)
                 ->orWhere('contractors.clab_id', 'like', $term)))
-            ->when(array_key_exists($this->status, LeaveApplication::STATUSES), fn ($q) => $this->applyStatus($q))
+            ->when(array_key_exists($this->status, LeaveApplication::STATUSES), fn ($q) => $q->showingStatus($this->status))
             ->when($this->reason !== '', fn ($q) => $q->where('leave_applications.reason', $this->reason))
             ->when($this->upcoming, fn ($q) => $q->whereIn('leave_applications.status', ['pending', 'approved'])
-                ->whereBetween('leave_from', [today()->toDateString(), today()->addDays(14)->toDateString()]))
+                ->whereBetween('leave_applications.leave_from', [today(), today()->addDays(14)]))
             ->orderBy($column, $direction)
             ->orderByDesc('leave_applications.id')
             ->paginate(10);

@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Notification;
 /**
  * A request from staff for Management's approval. Every Management user is notified; the first to approve
  * or reject decides (confirmed by CLAB, 7 Dec 2026). The staff member who asked is then notified and carries
- * on with the next step: print the Immigration letter, upload the signed letter, or carry out the transfer.
+ * on with the next step: print the Immigration letter, upload the signed letter, or hand over the transferred workers.
  */
 class ApprovalRequest extends Model
 {
@@ -26,7 +26,7 @@ class ApprovalRequest extends Model
     public const TYPES = [
         'leave' => ['label' => 'Leave application', 'icon' => 'calendar', 'next' => 'Print the letter for Immigration.'],
         'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'next' => "Upload the CEO's signed letter to issue the passes."],
-        'local_transfer' => ['label' => 'Local transfer', 'icon' => 'arrow-left-right', 'next' => 'Carry out the transfer.'],
+        'local_transfer' => ['label' => 'Local transfer', 'icon' => 'arrow-left-right', 'next' => 'Hand over the workers.'],
     ];
 
     public const STATUSES = [
@@ -62,7 +62,7 @@ class ApprovalRequest extends Model
         return ['requester', 'decider', 'subject' => fn (MorphTo $morph) => $morph->morphWith([
             LeaveApplication::class => ['worker', 'contractor'],
             SpecialPassApplication::class => ['contractor', 'passes'],
-            LocalTransfer::class => ['fromContractor', 'toContractor'],
+            LocalTransfer::class => ['fromContractor', 'toContractor', 'workers'],
         ])];
     }
 
@@ -95,6 +95,11 @@ class ApprovalRequest extends Model
 
     public function nextStep(): string
     {
+        // Outsourced workers go on a contract, generated before the handover.
+        if ($this->subject_type === 'local_transfer' && $this->subject?->isOutsource() && ! $this->subject->hasContract()) {
+            return 'Generate the contract, then hand over the workers.';
+        }
+
         return self::TYPES[$this->subject_type]['next'] ?? '';
     }
 
@@ -127,7 +132,7 @@ class ApprovalRequest extends Model
         return match ($this->subject_type) {
             'leave' => "{$s->worker->name}, {$s->days()} days in {$s->destination} from {$s->leave_from->format('d M Y')}",
             'special_pass' => "{$s->contractor->name}, {$s->passes->count()} ".str('worker')->plural($s->passes->count()).": {$s->reason}",
-            'local_transfer' => "{$s->workers_count} ".str('worker')->plural($s->workers_count)." from {$s->fromContractor->name} to {$s->toContractor->name}",
+            'local_transfer' => "{$s->workers_count} ".($s->isOutsource() ? 'outsource ' : '').str('worker')->plural($s->workers_count)." from {$s->fromContractor->name} to {$s->toContractor->name}",
             default => '',
         };
     }
@@ -140,13 +145,15 @@ class ApprovalRequest extends Model
         return match ($this->subject_type) {
             'leave' => route('labour.leave', ['view' => $s->id]),
             'special_pass' => route('contractors.show', ['contractor' => $s->contractor_id, 'tab' => 'special-pass', 'application' => $s->id]),
-            // No Local Transfer module yet: the receiving contractor's workers.
-            'local_transfer' => route('contractors.show', ['contractor' => $s->to_contractor_id, 'tab' => 'workers']),
+            'local_transfer' => route('local-transfers.show', $s),
             default => null,
         };
     }
 
-    /** Why it can't be approved as it stands, or null. Leave is checked again: the permit or passport may have changed. */
+    /**
+     * Why it can't be approved as it stands, or null. Leave is checked again (the permit or passport may have
+     * changed), and so is a transfer's receiving contractor (it may no longer be active).
+     */
     public function problem(): ?string
     {
         $s = $this->subject;
@@ -156,6 +163,9 @@ class ApprovalRequest extends Model
                 ? 'The application is no longer pending.'
                 : LeaveApplication::problemFor($s->worker, $s->leave_from, $s->return_by, $s->id),
             'special_pass' => $s->cancelled ? 'The application was withdrawn.' : null,
+            'local_transfer' => $s->status !== 'requested'
+                ? 'The transfer is no longer waiting for approval.'
+                : LocalTransfer::contractorProblem($s->fromContractor, $s->toContractor),
             default => null,
         };
     }

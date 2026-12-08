@@ -147,10 +147,39 @@
                 <flux:heading>{{ $subject->submitted_at->format('d M Y') }}</flux:heading>
             </div>
             <div>
+                <flux:text>Worker type</flux:text>
+                <flux:heading>{{ $subject->workerTypeLabel() }}{{ $subject->isOutsource() ? ' · 1-year contract' : '' }}</flux:heading>
+            </div>
+            <div>
                 <flux:text>Transfer status</flux:text>
                 <flux:badge size="sm" :color="$subject->stageColor()">{{ $subject->stageLabel() }}</flux:badge>
             </div>
+            <div>
+                <flux:text>Reason</flux:text>
+                <flux:heading>{{ $subject->reason ?? '—' }}</flux:heading>
+            </div>
         </div>
+
+        @if ($subject->workers->isNotEmpty())
+            <flux:separator variant="subtle" class="flyout-divider" />
+            <flux:heading>Workers ({{ $subject->workers->count() }})</flux:heading>
+            <flux:table class="table-compact flyout-table">
+                <flux:table.columns>
+                    <flux:table.column>Worker</flux:table.column>
+                    <flux:table.column>Passport no.</flux:table.column>
+                    <flux:table.column>Nationality</flux:table.column>
+                </flux:table.columns>
+                <flux:table.rows>
+                    @foreach ($subject->workers as $worker)
+                        <flux:table.row :key="'ltw-'.$worker->id">
+                            <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
+                            <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
+                            <flux:table.cell>{{ $worker->nationality }}</flux:table.cell>
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
+        @endif
         @break
 @endswitch
 
@@ -189,7 +218,7 @@
     @if (auth()->user()->can('staff') && $request->recordUrl())
         <div class="flyout-actions">
             <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$request->recordUrl()" wire:navigate>
-                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', default => 'Open contractor' } }}
+                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', default => 'Open record' } }}
             </flux:button>
         </div>
     @endif

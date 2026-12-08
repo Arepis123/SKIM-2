@@ -9,8 +9,9 @@ use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Str;
 
-#[Fillable(['name', 'email', 'role', 'password', 'avatar_path', 'notification_preferences'])]
+#[Fillable(['name', 'email', 'role', 'password', 'avatar_path', 'notification_preferences', 'menu_layout'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
 {
@@ -36,10 +37,10 @@ class User extends Authenticatable
      */
     public function initials(): string
     {
-        return \Illuminate\Support\Str::of($this->name)
+        return Str::of($this->name)
             ->explode(' ')
             ->take(2)
-            ->map(fn (string $word) => \Illuminate\Support\Str::upper(\Illuminate\Support\Str::substr($word, 0, 1)))
+            ->map(fn (string $word) => Str::upper(Str::substr($word, 0, 1)))
             ->implode('');
     }
 
@@ -69,8 +70,25 @@ class User extends Authenticatable
         return array_merge(self::NOTIFICATION_DEFAULTS, $this->notification_preferences ?? [], ['security' => true]);
     }
 
+    /** Settings > Menu: how the menu is shown. Saved to the account, so it follows the user to any device. */
+    public const MENU_LAYOUTS = [
+        'sidebar' => 'Sidebar',
+        'boxes' => 'Boxes',
+    ];
+
+    /**
+     * Boxes: no sidebar, only the header; Home shows the modules as large boxes.
+     * Management have only the Dashboard, so they keep the sidebar.
+     */
+    public function usesBoxMenu(): bool
+    {
+        return $this->menu_layout === 'boxes' && ! $this->isManagement();
+    }
+
     public const ROLE_MANAGEMENT = 'management';
+
     public const ROLE_STAFF = 'staff';
+
     public const ROLE_SUPER_ADMIN = 'super_admin';
 
     /** Management can only view the Dashboard. */

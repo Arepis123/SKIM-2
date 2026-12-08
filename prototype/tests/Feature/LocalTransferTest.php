@@ -1,0 +1,391 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Livewire\LocalTransfers\Create;
+use App\Livewire\LocalTransfers\Dashboard;
+use App\Livewire\LocalTransfers\Index;
+use App\Livewire\LocalTransfers\Show;
+use App\Models\ApprovalRequest;
+use App\Models\Contractor;
+use App\Models\LocalTransfer;
+use App\Models\User;
+use App\Models\Worker;
+use App\Notifications\ApprovalRequested;
+use App\Notifications\SystemAlert;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class LocalTransferTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function contractor(string $name, array $attributes = []): Contractor
+    {
+        static $n = 0;
+        $n++;
+
+        return Contractor::create(array_merge([
+            'clab_id' => sprintf('CLAB%06d', $n), 'registration_no' => "R{$n}", 'name' => $name, 'ssm_no' => "S{$n}",
+            'cidb_grade' => 'G5', 'cidb_expires_at' => today()->addYear(), 'state' => 'Selangor', 'hq_city' => 'Shah Alam',
+            'pic_name' => 'PIC', 'phone' => '012', 'workers' => 0, 'status' => 'active',
+            'membership_status' => 'active', 'membership_expires_at' => today()->addYear(), 'registered_at' => '2026-01-01',
+        ], $attributes));
+    }
+
+    private function worker(Contractor $c, string $name, array $attributes = []): Worker
+    {
+        static $n = 0;
+        $n++;
+
+        $worker = $c->workerRecords()->create(array_merge([
+            'name' => $name, 'passport_no' => sprintf('T%07d', $n), 'nationality' => 'Nepal',
+            'permit_expires_at' => today()->addYear(), 'passport_expires_at' => today()->addYears(3), 'entered_at' => today()->subYears(2),
+        ], $attributes))->fresh();
+        $worker->employments()->create(['contractor_id' => $c->id, 'started_at' => today()->subYears(2)]);
+
+        return $worker;
+    }
+
+    private function staff(string $name = 'Aida'): User
+    {
+        return User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF]);
+    }
+
+    private function management(): User
+    {
+        return User::factory()->create(['name' => 'Datuk Hamid', 'role' => User::ROLE_MANAGEMENT]);
+    }
+
+    /** A transfer of $workers from $from to $to, submitted $daysAgo days ago. */
+    private function transfer(Contractor $from, Contractor $to, array $workers, string $status = 'requested', int $daysAgo = 1, array $attributes = []): LocalTransfer
+    {
+        static $n = 0;
+        $n++;
+
+        $transfer = LocalTransfer::create(array_merge([
+            'from_contractor_id' => $from->id, 'to_contractor_id' => $to->id, 'reference_no' => sprintf('LT-2612-%05d', $n),
+            'workers_count' => count($workers), 'status' => $status, 'submitted_at' => today()->subDays($daysAgo), 'reason' => 'Project ended.',
+        ], $attributes));
+        $transfer->workers()->attach(collect($workers)->pluck('id'));
+
+        return $transfer;
+    }
+
+    public function test_local_transfer_has_a_dashboard_and_a_list_with_three_tabs_for_staff(): void
+    {
+        $this->actingAs($this->staff())->get(route('local-transfers.index'))->assertOk()
+            ->assertSee('href="'.route('local-transfers.dashboard').'"', false)
+            ->assertSeeInOrder(['Local Transfer', 'Dashboard', 'All local transfers', 'All Local Transfers', 'Contractors', 'Workers', 'Activity']);
+        $this->get(route('local-transfers.dashboard'))->assertOk()->assertSee('Local transfer dashboard');
+        $this->get(route('local-transfers.create'))->assertOk()->assertSee('New local transfer');
+
+        $this->actingAs($this->management());
+        $this->get(route('local-transfers.index'))->assertForbidden();
+        $this->get(route('local-transfers.dashboard'))->assertForbidden();
+        $this->get(route('local-transfers.create'))->assertForbidden();
+    }
+
+    public function test_transfer_details_page_shows_the_contractors_workers_and_activity_as_tabs(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.', ['pic_name' => 'Encik Rahman']);
+        $staff = $this->staff();
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai')]);
+        ApprovalRequest::submit($transfer, $staff)->approve($this->management(), 'Quota checked.');
+
+        $this->actingAs($staff)->get(route('local-transfers.show', $transfer))->assertOk()
+            ->assertSeeInOrder(['Transfer details', $transfer->reference_no, 'Handover', 'Next: hand over the workers.'])
+            ->assertSeeInOrder(['Contractors', 'Workers', 'Activity'])
+            ->assertSeeInOrder(['Sending contractor', 'Bina Jaya Sdn. Bhd.', 'Receiving contractor', 'Mega Bina Sdn. Bhd.', 'Encik Rahman', 'Project ended.'])
+            ->assertSeeInOrder(['Ram Bahadur Rai', 'Bina Jaya Sdn. Bhd.'])
+            ->assertSeeInOrder(['Approved by Datuk Hamid', 'Quota checked.', 'Requested by Aida']);
+
+        $this->actingAs($this->management())->get(route('local-transfers.show', $transfer))->assertForbidden();
+    }
+
+    public function test_contractors_tab_searches_and_filters_transfers(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $tiang = $this->contractor('Tiang Utama Bhd.');
+        $old = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai')], 'approved', daysAgo: 15);
+        $recent = $this->transfer($bina, $tiang, [$this->worker($bina, 'Hari Magar')]);
+        $done = $this->transfer($mega, $tiang, [$this->worker($mega, 'Bishnu Tamang')], 'completed', daysAgo: 20);
+
+        $page = Livewire::actingAs($this->staff())->test(Index::class)
+            ->assertSee([$old->reference_no, $recent->reference_no, $done->reference_no]);
+
+        $page->set('search', 'tiang')->assertSee([$recent->reference_no, $done->reference_no])->assertDontSee($old->reference_no);
+        $page->set('search', '')->set('status', 'completed')->assertSee($done->reference_no)->assertDontSee($recent->reference_no);
+
+        // Open for longer than the limit: the completed one is older but closed.
+        $page->set('status', '')->set('overdue', true)
+            ->assertSee($old->reference_no)->assertDontSee([$recent->reference_no, $done->reference_no]);
+    }
+
+    public function test_workers_tab_lists_each_worker_in_a_transfer(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai'), $this->worker($bina, 'Hari Magar')]);
+        $this->worker($bina, 'Bishnu Tamang');
+
+        Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'workers'])->test(Index::class)
+            ->assertSee(['Hari Magar', 'Ram Bahadur Rai'])->assertDontSee('Bishnu Tamang')
+            ->set('workerSearch', 'hari')->assertSee('Hari Magar')->assertDontSee('Ram Bahadur Rai');
+    }
+
+    public function test_activity_tab_shows_what_happened_to_transfers_newest_first(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai')]);
+        ApprovalRequest::submit($transfer, $staff)->approve($this->management(), 'Quota checked.');
+        $transfer->fresh()->handOver(today(), 'Aida');
+
+        $page = Livewire::actingAs($staff)->withQueryParams(['tab' => 'activity'])->test(Index::class)
+            ->assertSeeInOrder(['Transferred', '1 worker moved.', 'Approved', 'Quota checked.', 'Datuk Hamid', 'Requested', '1 worker · Project ended.']);
+
+        $page->set('event', 'approved')->assertSee('Quota checked.')->assertDontSee('1 worker moved.');
+    }
+
+    public function test_a_new_transfer_checks_the_contractors_and_workers(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $suspended = $this->contractor('Cahaya Timur Bhd.', ['status' => 'suspended']);
+        $ram = $this->worker($bina, 'Ram Bahadur Rai');
+        $expired = $this->worker($bina, 'Hari Magar', ['permit_expires_at' => today()->subDay()]);
+        $busy = $this->worker($bina, 'Bishnu Tamang');
+        $outsourced = $this->worker($bina, 'Sita Gurung', ['type' => 'outsource']);
+        $this->transfer($bina, $mega, [$busy]);
+
+        // The workers are listed once the worker type is chosen, and only workers of that type.
+        $form = Livewire::actingAs($this->staff())->test(Create::class)
+            ->set('fromId', (string) $bina->id)
+            ->assertDontSee('Ram Bahadur Rai')
+            ->call('submit')->assertHasErrors(['workerType' => 'required'])->assertSee('Choose the worker type: Normal or Outsource.')
+            ->set('workerType', 'normal')
+            ->assertSee(['Permit expired', 'In another transfer'])->assertDontSee('Sita Gurung')
+            ->assertDontSee($suspended->name.' · ')
+            ->set('reason', 'Project ended.');
+
+        $form->set('toId', (string) $bina->id)->call('submit')
+            ->assertHasErrors(['toId' => 'Choose a different contractor to transfer to.', 'workerIds' => 'Select at least one worker.']);
+        $form->set('toId', (string) $suspended->id)->call('submit')
+            ->assertHasErrors(['toId' => 'Cahaya Timur Bhd. is suspended. Only an active contractor can take workers.']);
+        $form->set('toId', (string) $mega->id)->set('workerIds', [(string) $ram->id, (string) $expired->id, (string) $busy->id, (string) $outsourced->id])->call('submit')
+            ->assertHasErrors(['workerIds.1' => 'not_in', 'workerIds.2' => 'not_in', 'workerIds.3' => 'exists'])->assertHasNoErrors('workerIds.0');
+
+        $this->assertSame(1, LocalTransfer::count());
+    }
+
+    public function test_a_new_transfer_goes_to_management_for_approval(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $ram = $this->worker($bina, 'Ram Bahadur Rai', ['type' => 'outsource']);
+        $management = $this->management();
+
+        // Started from the worker (global search): the sending contractor, the worker type and the worker are filled in.
+        Livewire::actingAs($this->staff())->withQueryParams(['worker' => $ram->id])->test(Create::class)
+            ->assertSet('fromId', (string) $bina->id)->assertSet('workerType', 'outsource')->assertSet('workerIds', [(string) $ram->id])
+            ->set('toId', (string) $mega->id)->set('reason', 'Workers needed at the new site.')
+            ->call('submit')->assertHasNoErrors()->assertRedirect(route('local-transfers.index'));
+
+        $transfer = LocalTransfer::sole();
+        $this->assertSame(['LT-'.now()->format('ym').'-00001', 'requested', 'outsource', 1, [$ram->id]],
+            [$transfer->reference_no, $transfer->status, $transfer->worker_type, $transfer->workers_count, $transfer->workers->pluck('id')->all()]);
+        $this->assertSame('1 outsource worker from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd.', $transfer->approvalRequest->summary());
+        $this->assertSame('pending', $transfer->approvalRequest->status);
+        $notification = $management->notifications()->sole();
+        $this->assertSame([ApprovalRequested::class, '1 outsource worker from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd. Requested by Aida.'],
+            [$notification->type, $notification->data['text']]);
+    }
+
+    public function test_handover_moves_the_workers_and_their_employment(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['workers' => 2]);
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        [$ram, $hari] = [$this->worker($bina, 'Ram Bahadur Rai'), $this->worker($bina, 'Hari Magar')];
+        $transfer = $this->transfer($bina, $mega, [$ram], daysAgo: 3);
+        ApprovalRequest::submit($transfer, $this->staff())->approve($this->management());
+
+        // From the list's row menu: the page opens on the handover step, dated today.
+        $page = Livewire::actingAs($this->staff('Faizal'))->withQueryParams(['action' => 'handover'])->test(Show::class, ['transfer' => $transfer->fresh()])
+            ->assertSet('handoverDate', today()->toDateString());
+        $page->set('handoverDate', today()->addDay()->toDateString())->call('handOver')->assertHasErrors('handoverDate');
+        $page->set('handoverDate', today()->subDay()->toDateString())->call('handOver')->assertHasErrors('handoverDate');
+        $page->set('handoverDate', today()->toDateString())->call('handOver')->assertHasNoErrors();
+
+        $this->assertSame(['completed', 'Faizal'], [$transfer->fresh()->status, $transfer->fresh()->completed_by]);
+        $this->assertSame([$mega->id, $bina->id], [$ram->fresh()->contractor_id, $hari->fresh()->contractor_id]);
+        $this->assertSame([1, 1], [$bina->fresh()->workers, $mega->fresh()->workers]);
+
+        [$now, $before] = $ram->employments()->get()->all();
+        $this->assertSame([$mega->id, $transfer->id, null], [$now->contractor_id, $now->local_transfer_id, $now->ended_at]);
+        $this->assertSame([$bina->id, today()->toDateString()], [$before->contractor_id, $before->ended_at->toDateString()]);
+    }
+
+    public function test_a_transfer_is_not_handed_over_when_a_worker_is_no_longer_active(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $ram = $this->worker($bina, 'Ram Bahadur Rai');
+        $transfer = $this->transfer($bina, $mega, [$ram], 'approved');
+        $ram->update(['status' => 'inactive']);
+
+        Livewire::actingAs($this->staff())->test(Show::class, ['transfer' => $transfer])
+            ->call('startHandover')->call('handOver')
+            ->assertHasErrors(['handoverDate' => 'Ram Bahadur Rai is no longer active.']);
+
+        $this->assertSame([$bina->id, 'approved'], [$ram->fresh()->contractor_id, $transfer->fresh()->status]);
+    }
+
+    public function test_cancelling_a_transfer_withdraws_the_request_to_management(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $management = $this->management();
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai')]);
+        $request = ApprovalRequest::submit($transfer, $staff);
+
+        $page = Livewire::actingAs($staff)->test(Show::class, ['transfer' => $transfer])->call('startCancel');
+        $page->call('cancel')->assertHasErrors(['cancelReason' => 'required']);
+        $page->set('cancelReason', 'No longer needed.')->call('cancel')->assertHasNoErrors();
+
+        $this->assertSame(['cancelled', 'Aida', 'No longer needed.'], [$transfer->fresh()->status, $transfer->fresh()->cancelled_by, $transfer->fresh()->cancel_reason]);
+        $this->assertSame('withdrawn', $request->fresh()->status);
+        $this->assertSame(0, $management->unreadNotifications()->count());
+    }
+
+    public function test_a_request_opens_its_transfer_and_is_checked_before_approval(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai')]);
+        $request = ApprovalRequest::submit($transfer, $staff);
+
+        $this->assertSame(route('local-transfers.show', $transfer), $request->recordUrl());
+        $this->actingAs($staff)->get($request->recordUrl())->assertOk()->assertSee([$transfer->reference_no, 'Ram Bahadur Rai', 'Project ended.']);
+
+        $mega->update(['status' => 'suspended']);
+        $this->assertSame('Mega Bina Sdn. Bhd. is suspended. Only an active contractor can take workers.', $request->fresh()->problem());
+    }
+
+    public function test_an_outsource_transfer_gets_its_contract_before_the_handover(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['workers' => 1]);
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $ram = $this->worker($bina, 'Ram Bahadur Rai', ['type' => 'outsource']);
+        $transfer = $this->transfer($bina, $mega, [$ram], daysAgo: 3, attributes: ['worker_type' => 'outsource']);
+        $request = ApprovalRequest::submit($transfer, $this->staff());
+        $request->approve($this->management());
+        $this->assertSame('Generate the contract, then hand over the workers.', $request->fresh()->nextStep());
+
+        $page = Livewire::actingAs($this->staff('Faizal'))->test(Show::class, ['transfer' => $transfer->fresh()])
+            ->call('startHandover')->call('handOver')->assertHasErrors(['handoverDate' => 'Generate the contract before the handover.']);
+
+        // From the list's row menu: the page opens on the contract step, starting today.
+        $page = Livewire::actingAs($this->staff('Faizal'))->withQueryParams(['action' => 'contract'])->test(Show::class, ['transfer' => $transfer->fresh()])
+            ->assertSet('contractStart', today()->toDateString());
+        $page->set('contractStart', today()->subDays(4)->toDateString())->call('generateContract')->assertHasErrors('contractStart');
+        $page->set('contractStart', today()->addDays(91)->toDateString())->call('generateContract')->assertHasErrors(['contractStart' => 'The contract must start within 90 days.']);
+        $page->set('contractStart', today()->addDays(10)->toDateString())->call('generateContract')->assertHasNoErrors();
+
+        $transfer->refresh();
+        $this->assertSame(['OSC-'.now()->format('ym').'-00001', today()->addDays(10)->toDateString(), today()->addDays(10)->addYear()->subDay()->toDateString(), 'Faizal'],
+            [$transfer->contract_no, $transfer->contract_starts_at->toDateString(), $transfer->contract_ends_at->toDateString(), $transfer->contract_generated_by]);
+        $this->assertSame('Hand over the workers.', $request->fresh()->nextStep());
+
+        // The year runs from the handover, not the planned start; the worker's contract expiry follows it.
+        $page->call('startHandover')->set('handoverDate', today()->toDateString())->call('handOver')->assertHasNoErrors();
+
+        $end = today()->addYear()->subDay()->toDateString();
+        $this->assertSame(['completed', today()->toDateString(), $end], [$transfer->fresh()->status, $transfer->fresh()->contract_starts_at->toDateString(), $transfer->fresh()->contract_ends_at->toDateString()]);
+        $this->assertSame([$mega->id, $end], [$ram->fresh()->contractor_id, $ram->fresh()->contract_expires_at->toDateString()]);
+    }
+
+    public function test_the_contract_prints_for_staff_once_generated(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Ram Bahadur Rai', ['type' => 'outsource'])], 'approved', attributes: ['worker_type' => 'outsource']);
+        $staff = $this->staff();
+
+        $this->actingAs($staff)->get(route('local-transfers.contract', $transfer))->assertNotFound();
+
+        $transfer->generateContract(today(), 'Aida');
+        $this->actingAs($staff)->get(route('local-transfers.contract', $transfer))->assertOk()
+            ->assertSee([$transfer->contract_no, 'Mega Bina Sdn. Bhd.', 'Ram Bahadur Rai', today()->addYear()->subDay()->format('d F Y')]);
+        $this->actingAs($this->management())->get(route('local-transfers.contract', $transfer))->assertForbidden();
+    }
+
+    public function test_outsourced_workers_due_back_to_clab_are_flagged_and_alerted(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $placed = fn (string $name, int $endsInDays, array $worker = []) => $this->transfer($bina, $mega, [$this->worker($mega, $name, ['type' => 'outsource'] + $worker)], 'completed', 400, [
+            'worker_type' => 'outsource', 'completed_at' => today()->addDays($endsInDays)->subYear(), 'contract_no' => 'OSC-'.$name,
+            'contract_starts_at' => today()->addDays($endsInDays)->subYear(), 'contract_ends_at' => today()->addDays($endsInDays),
+        ]);
+        $soon = $placed('Ram Bahadur Rai', 20);
+        $overdue = $placed('Hari Magar', -5);
+        $returned = $placed('Bishnu Tamang', -5, ['status' => 'inactive']);
+        $later = $placed('Sita Gurung', 200);
+        $normal = $this->transfer($bina, $mega, [$this->worker($mega, 'Gopal Thapa')], 'completed', 30, ['completed_at' => today()->subDays(20)]);
+
+        $this->assertSame(['soon', 'overdue', null, null], [$soon->returnTone(), $overdue->returnTone(), $returned->returnTone(), $later->returnTone()]);
+
+        $staff = $this->staff();
+        Livewire::actingAs($staff)->test(Index::class)
+            ->assertSee('2 outsource transfers due back to CLAB, 1 overdue')
+            ->call('showDueBack')->assertSet('dueBack', true)
+            ->assertSee([$soon->reference_no, $overdue->reference_no, 'Overdue to CLAB'])->assertDontSee([$returned->reference_no, $later->reference_no, $normal->reference_no])
+            ->set('dueBack', false)->set('workerType', 'normal')
+            ->assertSee($normal->reference_no)->assertDontSee($soon->reference_no);
+
+        Livewire::actingAs($staff)->test(Show::class, ['transfer' => $overdue])->assertSee('Overdue: workers were due back to CLAB on');
+
+        $this->artisan('skim:alerts')->assertSuccessful();
+        $alert = $staff->notifications()->where('type', SystemAlert::class)->where('data->key', 'like', 'outsource-due-back:%')->sole();
+        $this->assertSame(['2 outsource transfers due back to CLAB, 1 overdue', route('local-transfers.index', ['due_back' => 1])], [$alert->data['title'], $alert->data['url']]);
+    }
+
+    public function test_dashboard_shows_workers_moved_each_month_top_receivers_and_who_is_due_back(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $kota = $this->contractor('Kota Bina Sdn. Bhd.');
+        $moved = fn (Contractor $to, int $workers, string $type, $completedAt) => $this->transfer($bina, $to,
+            collect(range(1, $workers))->map(fn () => $this->worker($bina, 'Worker'))->all(), 'completed', 30,
+            ['worker_type' => $type, 'completed_at' => $completedAt]);
+        $moved($mega, 2, 'normal', today());
+        $moved($kota, 1, 'outsource', today()->startOfMonth()->subMonths(3));
+        $moved($kota, 5, 'normal', today()->startOfMonth()->subMonths(12));
+        $this->transfer($bina, $mega, [$this->worker($bina, 'Waiting')]);
+        $dueBack = fn (int $endsInDays) => $this->transfer($bina, $kota, [$this->worker($kota, 'Outsourced', ['type' => 'outsource'])], 'completed', 400, [
+            'worker_type' => 'outsource', 'completed_at' => today()->subDays(400),
+            'contract_starts_at' => today()->addDays($endsInDays)->subYear(), 'contract_ends_at' => today()->addDays($endsInDays),
+        ]);
+        $later = $dueBack(20);
+        $ended = $dueBack(-5);
+
+        $dashboard = Livewire::actingAs($this->staff())->test(Dashboard::class)->assertSee('Receiving the most')->instance();
+
+        $months = $dashboard->monthlyWorkers;
+        $this->assertCount(12, $months);
+        $this->assertSame(['month' => today()->startOfMonth()->toDateString(), 'workers' => 2, 'normal' => 2, 'outsource' => 0], $months[11]);
+        $this->assertSame(['workers' => 1, 'normal' => 0, 'outsource' => 1], array_slice($months[8], 1));
+        $this->assertSame(3, array_sum(array_column($months, 'workers')));
+
+        $this->assertSame([['Mega Bina Sdn. Bhd.', 2], ['Kota Bina Sdn. Bhd.', 1]], array_map(fn (array $row) => [$row['label'], $row['count']], $dashboard->topReceivers));
+        $this->assertSame(route('local-transfers.index', ['search' => 'Mega Bina Sdn. Bhd.']), $dashboard->topReceivers[0]['url']);
+        $this->assertSame([$ended->reference_no, $later->reference_no], $dashboard->dueBackSoonest->pluck('reference_no')->all());
+    }
+}

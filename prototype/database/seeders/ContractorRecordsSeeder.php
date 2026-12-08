@@ -169,6 +169,7 @@ class ContractorRecordsSeeder extends Seeder
                 $name = $given[mt_rand(0, count($given) - 1)].' '.$family[mt_rand(0, count($family) - 1)];
             } while (isset($used[$name]));
             $used[$name] = true;
+            $enteredDaysAgo = mt_rand(60, 3300);
 
             $workers[] = $c->workerRecords()->create([
                 'name' => $name,
@@ -179,8 +180,10 @@ class ContractorRecordsSeeder extends Seeder
                 'nationality' => $nationality,
                 // About a quarter are outsourced through CLAB; the rest are the contractor's own (normal).
                 'type' => mt_rand(1, 4) === 1 ? 'outsource' : 'normal',
-                'entered_at' => today()->subDays(mt_rand(60, 3300))->toDateString(),
+                'entered_at' => today()->subDays($enteredDaysAgo)->toDateString(),
                 'permit_expires_at' => today()->addDays(mt_rand(20, 540))->toDateString(),
+                // Added to SKIM some time in the last two years, never before the worker entered Malaysia.
+                'created_at' => now()->subDays(mt_rand(0, min($enteredDaysAgo, 730)))->subMinutes(mt_rand(0, 600)),
             ]);
         }
 

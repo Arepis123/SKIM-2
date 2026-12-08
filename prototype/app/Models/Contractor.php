@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -237,5 +238,18 @@ class Contractor extends Model
             $date->lte(now()->addDays(60)) => 'soon',
             default => null,
         };
+    }
+
+    /**
+     * CLAB membership or CIDB registration expiring within 60 days, today and the 60th day included.
+     * Shared by the contractor list filter, the daily alert and the badge on the Home box.
+     */
+    public function scopeExpiringSoon(Builder $query): Builder
+    {
+        $window = [today(), today()->addDays(60)];
+
+        return $query->where(fn (Builder $q) => $q
+            ->whereBetween('contractors.membership_expires_at', $window)
+            ->orWhereBetween('contractors.cidb_expires_at', $window));
     }
 }

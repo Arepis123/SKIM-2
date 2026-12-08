@@ -116,7 +116,7 @@ class GlobalSearch extends Component
                 ->map(fn ($t) => ['key' => 'lt-'.$t->id, 'icon' => 'arrow-left-right', 'title' => $t->reference_no,
                     'meta' => 'Local transfer · '.$t->fromContractor->name.' → '.$t->toContractor->name,
                     'badge' => [$t->stageLabel(), $t->stageColor()],
-                    'url' => route('contractors.show', ['contractor' => $t->to_contractor_id, 'tab' => 'workers']), 'rank' => $rank($t->reference_no)]),
+                    'url' => route('local-transfers.show', $t), 'rank' => $rank($t->reference_no)]),
         ];
 
         $total = LeaveApplication::where('reference_no', 'like', $like)->count()
@@ -214,6 +214,7 @@ class GlobalSearch extends Component
         if (($worker = $top('labours')) && $worker['rank'] <= 1) {
             $actions[] = ['key' => 'apply-'.$worker['id'], 'icon' => 'calendar', 'title' => "Apply for leave for {$worker['title']}", 'url' => route('labour.leave', ['apply' => $worker['id']]), 'rank' => 1];
             $actions[] = ['key' => 'worker-status-'.$worker['id'], 'icon' => 'refresh-cw', 'title' => "Change status of {$worker['title']}", 'url' => route('labour.change-status', ['worker' => $worker['id']]), 'rank' => 1];
+            $actions[] = ['key' => 'transfer-'.$worker['id'], 'icon' => 'arrow-left-right', 'title' => "Transfer {$worker['title']} to another contractor", 'url' => route('local-transfers.create', ['worker' => $worker['id']]), 'rank' => 1];
         }
         if (($contractor = $top('contractors')) && $contractor['rank'] === 0) {
             $actions[] = ['key' => 'contractor-status-'.$contractor['id'], 'icon' => 'refresh-cw', 'title' => "Change status of {$contractor['title']}", 'url' => route('contractors.change-status', ['contractor' => $contractor['id']]), 'rank' => 1];
@@ -227,6 +228,7 @@ class GlobalSearch extends Component
     {
         return $this->matching([
             ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave', ['apply' => 'new'])],
+            ['key' => 'new-transfer', 'icon' => 'arrow-left-right', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')],
         ], $q);
     }
 
@@ -238,11 +240,15 @@ class GlobalSearch extends Component
         return $this->matching(array_filter([
             $staff ? ['key' => 'home', 'icon' => 'house', 'title' => 'Home', 'url' => route('home')] : null,
             $user->can('management') ? ['key' => 'dashboard', 'icon' => 'chart-column', 'title' => 'Dashboard', 'words' => 'statistics', 'url' => route('dashboard')] : null,
+            $staff ? ['key' => 'contractor-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Contractor', 'words' => 'statistics summary', 'url' => route('contractors.dashboard')] : null,
             $staff ? ['key' => 'contractors', 'icon' => 'building', 'title' => 'All contractors', 'meta' => 'Contractor', 'words' => 'company kontraktor syarikat', 'url' => route('contractors.index')] : null,
             $staff ? ['key' => 'contractor-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Contractor', 'words' => 'blacklist suspend', 'url' => route('contractors.change-status')] : null,
+            $staff ? ['key' => 'labour-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Labour', 'words' => 'statistics summary workers', 'url' => route('labour.dashboard')] : null,
             $staff ? ['key' => 'labours', 'icon' => 'users', 'title' => 'All labours', 'meta' => 'Labour', 'words' => 'workers pekerja', 'url' => route('labour.workers')] : null,
             $staff ? ['key' => 'labour-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Labour', 'words' => 'workers runaway pekerja', 'url' => route('labour.change-status')] : null,
             $staff ? ['key' => 'leave', 'icon' => 'calendar', 'title' => 'Leave application', 'meta' => 'Labour', 'words' => 'cuti', 'url' => route('labour.leave')] : null,
+            $staff ? ['key' => 'local-transfer-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Local Transfer', 'words' => 'statistics summary', 'url' => route('local-transfers.dashboard')] : null,
+            $staff ? ['key' => 'local-transfers', 'icon' => 'arrow-left-right', 'title' => 'All local transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
             ['key' => 'approvals', 'icon' => 'clipboard-check', 'title' => $user->can('management') ? 'Approval requests' : 'My requests', 'meta' => 'Notifications', 'words' => 'approve approval', 'url' => route('notifications', ['tab' => 'approvals'])],
             ['key' => 'notifications', 'icon' => 'bell', 'title' => 'Notifications', 'words' => 'alerts messages', 'url' => route('notifications', ['tab' => 'notifications'])],
             ['key' => 'settings', 'icon' => 'settings', 'title' => 'Settings', 'url' => route('settings')],

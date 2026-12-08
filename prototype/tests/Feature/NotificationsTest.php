@@ -253,7 +253,7 @@ class NotificationsTest extends TestCase
         $request->approve($this->management());
 
         $this->assertSame('approved', $transfer->fresh()->status);
-        $this->assertSame('Approved by Datuk Hamid. Next: carry out the transfer.', $staff->notifications()->sole()->data['text']);
+        $this->assertSame('Approved by Datuk Hamid. Next: hand over the workers.', $staff->notifications()->sole()->data['text']);
     }
 
     public function test_the_bell_lists_the_latest_and_opens_one_on_the_notifications_page(): void
@@ -328,6 +328,17 @@ class NotificationsTest extends TestCase
         $this->artisan('skim:message', ['title' => 'Planned maintenance', 'text' => 'Saturday 10 pm to 2 am.'])->assertSuccessful();
         $this->assertSame('message', $hamid->notifications()->sole()->data['kind']);
         $this->assertSame(3, $staff->notifications()->count());
+    }
+
+    public function test_contractors_expiring_on_the_60th_day_are_alerted_but_not_the_61st(): void
+    {
+        $staff = $this->staff();
+        $this->contractor('Last Day Sdn. Bhd.')->update(['membership_expires_at' => today()->addDays(60)]);
+        $this->contractor('Next Day Sdn. Bhd.')->update(['cidb_expires_at' => today()->addDays(61)]);
+
+        $this->artisan('skim:alerts')->assertSuccessful();
+
+        $this->assertSame(['1 contractor: membership or CIDB expires within 60 days'], $staff->notifications()->get()->pluck('data.title')->all());
     }
 
     public function test_management_can_open_the_notifications_page_and_the_bell_is_on_every_page(): void

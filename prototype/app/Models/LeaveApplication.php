@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
@@ -176,5 +177,33 @@ class LeaveApplication extends Model
                 ->whereDate('leave_from', '<=', $returnBy)->whereDate('return_by', '>=', $from)->exists() => 'The worker already has a leave application for these dates.',
             default => null,
         };
+    }
+
+    /**
+     * Applications showing $status (see STATUSES and status()): approved leave shows as approved, on leave, not
+     * returned or returned depending on today. Shared by the leave list's status filter and the Labour dashboard.
+     */
+    public function scopeShowingStatus(Builder $query, string $status): Builder
+    {
+        $notBack = fn () => $query->where('leave_applications.status', 'approved')->whereNull('leave_applications.returned_at');
+
+        return match ($status) {
+            'approved' => $notBack()->where('leave_applications.leave_from', '>', today()),
+            'on_leave' => $notBack()->where('leave_applications.leave_from', '<=', today())->where('leave_applications.return_by', '>=', today()),
+            'overdue' => $query->notReturned(),
+            'returned' => $query->where('leave_applications.status', 'approved')->whereNotNull('leave_applications.returned_at'),
+            default => $query->where('leave_applications.status', $status),
+        };
+    }
+
+    /**
+     * Approved leave whose return date has passed with no return recorded: the worker is not back.
+     * Shared by the leave list ("overdue"), the daily alert and the badge on the Home box.
+     */
+    public function scopeNotReturned(Builder $query): Builder
+    {
+        return $query->where('leave_applications.status', 'approved')
+            ->whereNull('leave_applications.returned_at')
+            ->where('leave_applications.return_by', '<', today());
     }
 }

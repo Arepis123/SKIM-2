@@ -5,6 +5,9 @@
     $current = $employments->first(fn ($e) => $e->isCurrent());
     $first = $employments->sortBy('started_at')->first();
     $previous = $employments->reject(fn ($e) => $e->isCurrent())->sortByDesc('started_at')->first();
+    // An outsourced worker placed by local transfer goes back to CLAB when the 1-year contract ends.
+    $placement = $current?->localTransfer?->isOutsource() && $current->localTransfer->status === 'completed' ? $current->localTransfer : null;
+    $backTone = \App\Models\Contractor::expiryTone($placement?->contract_ends_at);
 @endphp
 
 <flux:card size="sm">
@@ -41,6 +44,17 @@
             <flux:text>Contract expiry</flux:text>
             <x-expiry-date :date="$worker->contract_expires_at" field />
         </div>
+
+        @if ($placement)
+            <div>
+                <flux:text>Due back to CLAB</flux:text>
+                <flux:heading>
+                    <span @class(['tabular', 'expiry-'.$backTone => $backTone]) title="Outsource contract {{ $placement->contract_no }}">
+                        @if ($backTone === 'expired') Overdue @endif {{ $placement->contract_ends_at->format('d M Y') }}
+                    </span>
+                </flux:heading>
+            </div>
+        @endif
 
         <div>
             <flux:text>Salary</flux:text>
@@ -124,7 +138,14 @@
                             {{ $employment->ended_at->format('d M Y') }}
                         @endif
                     </flux:table.cell>
-                    <flux:table.cell>{{ $employment->localTransfer?->reference_no ?? '—' }}</flux:table.cell>
+                    <flux:table.cell>
+                        {{-- The Local Transfer page is for staff; Management see the reference only --}}
+                        @if ($employment->localTransfer && auth()->user()->can('staff'))
+                            <flux:link :href="route('local-transfers.show', $employment->local_transfer_id)" variant="ghost" wire:navigate>{{ $employment->localTransfer->reference_no }}</flux:link>
+                        @else
+                            {{ $employment->localTransfer?->reference_no ?? '—' }}
+                        @endif
+                    </flux:table.cell>
                 </flux:table.row>
             @empty
                 <flux:table.row>

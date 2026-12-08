@@ -62,9 +62,17 @@
                             @endforeach
                         </flux:select>
 
+                        <flux:select wire:model.live="passport" variant="listbox" label="Passport expires" placeholder="Any time" clearable>
+                            @foreach (\App\Models\Worker::PASSPORT_EXPIRY as $key => $band)
+                                <flux:select.option :value="$key">{{ $band['label'] }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
                         <flux:separator variant="subtle" />
 
                         <flux:switch wire:model.live="expiring" label="Expiring within 60 days" description="Work permit or passport expiry is coming up." />
+
+                        <flux:switch wire:model.live="added" label="Added this month" :description="'Records added since '.today()->startOfMonth()->format('j F').'.'" />
                     </div>
                 </flux:popover>
             </flux:dropdown>

@@ -9,6 +9,7 @@ use App\Livewire\Notifications\Index as Notifications;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
+use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -68,8 +69,9 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(['Ram Bahadur Rai', 'L9103663 · Utara Jaya Contractors Sdn. Bhd.', 0], [$groups[0]['items'][0]['title'], $groups[0]['items'][0]['meta'], $groups[0]['items'][0]['rank']]);
         $this->assertSame(route('labour.workers.show', $ram), $groups[0]['items'][0]['url']);
         $actions = collect($groups)->firstWhere('key', 'actions')['items'];
-        $this->assertSame(['Apply for leave for Ram Bahadur Rai', 'Change status of Ram Bahadur Rai'], array_slice(array_column($actions, 'title'), 0, 2));
+        $this->assertSame(['Apply for leave for Ram Bahadur Rai', 'Change status of Ram Bahadur Rai', 'Transfer Ram Bahadur Rai to another contractor'], array_slice(array_column($actions, 'title'), 0, 3));
         $this->assertSame(route('labour.leave', ['apply' => $ram->id]), $actions[0]['url']);
+        $this->assertSame(route('local-transfers.create', ['worker' => $ram->id]), $actions[2]['url']);
 
         // A partial passport no. lists both, by name; an old passport no. and a permit no. find the worker too.
         $this->assertSame(['Hari Magar', 'Ram Bahadur Rai'], array_column($this->search($this->staff(), 'L91036')[0]['items'], 'title'));
@@ -128,6 +130,13 @@ class GlobalSearchTest extends TestCase
 
         $item = $this->search($this->staff(), $application->fresh()->reference_no)[0]['items'][0];
         $this->assertSame(route('contractors.show', ['contractor' => $c->id, 'tab' => 'special-pass', 'application' => $application->id]), $item['url']);
+
+        $transfer = LocalTransfer::create([
+            'from_contractor_id' => $c->id, 'to_contractor_id' => $this->contractor('Tiang Utama Bhd.', 'CLAB004900')->id,
+            'reference_no' => 'LT-2612-00007', 'workers_count' => 1, 'status' => 'requested', 'submitted_at' => today(),
+        ]);
+        $item = $this->search($this->staff(), 'LT-2612-00007')[0]['items'][0];
+        $this->assertSame(route('local-transfers.show', $transfer), $item['url']);
 
         // The link opens the application.
         $this->actingAs($this->staff())->get(route('labour.leave', ['view' => $leave->id]))->assertOk()->assertSee($leave->fresh()->reference_no)->assertSee('Pokhara');

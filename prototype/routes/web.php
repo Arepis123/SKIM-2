@@ -2,21 +2,28 @@
 
 use App\Http\Controllers\AccountSwitchController;
 use App\Http\Controllers\LeaveLetterController;
-use App\Http\Controllers\WorkerPhotoController;
+use App\Http\Controllers\LocalTransferContractController;
 use App\Http\Controllers\SpecialPassLetterController;
+use App\Http\Controllers\WorkerPhotoController;
 use App\Livewire\Auth\Login;
 use App\Livewire\Contractors\ChangeStatus as ContractorChangeStatus;
+use App\Livewire\Contractors\Dashboard as ContractorDashboard;
 use App\Livewire\Contractors\Index as ContractorIndex;
 use App\Livewire\Contractors\Show as ContractorShow;
-use App\Livewire\Contractors\Workers as ContractorWorkers;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
+use App\Livewire\Contractors\Workers as ContractorWorkers;
 use App\Livewire\Dashboard;
 use App\Livewire\Home;
-use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Labour\ChangeStatus as LabourChangeStatus;
+use App\Livewire\Labour\Dashboard as LabourDashboard;
 use App\Livewire\Labour\LeaveApplications as LabourLeave;
 use App\Livewire\Labour\WorkerDetails as LabourWorkerDetails;
 use App\Livewire\Labour\Workers as LabourWorkers;
+use App\Livewire\LocalTransfers\Create as LocalTransferCreate;
+use App\Livewire\LocalTransfers\Dashboard as LocalTransferDashboard;
+use App\Livewire\LocalTransfers\Index as LocalTransferIndex;
+use App\Livewire\LocalTransfers\Show as LocalTransferShow;
+use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Profile;
 use App\Livewire\Settings;
 use Illuminate\Support\Facades\Auth;
@@ -28,22 +35,28 @@ Route::middleware('guest')->group(function () {
     Route::get('/login', Login::class)->name('login');
 });
 
-
 Route::middleware('auth')->group(function () {
     // Staff land on Home; Management land on Dashboard (Home redirects them there).
     Route::get('/home', Home::class)->name('home');
     Route::get('/dashboard', Dashboard::class)->middleware('can:management')->name('dashboard');
     // Staff pages: Management can only view the Dashboard.
     Route::middleware('can:staff')->group(function () {
+        Route::get('/contractors/dashboard', ContractorDashboard::class)->name('contractors.dashboard');
         Route::get('/contractors', ContractorIndex::class)->name('contractors.index');
         Route::get('/contractors/change-status', ContractorChangeStatus::class)->name('contractors.change-status');
         Route::get('/contractors/{contractor}/workers', ContractorWorkers::class)->name('contractors.workers');
         Route::get('/contractors/{contractor}/special-passes/create', SpecialPassCreate::class)->name('contractors.special-passes.create');
         Route::get('/special-pass-applications/{application}/warning-letter', [SpecialPassLetterController::class, 'warning'])->name('special-passes.warning-letter');
+        Route::get('/labour/dashboard', LabourDashboard::class)->name('labour.dashboard');
         Route::get('/labour/workers', LabourWorkers::class)->name('labour.workers');
         Route::get('/labour/change-status', LabourChangeStatus::class)->name('labour.change-status');
         Route::get('/labour/leave', LabourLeave::class)->name('labour.leave');
         Route::get('/leave-applications/{leave}/letter', LeaveLetterController::class)->name('leave-applications.letter');
+        Route::get('/local-transfers/dashboard', LocalTransferDashboard::class)->name('local-transfers.dashboard');
+        Route::get('/local-transfers', LocalTransferIndex::class)->name('local-transfers.index');
+        Route::get('/local-transfers/create', LocalTransferCreate::class)->name('local-transfers.create');
+        Route::get('/local-transfers/{transfer}', LocalTransferShow::class)->name('local-transfers.show');
+        Route::get('/local-transfers/{transfer}/contract', LocalTransferContractController::class)->name('local-transfers.contract');
     });
 
     // Staff, and Management view only (found through search): contractor and labour details. Registered after

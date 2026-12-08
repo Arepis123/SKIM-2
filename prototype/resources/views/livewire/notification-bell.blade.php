@@ -1,9 +1,12 @@
 {{-- Header bell: unread count, and the latest notifications in a dropdown --}}
 <div wire:poll.30s.visible>
-    @php $unread = $this->unreadCount; @endphp
+    @php
+        $unread = $this->unreadCount;
+        $onTeal = auth()->user()->usesBoxMenu(); // the box menu's teal header: light icon (see layouts.app)
+    @endphp
     <flux:dropdown position="bottom" align="end">
-        <div class="bell">
-            <flux:button icon="bell" icon:variant="outline" variant="subtle" size="sm"
+        <div @class(['bell', 'dark' => $onTeal])>
+            <flux:button icon="bell" icon:variant="outline" :variant="$onTeal ? 'ghost' : 'subtle'" size="sm"
                 :aria-label="$unread ? 'Notifications, '.$unread.' unread' : 'Notifications'" />
             @if ($unread)
                 <span class="bell-count" aria-hidden="true">{{ $unread > 9 ? '9+' : $unread }}</span>

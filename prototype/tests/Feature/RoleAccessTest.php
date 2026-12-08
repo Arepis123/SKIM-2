@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Livewire\Auth\Login;
+use App\Models\Contractor;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
@@ -61,7 +62,7 @@ class RoleAccessTest extends TestCase
 
     public function test_management_cannot_open_staff_pages(): void
     {
-        $contractor = \App\Models\Contractor::create([
+        $contractor = Contractor::create([
             'clab_id' => 'CLAB000001', 'registration_no' => 'CLAB-2026-00001', 'name' => 'Any Sdn. Bhd.', 'ssm_no' => '202001000001',
             'cidb_grade' => 'G3', 'cidb_expires_at' => now()->addYear(), 'state' => 'Selangor', 'hq_city' => 'Shah Alam',
             'pic_name' => 'Ahmad Faizal', 'phone' => '012-345 6789', 'workers' => 0, 'status' => 'active',
@@ -69,7 +70,7 @@ class RoleAccessTest extends TestCase
         ]);
         $this->actingAs($this->management());
 
-        foreach ([route('contractors.index'), route('contractors.change-status'),
+        foreach ([route('contractors.index'), route('contractors.change-status'), route('contractors.dashboard'), route('labour.dashboard'),
             route('contractors.workers', $contractor), route('contractors.special-passes.create', $contractor)] as $url) {
             $this->get($url)->assertForbidden();
         }
@@ -125,7 +126,7 @@ class RoleAccessTest extends TestCase
 
     public function test_dashboard_links_each_contractor_to_its_details_page(): void
     {
-        $contractor = \App\Models\Contractor::create([
+        $contractor = Contractor::create([
             'clab_id' => 'CLAB000001', 'registration_no' => 'CLAB-2026-00001', 'name' => 'Linked Bina Sdn. Bhd.', 'ssm_no' => '202001000001',
             'cidb_grade' => 'G3', 'cidb_expires_at' => now()->addYear(), 'state' => 'Selangor', 'hq_city' => 'Shah Alam',
             'pic_name' => 'Ahmad Faizal', 'phone' => '012-345 6789', 'workers' => 0, 'status' => 'active',

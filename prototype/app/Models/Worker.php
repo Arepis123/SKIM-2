@@ -2,8 +2,11 @@
 
 namespace App\Models;
 
+use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -116,6 +119,14 @@ class Worker extends Model
     ];
 
     public const GENDERS = ['male' => 'Male', 'female' => 'Female'];
+
+    /** How soon the passport expires, soonest first (the Labour dashboard and the labour list's filter). */
+    public const PASSPORT_EXPIRY = [
+        'expired' => ['label' => 'Expired', 'color' => 'red'],
+        '60d' => ['label' => 'Within 60 days', 'color' => 'amber'],
+        '6m' => ['label' => '61 days to 6 months', 'color' => 'blue'],
+        'later' => ['label' => 'More than 6 months', 'color' => 'green'],
+    ];
 
     /** Source countries approved for the construction sector. */
     public const NATIONALITIES = [
@@ -291,5 +302,46 @@ class Worker extends Model
     public function specialPasses(): HasMany
     {
         return $this->hasMany(SpecialPass::class);
+    }
+
+    /** Local transfers the worker has been put in, whatever came of them. */
+    public function localTransfers(): BelongsToMany
+    {
+        return $this->belongsToMany(LocalTransfer::class)->using(LocalTransferWorker::class);
+    }
+
+    /**
+     * Work permit (PLKS) or passport expiring within 60 days, today and the 60th day included.
+     * Shared by the labour list filter, the daily alert and the badge on the Home box.
+     */
+    public function scopeExpiringSoon(Builder $query): Builder
+    {
+        $window = [today(), today()->addDays(60)];
+
+        return $query->where(fn (Builder $q) => $q
+            ->whereBetween('workers.permit_expires_at', $window)
+            ->orWhereBetween('workers.passport_expires_at', $window));
+    }
+
+    /** Records added to SKIM in the calendar month that $day falls in (the Labour dashboard and the "Added this month" filter). */
+    public function scopeAddedInMonth(Builder $query, CarbonInterface $day): Builder
+    {
+        $start = $day->copy()->startOfMonth();
+
+        return $query->where('workers.created_at', '>=', $start)->where('workers.created_at', '<', $start->copy()->addMonth());
+    }
+
+    /** Passport expiring in one of the PASSPORT_EXPIRY bands; "60d" is the same window as scopeExpiringSoon(). */
+    public function scopePassportExpiry(Builder $query, string $band): Builder
+    {
+        $expires = 'workers.passport_expires_at';
+
+        return match ($band) {
+            'expired' => $query->where($expires, '<', today()),
+            '60d' => $query->whereBetween($expires, [today(), today()->addDays(60)]),
+            '6m' => $query->where($expires, '>', today()->addDays(60))->where($expires, '<=', today()->addMonths(6)),
+            'later' => $query->where($expires, '>', today()->addMonths(6)),
+            default => $query,
+        };
     }
 }

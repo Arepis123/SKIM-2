@@ -27,9 +27,9 @@ class Workers extends Component
     ];
 
     /** Filters in the "Filters" popover (counted on its badge). */
-    private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'expiring'];
+    private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'passport', 'expiring', 'added'];
 
-    private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'expiring'];
+    private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'passport', 'expiring', 'added'];
 
     #[Url(except: '')]
     public string $search = '';
@@ -46,8 +46,16 @@ class Workers extends Component
     #[Url(except: '')]
     public string $nationality = '';
 
+    /** A Worker::PASSPORT_EXPIRY band (the Labour dashboard links here). */
+    #[Url(except: '')]
+    public string $passport = '';
+
     #[Url(except: false)]
     public bool $expiring = false;
+
+    /** Only records added since the first of this month (the Labour dashboard links here). */
+    #[Url(except: false)]
+    public bool $added = false;
 
     #[Url(except: 'name')]
     public string $sortBy = 'name';
@@ -110,7 +118,9 @@ class Workers extends Component
             'substatus' => $this->substatus !== '' ? 'Substatus: '.$this->substatus : null,
             'type' => isset(Worker::TYPES[$this->type]) ? 'Type: '.Worker::TYPES[$this->type] : null,
             'nationality' => $this->nationality !== '' ? 'Nationality: '.$this->nationality : null,
+            'passport' => isset(Worker::PASSPORT_EXPIRY[$this->passport]) ? 'Passport expires: '.Worker::PASSPORT_EXPIRY[$this->passport]['label'] : null,
             'expiring' => $this->expiring ? 'Permit or passport expiring within 60 days' : null,
+            'added' => $this->added ? 'Added this month' : null,
         ]);
     }
 
@@ -135,9 +145,9 @@ class Workers extends Component
             ->when($this->substatus !== '', fn ($q) => $q->where('workers.substatus', $this->substatus))
             ->when(array_key_exists($this->type, Worker::TYPES), fn ($q) => $q->where('workers.type', $this->type))
             ->when($this->nationality !== '', fn ($q) => $q->where('workers.nationality', $this->nationality))
-            ->when($this->expiring, fn ($q) => $q->where(fn ($q) => $q
-                ->whereBetween('workers.permit_expires_at', [today()->toDateString(), today()->addDays(60)->toDateString()])
-                ->orWhereBetween('workers.passport_expires_at', [today()->toDateString(), today()->addDays(60)->toDateString()])))
+            ->when(isset(Worker::PASSPORT_EXPIRY[$this->passport]), fn ($q) => $q->passportExpiry($this->passport))
+            ->when($this->expiring, fn ($q) => $q->expiringSoon())
+            ->when($this->added, fn ($q) => $q->addedInMonth(today()))
             ->orderBy($column, $direction)
             ->orderBy('workers.name');
     }

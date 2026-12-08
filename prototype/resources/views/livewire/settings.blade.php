@@ -3,6 +3,51 @@
 
     <flux:separator variant="subtle" class="settings-divider" />
 
+    {{-- Menu (saved to the account). Management have only the Dashboard, so they keep the sidebar. --}}
+    @can('staff')
+        <section class="settings-section">
+            <div>
+                <flux:heading size="lg">Menu</flux:heading>
+                <flux:subheading>Choose how you move around SKIM. Saved to your account, so it follows you to any device.</flux:subheading>
+            </div>
+
+            <flux:radio.group wire:model.live="menuLayout" variant="cards" class="flex-col">
+                <flux:radio value="sidebar">
+                    <div class="menu-choice">
+                        <div class="menu-preview" aria-hidden="true">
+                            <div class="menu-preview-header"></div>
+                            <div class="menu-preview-body">
+                                <div class="menu-preview-sidebar"><span></span><span></span><span></span><span></span></div>
+                                <div class="menu-preview-lines"><span></span><span></span><span></span></div>
+                            </div>
+                        </div>
+                        <div>
+                            <flux:heading>Sidebar</flux:heading>
+                            <flux:subheading size="sm">The menu stays on the left of every page.</flux:subheading>
+                        </div>
+                    </div>
+                    <flux:radio.indicator />
+                </flux:radio>
+
+                <flux:radio value="boxes">
+                    <div class="menu-choice">
+                        <div class="menu-preview" aria-hidden="true">
+                            <div class="menu-preview-header"></div>
+                            <div class="menu-preview-boxes"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                        </div>
+                        <div>
+                            <flux:heading>Boxes</flux:heading>
+                            <flux:subheading size="sm">No sidebar. Home shows each module as a large box, and the CLAB logo takes you back there.</flux:subheading>
+                        </div>
+                    </div>
+                    <flux:radio.indicator />
+                </flux:radio>
+            </flux:radio.group>
+        </section>
+
+        <flux:separator variant="subtle" />
+    @endcan
+
     {{-- Preferences (this device) --}}
     <section class="settings-section">
         <div>

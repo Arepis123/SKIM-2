@@ -16,6 +16,7 @@ class SettingsTest extends TestCase
     {
         $this->actingAs(User::factory()->create())->get('/settings')
             ->assertOk()
+            ->assertSee('Choose how you move around SKIM')
             ->assertSee('Appearance')
             ->assertSee('Text size')
             ->assertSee('Email notifications')
@@ -73,5 +74,44 @@ class SettingsTest extends TestCase
             ->set('notifications.hacked', true);
 
         $this->assertArrayNotHasKey('hacked', $user->fresh()->notification_preferences);
+    }
+
+    public function test_choosing_boxes_saves_it_and_reloads_the_page(): void
+    {
+        $user = User::factory()->create();
+
+        Livewire::actingAs($user)->test(Settings::class)
+            ->assertSet('menuLayout', 'sidebar')
+            ->set('menuLayout', 'boxes')
+            ->assertRedirect(route('settings'));
+
+        $this->assertSame('boxes', $user->fresh()->menu_layout);
+    }
+
+    public function test_an_unknown_menu_layout_is_refused(): void
+    {
+        $user = User::factory()->create();
+
+        Livewire::actingAs($user)->test(Settings::class)
+            ->set('menuLayout', 'tiles')
+            ->assertHasErrors(['menuLayout' => 'in'])
+            ->assertNoRedirect();
+
+        $this->assertSame('sidebar', $user->fresh()->menu_layout);
+    }
+
+    public function test_management_cannot_change_the_menu(): void
+    {
+        $user = User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
+
+        $this->actingAs($user)->get('/settings')
+            ->assertOk()
+            ->assertDontSee('Choose how you move around SKIM');
+
+        Livewire::actingAs($user)->test(Settings::class)
+            ->set('menuLayout', 'boxes')
+            ->assertForbidden();
+
+        $this->assertSame('sidebar', $user->fresh()->menu_layout);
     }
 }

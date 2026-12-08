@@ -1,0 +1,116 @@
+{{--
+    CLAB's 1-year contract placing outsourced workers with the receiving contractor, print-ready (A4).
+    The wording is a prototype placeholder: replace it with CLAB's official contract text.
+--}}
+@php
+    $contractor = $transfer->toContractor;
+    $request = $transfer->approvalRequest;
+    $planned = $transfer->status !== 'completed';
+    $title = 'Contract '.$transfer->contract_no;
+@endphp
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    @include('partials.head', ['title' => $title])
+</head>
+<body class="letter-body">
+    {{-- Screen-only toolbar --}}
+    <div class="letter-toolbar">
+        <flux:text>Contract {{ $transfer->contract_no }} for {{ $transfer->reference_no }}</flux:text>
+        <div class="letter-toolbar-actions">
+            <flux:button size="sm" variant="ghost" x-data x-on:click="window.close()">Close</flux:button>
+            <flux:button size="sm" variant="primary" icon="printer" x-data x-on:click="window.print()">Print</flux:button>
+        </div>
+    </div>
+
+    <article class="letter">
+        <header class="letter-head">
+            <img src="{{ asset('images/clab-logo.png') }}" alt="Construction Labour Exchange Centre Berhad (CLAB)" class="letter-logo">
+        </header>
+
+        <table class="letter-meta">
+            <tr><td>Contract no.</td><td>{{ $transfer->contract_no }}</td></tr>
+            <tr><td>Transfer ref.</td><td>{{ $transfer->reference_no }}</td></tr>
+            <tr><td>Date</td><td>{{ $transfer->contract_generated_at->format('d F Y') }}</td></tr>
+        </table>
+
+        <p class="letter-subject">Contract for the placement of outsourced workers</p>
+
+        <p>This contract is made between:</p>
+
+        <ol class="letter-list">
+            <li><strong>Construction Labour Exchange Centre Berhad (CLAB)</strong>, the employer of record of the workers below; and</li>
+            <li>
+                <strong>{{ $contractor->name }}</strong> (CLAB ID {{ $contractor->clab_id }}@if ($contractor->ssm_no), SSM no. {{ $contractor->ssm_no }}@endif),
+                of {{ implode(', ', $contractor->hqAddressLines()) }} (the Contractor).
+            </li>
+        </ol>
+
+        <p>
+            CLAB places the {{ $transfer->workers->count() === 1 ? 'worker' : $transfer->workers->count().' workers' }} below with the Contractor,
+            moving from {{ $transfer->fromContractor->name }}, for one year
+            from <strong>{{ $transfer->contract_starts_at->format('d F Y') }}</strong>
+            to <strong>{{ $transfer->contract_ends_at->format('d F Y') }}</strong>.
+            @if ($planned)
+                The dates are planned: the year runs from the handover date.
+            @endif
+        </p>
+
+        <table class="letter-workers">
+            <thead>
+                <tr><th>No.</th><th>Name</th><th>Passport no.</th><th>Nationality</th><th>Work permit no.</th><th>Permit valid until</th></tr>
+            </thead>
+            <tbody>
+                @foreach ($transfer->workers as $worker)
+                    <tr>
+                        <td>{{ $loop->iteration }}</td>
+                        <td>{{ $worker->name }}</td>
+                        <td>{{ $worker->passport_no }}</td>
+                        <td>{{ $worker->nationality }}</td>
+                        <td>{{ $worker->permit_no ?? '—' }}</td>
+                        <td>{{ $worker->permit_expires_at?->format('d M Y') ?? '—' }}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+
+        <p>Both parties agree that:</p>
+
+        <ol class="letter-list">
+            <li>The workers stay registered with CLAB. CLAB keeps responsibility for their work permits and passports.</li>
+            <li>The Contractor uses the workers only on its own construction sites and does not pass them to anyone else.</li>
+            <li>The Contractor looks after the workers' wages, accommodation and welfare under Malaysian law while they are placed with it.</li>
+            <li>The Contractor tells CLAB at once if a worker leaves, absconds, is injured or dies.</li>
+            <li>
+                The Contractor returns every worker to CLAB by <strong>{{ $transfer->contract_ends_at->format('d F Y') }}</strong>.
+                To keep a worker longer, the Contractor applies to CLAB for a new contract before that date.
+            </li>
+        </ol>
+
+        <div class="letter-signs">
+            <div class="letter-sign">
+                <p>Signed for CLAB</p>
+                <div class="letter-sign-line"></div>
+                <p class="letter-muted">Name:<br>Date:</p>
+            </div>
+            <div class="letter-sign">
+                <p>Signed for the Contractor</p>
+                <div class="letter-sign-line"></div>
+                <p class="letter-muted">Name:<br>Date:</p>
+            </div>
+        </div>
+
+        <p class="letter-footnote">
+            This contract is generated by SKIM for local transfer {{ $transfer->reference_no }}.
+            @if ($request?->status === 'approved')
+                Approved by {{ $request->decider?->name ?? 'Management' }} on {{ $request->decided_at->format('d M Y') }}.
+            @endif
+            Generated by {{ $transfer->contract_generated_by }} on {{ $transfer->contract_generated_at->format('d M Y') }}.
+            Printed by {{ auth()->user()->name }} on {{ today()->format('d M Y') }}.
+        </p>
+    </article>
+
+    @fluxScripts
+    <script>window.addEventListener('load', () => setTimeout(() => window.print(), 300));</script>
+</body>
+</html>

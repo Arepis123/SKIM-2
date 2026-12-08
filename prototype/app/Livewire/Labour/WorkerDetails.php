@@ -3,9 +3,11 @@
 namespace App\Livewire\Labour;
 
 use App\Livewire\Concerns\ViewOnlyForManagement;
+use App\Models\Contractor;
 use App\Models\RecentView;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -118,7 +120,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
             $value = $this->worker->{$field};
 
             return [$field => match (true) {
-                $value instanceof \Carbon\CarbonInterface => $value->toDateString(),
+                $value instanceof CarbonInterface => $value->toDateString(),
                 is_bool($value) => $value,
                 default => (string) $value,
             }];
@@ -449,7 +451,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
 
         foreach ($w->employments as $employment) {
             $events[] = $employment->local_transfer_id
-                ? ['date' => $employment->started_at, 'icon' => 'arrow-left-right', 'title' => 'Local transfer', 'text' => "To {$employment->contractor->name}, by {$employment->localTransfer->reference_no}."]
+                ? ['date' => $employment->started_at, 'icon' => 'arrow-left-right', 'title' => 'Local transfer', 'text' => "To {$employment->contractor->name}".($employment->localTransfer->isOutsource() ? ' on a 1-year contract' : '').", by {$employment->localTransfer->reference_no}."]
                 : ['date' => $employment->started_at, 'icon' => 'building', 'title' => 'First employer', 'text' => "Placed with {$employment->contractor->name}."];
         }
 
@@ -495,7 +497,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
     /** "Valid", "Expiring" or "Expired", with its tone, for a stat in the strip. */
     public static function validity($date): array
     {
-        $tone = \App\Models\Contractor::expiryTone($date);
+        $tone = Contractor::expiryTone($date);
 
         return [match ($tone) {
             'expired' => 'Expired',

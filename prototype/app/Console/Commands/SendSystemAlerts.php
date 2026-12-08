@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
+use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
 use App\Notifications\SystemAlert;
@@ -17,19 +18,18 @@ class SendSystemAlerts extends Command
 {
     protected $signature = 'skim:alerts';
 
-    protected $description = 'Alert staff to expiring permits and passports, workers not back from leave, and expiring contractor memberships';
+    protected $description = 'Alert staff to expiring permits and passports, workers not back from leave, outsourced workers due back to CLAB, and expiring contractor memberships';
 
     public function handle(): int
     {
         $from = today()->toDateString();
-        $to = today()->addDays(60)->toDateString();
         $count = fn (int $n, string $word) => $n.' '.str($word)->plural($n);
 
-        $workers = Worker::where('status', 'active')
-            ->where(fn ($q) => $q->whereBetween('permit_expires_at', [$from, $to])->orWhereBetween('passport_expires_at', [$from, $to]))
-            ->count();
-        $overdue = LeaveApplication::where('status', 'approved')->whereNull('returned_at')->where('return_by', '<', $from)->count();
-        $contractors = Contractor::where(fn ($q) => $q->whereBetween('membership_expires_at', [$from, $to])->orWhereBetween('cidb_expires_at', [$from, $to]))->count();
+        $workers = Worker::where('workers.status', 'active')->expiringSoon()->count();
+        $overdue = LeaveApplication::notReturned()->count();
+        $dueBack = LocalTransfer::dueBackToClab()->pluck('contract_ends_at');
+        $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
+        $contractors = Contractor::expiringSoon()->count();
 
         $alerts = array_filter([
             $overdue ? new SystemAlert(
@@ -40,10 +40,18 @@ class SendSystemAlerts extends Command
                 action: 'View leave not returned',
                 color: 'red',
             ) : null,
+            $dueBack->isNotEmpty() ? new SystemAlert(
+                key: 'outsource-due-back:'.$from,
+                title: $count($dueBack->count(), 'outsource transfer').' due back to CLAB'.($dueBackOverdue ? ", {$dueBackOverdue} overdue" : ''),
+                text: 'The 1-year contracts for these outsourced workers end within 60 days or have ended. Arrange with the contractors for the workers to return to CLAB.',
+                url: route('local-transfers.index', ['due_back' => 1]),
+                action: 'View transfers',
+                color: $dueBackOverdue ? 'red' : 'amber',
+            ) : null,
             $workers ? new SystemAlert(
                 key: 'workers-expiring:'.$from,
                 title: $count($workers, 'worker').': work permit or passport expires within 60 days',
-                text: "Active workers whose work permit (PLKS) or passport expires in the next 60 days. Remind the contractors to renew them in time.",
+                text: 'Active workers whose work permit (PLKS) or passport expires in the next 60 days. Remind the contractors to renew them in time.',
                 url: route('labour.workers', ['status' => 'active', 'expiring' => 1]),
                 action: 'View workers',
             ) : null,

@@ -111,15 +111,25 @@ class NotificationSeeder extends Seeder
     private function localTransfers(): void
     {
         foreach (LocalTransfer::orderBy('submitted_at')->orderBy('id')->get() as $transfer) {
+            $by = $this->requester();
             $requestedAt = $transfer->submitted_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59));
             $status = match ($transfer->status) {
                 'requested' => 'pending',
                 'rejected' => 'rejected',
+                'cancelled' => 'withdrawn',
                 default => 'approved',
             };
-            $decidedAt = $status === 'pending' ? null : $requestedAt->copy()->addHours(mt_rand(3, 72))->min(now()->subHour());
+            $decidedAt = match ($status) {
+                'pending' => null,
+                'withdrawn' => $transfer->cancelled_at,
+                default => $requestedAt->copy()->addHours(mt_rand(3, 72))->min(now()->subHour()),
+            };
+            // Whoever asked for a transfer called it off.
+            if ($status === 'withdrawn') {
+                $transfer->update(['cancelled_by' => $by->name]);
+            }
 
-            $this->request($transfer, $this->requester(), $requestedAt, $status, $decidedAt);
+            $this->request($transfer, $by, $requestedAt, $status, $decidedAt);
         }
     }
 

@@ -4,118 +4,126 @@
     @include('partials.head')
 </head>
 <body>
-    {{-- Collapsible sidebar (desktop: icon-only rail; mobile: slide-over) --}}
-    <flux:sidebar sticky collapsible class="app-sidebar">
-        <flux:sidebar.header>
-            <flux:sidebar.brand href="{{ route(auth()->user()->homeRoute()) }}" name="Sistem {{ config('app.name') }}" logo="{{ asset('images/clab-icon.png') }}" alt="CLAB" />
-            <flux:sidebar.collapse />
-        </flux:sidebar.header>
+    @php
+        // Settings > Menu: Boxes hides the sidebar; Home shows the modules as boxes instead.
+        $boxMenu = auth()->user()->usesBoxMenu();
+    @endphp
 
-        <flux:sidebar.nav>
-            {{-- Main --}}
-            <flux:sidebar.group heading="Main" class="sidebar-heading" />
+    @unless ($boxMenu)
+        {{-- Collapsible sidebar (desktop: icon-only rail; mobile: slide-over). Items: App\Support\Menu --}}
+        <flux:sidebar sticky collapsible class="app-sidebar">
+            <flux:sidebar.header>
+                <flux:sidebar.brand href="{{ route(auth()->user()->homeRoute()) }}" name="Sistem {{ config('app.name') }}" logo="{{ asset('images/clab-icon.png') }}" alt="CLAB" />
+                <flux:sidebar.collapse />
+            </flux:sidebar.header>
 
-            {{-- Management: Dashboard only. Staff: Home and the modules. Super Admin: everything. --}}
-            @can('staff')
-                <flux:sidebar.item icon="house" href="{{ route('home') }}" :current="request()->routeIs('home')" wire:navigate>Home</flux:sidebar.item>
-            @endcan
-            @can('management')
-                <flux:sidebar.item icon="chart-column" href="{{ route('dashboard') }}" :current="request()->routeIs('dashboard')" wire:navigate>Dashboard</flux:sidebar.item>
-            @endcan
-            @can('staff')
+            <flux:sidebar.nav>
+                @foreach (\App\Support\Menu::for(auth()->user()) as $section)
+                    <flux:sidebar.group :heading="$section['heading']" class="sidebar-heading" />
 
-                <flux:sidebar.group expandable icon="building" heading="Contractor">
-                    <flux:sidebar.item href="{{ route('contractors.index') }}" :current="request()->routeIs('contractors.index')" wire:navigate>All contractors</flux:sidebar.item>
-                    <flux:sidebar.item href="{{ route('contractors.change-status') }}" :current="request()->routeIs('contractors.change-status')" wire:navigate>Change Status</flux:sidebar.item>
-                </flux:sidebar.group>
+                    @foreach ($section['items'] as $item)
+                        @if ($item['children'])
+                            <flux:sidebar.group expandable :icon="$item['icon']" :heading="$item['label']">
+                                @foreach ($item['children'] as $child)
+                                    <flux:sidebar.item :href="$child['url'] ?? '#'" :current="$child['current']" :wire:navigate="(bool) $child['url']">{{ $child['label'] }}</flux:sidebar.item>
+                                @endforeach
+                            </flux:sidebar.group>
+                        @else
+                            <flux:sidebar.item :icon="$item['icon']" :href="$item['url'] ?? '#'" :current="$item['current']" :wire:navigate="(bool) $item['url']">{{ $item['label'] }}</flux:sidebar.item>
+                        @endif
+                    @endforeach
+                @endforeach
+            </flux:sidebar.nav>
+        </flux:sidebar>
+    @endunless
 
-                <flux:sidebar.group expandable icon="users" heading="Labour">
-                    <flux:sidebar.item href="{{ route('labour.workers') }}" :current="request()->routeIs('labour.workers')" wire:navigate>All labours</flux:sidebar.item>
-                    <flux:sidebar.item href="{{ route('labour.change-status') }}" :current="request()->routeIs('labour.change-status')" wire:navigate>Change Status</flux:sidebar.item>
-                    <flux:sidebar.item href="{{ route('labour.leave') }}" :current="request()->routeIs('labour.leave')" wire:navigate>Leave application</flux:sidebar.item>
-                </flux:sidebar.group>
-                <flux:sidebar.item icon="arrow-left-right" href="#">Local Transfer</flux:sidebar.item>
-                <flux:sidebar.item icon="id-card-lanyard" href="#">VDR</flux:sidebar.item>
-                <flux:sidebar.item icon="id-card" href="#">G1G3</flux:sidebar.item>
-                <flux:sidebar.item icon="refresh-cw" href="#">Renewal</flux:sidebar.item>
-                <flux:sidebar.item icon="wallet" href="#">Finance</flux:sidebar.item>
-            @endcan
-
-            @can('super-admin')
-                <flux:sidebar.group heading="Super Admin" class="sidebar-heading" />
-
-                <flux:sidebar.item icon="file-text" href="#">Report</flux:sidebar.item>
-                <flux:sidebar.item icon="cog" href="#">Configuration</flux:sidebar.item>
-                <flux:sidebar.item icon="clipboard-list" href="#">Activity Logs</flux:sidebar.item>
-                <flux:sidebar.item icon="user" href="#">Users</flux:sidebar.item>
-            @endcan
-        </flux:sidebar.nav>
-    </flux:sidebar>
-
-    {{-- Sticky top header --}}
-    <flux:header sticky class="app-header">
-        <flux:sidebar.toggle class="mobile-only" icon="menu" icon:variant="outline" size="sm" inset="left" />
+    {{-- Sticky top header. Box menu: a teal header; the logo and the icons take equal sides, so the search sits in the middle.
+         On teal, "dark" (on plain wrappers) gives the Flux brand, buttons and profile their light text; the dropdowns stay outside it. --}}
+    <flux:header sticky :class="$boxMenu ? 'app-header box-menu-header' : 'app-header'">
+        @if ($boxMenu)
+            {{-- No sidebar: the logo goes back to the boxes on Home. Phones get the logo alone, so the header fits. --}}
+            <div class="header-side dark">
+                <flux:brand href="{{ route(auth()->user()->homeRoute()) }}" wire:navigate name="Sistem {{ config('app.name') }}" class="header-brand">
+                    <x-slot name="logo"><img src="{{ asset('images/clab-icon.png') }}" alt="CLAB" class="header-logo-image" /></x-slot>
+                </flux:brand>
+                <a href="{{ route(auth()->user()->homeRoute()) }}" wire:navigate class="header-logo" aria-label="Home">
+                    <img src="{{ asset('images/clab-icon.png') }}" alt="CLAB" class="header-logo-image" />
+                </a>
+            </div>
+        @else
+            <flux:sidebar.toggle class="mobile-only" icon="menu" icon:variant="outline" size="sm" inset="left" />
+        @endif
 
         {{-- Pro: command palette, opens with ⌘K --}}
         <flux:modal.trigger name="search" shortcut="cmd.k">
             <flux:input as="button" class="header-search" icon="search" icon:variant="outline" placeholder="Search passport, company, CLAB ID..." size="sm" kbd="⌘K" />
         </flux:modal.trigger>
 
-        <flux:spacer />
+        @unless ($boxMenu)
+            <flux:spacer />
+        @endunless
 
-        <flux:tooltip content="Toggle dark mode">
-            <flux:button x-data x-on:click="$flux.dark = ! $flux.dark" icon="moon" icon:variant="outline" variant="subtle" size="sm" aria-label="Toggle dark mode" />
-        </flux:tooltip>
+        <div class="header-actions">
+            <div @class(['header-group', 'dark' => $boxMenu])>
+                <flux:tooltip content="Toggle dark mode">
+                    <flux:button x-data x-on:click="$flux.dark = ! $flux.dark" icon="moon" icon:variant="outline" :variant="$boxMenu ? 'ghost' : 'subtle'" size="sm" aria-label="Toggle dark mode" />
+                </flux:tooltip>
+            </div>
 
-        {{-- Unread count, latest notifications; "View all" opens the Notifications page --}}
-        <livewire:notification-bell />
+            {{-- Unread count, latest notifications; "View all" opens the Notifications page --}}
+            <livewire:notification-bell />
 
-        <flux:tooltip content="Help">
-            <flux:button icon="circle-question-mark" icon:variant="outline" href="#" variant="subtle" size="sm" aria-label="Help" />
-        </flux:tooltip>
+            <div @class(['header-group', 'dark' => $boxMenu])>
+                <flux:tooltip content="Help">
+                    <flux:button icon="circle-question-mark" icon:variant="outline" href="#" :variant="$boxMenu ? 'ghost' : 'subtle'" size="sm" aria-label="Help" />
+                </flux:tooltip>
 
-        <flux:tooltip content="Settings">
-            <flux:button icon="settings" icon:variant="outline" href="{{ route('settings') }}" wire:navigate variant="subtle" size="sm" aria-label="Settings" />
-        </flux:tooltip>
+                <flux:tooltip content="Settings">
+                    <flux:button icon="settings" icon:variant="outline" href="{{ route('settings') }}" wire:navigate :variant="$boxMenu ? 'ghost' : 'subtle'" size="sm" aria-label="Settings" />
+                </flux:tooltip>
+            </div>
 
-        <flux:dropdown position="bottom" align="end">
-            <flux:profile icon:variant="outline" circle :avatar="auth()->user()->avatarUrl()" avatar:color="auto" :avatar:color:seed="auth()->user()->email" :initials="auth()->user()->initials()" :name="auth()->user()->name" />
+            <flux:dropdown position="bottom" align="end">
+                <div @class(['header-group', 'dark' => $boxMenu])>
+                    <flux:profile icon:variant="outline" circle :avatar="auth()->user()->avatarUrl()" avatar:color="auto" :avatar:color:seed="auth()->user()->email" :initials="auth()->user()->initials()" :name="auth()->user()->name" />
+                </div>
 
-            @php
-                // Prototype: these accounts are assumed already signed in on this browser.
-                $accounts = \App\Models\User::whereIn('email', config('prototype.linked_accounts'))->orderBy('id')->get();
-            @endphp
+                @php
+                    // Prototype: these accounts are assumed already signed in on this browser.
+                    $accounts = \App\Models\User::whereIn('email', config('prototype.linked_accounts'))->orderBy('id')->get();
+                @endphp
 
-            <flux:menu>
-                <flux:menu.group :heading="auth()->user()->email">
-                    <flux:menu.item icon="user" href="{{ route('profile') }}" wire:navigate>Profile</flux:menu.item>
-                </flux:menu.group>
+                <flux:menu>
+                    <flux:menu.group :heading="auth()->user()->email">
+                        <flux:menu.item icon="user" href="{{ route('profile') }}" wire:navigate>Profile</flux:menu.item>
+                    </flux:menu.group>
 
-                <flux:menu.group heading="Switch account">
-                    @foreach ($accounts as $account)
-                        @if ($account->is(auth()->user()))
-                            <flux:menu.item icon:trailing="check" disabled>
-                                <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                {{ $account->name }}
-                            </flux:menu.item>
-                        @else
-                            <form method="POST" action="{{ route('accounts.switch', $account) }}">
-                                @csrf
-                                <flux:menu.item as="button" type="submit">
+                    <flux:menu.group heading="Switch account">
+                        @foreach ($accounts as $account)
+                            @if ($account->is(auth()->user()))
+                                <flux:menu.item icon:trailing="check" disabled>
                                     <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
                                     {{ $account->name }}
                                 </flux:menu.item>
-                            </form>
-                        @endif
-                    @endforeach
-                </flux:menu.group>
+                            @else
+                                <form method="POST" action="{{ route('accounts.switch', $account) }}">
+                                    @csrf
+                                    <flux:menu.item as="button" type="submit">
+                                        <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
+                                        {{ $account->name }}
+                                    </flux:menu.item>
+                                </form>
+                            @endif
+                        @endforeach
+                    </flux:menu.group>
 
-                <form method="POST" action="{{ route('logout') }}">
-                    @csrf
-                    <flux:menu.item as="button" type="submit" icon="log-out">Sign out</flux:menu.item>
-                </form>
-            </flux:menu>
-        </flux:dropdown>
+                    <form method="POST" action="{{ route('logout') }}">
+                        @csrf
+                        <flux:menu.item as="button" type="submit" icon="log-out">Sign out</flux:menu.item>
+                    </form>
+                </flux:menu>
+            </flux:dropdown>
+        </div>
     </flux:header>
 
     {{-- ⌘K: contractors, labours, applications, actions and menus --}}

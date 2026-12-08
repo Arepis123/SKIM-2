@@ -184,9 +184,7 @@ class Index extends Component
             ->when(array_key_exists($this->membership, Contractor::MEMBERSHIP_STATUSES), fn ($q) => $q->where('membership_status', $this->membership))
             ->when($this->state !== '', fn ($q) => $q->where('state', $this->state))
             ->when($this->grade !== '', fn ($q) => $q->where('cidb_grade', $this->grade))
-            ->when($this->expiring, fn ($q) => $q->where(fn ($q) => $q
-                ->whereBetween('cidb_expires_at', [today(), today()->addDays(60)])
-                ->orWhereBetween('membership_expires_at', [today(), today()->addDays(60)])))
+            ->when($this->expiring, fn ($q) => $q->expiringSoon())
             ->orderBy($sortBy, $direction)
             ->orderBy('id')
             ->paginate(10);

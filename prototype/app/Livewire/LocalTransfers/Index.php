@@ -1,0 +1,279 @@
+<?php
+
+namespace App\Livewire\LocalTransfers;
+
+use App\Livewire\Concerns\LocalTransferFigures;
+use App\Models\ApprovalRequest;
+use App\Models\LocalTransfer;
+use App\Models\LocalTransferWorker;
+use App\Models\Worker;
+use Flux\Flux;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Title;
+use Livewire\Attributes\Url;
+use Livewire\Component;
+use Livewire\WithPagination;
+
+/**
+ * Local Transfer > All local transfers: moving workers from one CLAB contractor to another, in three tabs.
+ * Contractors: each transfer, from one contractor to another. Workers: every worker in a transfer.
+ * Activity: what has happened to transfers, newest first. Each transfer opens on its own page (Show), where
+ * staff do the handover or cancel it. The module on one screen is Local Transfer > Dashboard.
+ */
+#[Layout('layouts.app')]
+#[Title('All local transfers')]
+class Index extends Component
+{
+    use LocalTransferFigures, WithPagination;
+
+    public const TABS = ['contractors', 'workers', 'activity'];
+
+    private const SORTABLE = [
+        'reference_no' => 'local_transfers.reference_no', 'from' => 'from_contractors.name', 'to' => 'to_contractors.name',
+        'workers_count' => 'local_transfers.workers_count', 'submitted_at' => 'local_transfers.submitted_at', 'completed_at' => 'local_transfers.completed_at',
+    ];
+
+    /** Filters on each tab, and the paginator each one resets. */
+    private const FILTERS = [
+        'page' => ['search', 'status', 'workerType', 'overdue', 'dueBack'],
+        'workersPage' => ['workerSearch', 'workerStatus'],
+        'activityPage' => ['activitySearch', 'event'],
+    ];
+
+    #[Url(except: 'contractors')]
+    public string $tab = 'contractors';
+
+    // ----- Contractors tab -----
+
+    #[Url(except: '')]
+    public string $search = '';
+
+    #[Url(except: '')]
+    public string $status = '';
+
+    #[Url(as: 'worker_type', except: '')]
+    public string $workerType = '';
+
+    #[Url(except: false)]
+    public bool $overdue = false;
+
+    /** Outsourced workers due back to CLAB within 60 days, or overdue. */
+    #[Url(as: 'due_back', except: false)]
+    public bool $dueBack = false;
+
+    #[Url(except: 'submitted_at')]
+    public string $sortBy = 'submitted_at';
+
+    #[Url(except: 'desc')]
+    public string $sortDirection = 'desc';
+
+    // ----- Workers tab -----
+
+    #[Url(as: 'worker_search', except: '')]
+    public string $workerSearch = '';
+
+    #[Url(as: 'worker_status', except: '')]
+    public string $workerStatus = '';
+
+    // ----- Activity tab -----
+
+    #[Url(as: 'activity_search', except: '')]
+    public string $activitySearch = '';
+
+    #[Url(except: '')]
+    public string $event = '';
+
+    public function mount(): void
+    {
+        if (! in_array($this->tab, self::TABS, true)) {
+            $this->tab = 'contractors';
+        }
+
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
+        }
+    }
+
+    public function updated(string $property): void
+    {
+        foreach (self::FILTERS as $pageName => $filters) {
+            if (in_array($property, $filters, true)) {
+                $this->resetPage($pageName);
+            }
+        }
+    }
+
+    public function sort(string $column): void
+    {
+        if (! array_key_exists($column, self::SORTABLE)) {
+            return;
+        }
+
+        if ($this->sortBy === $column) {
+            $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->sortBy = $column;
+            $this->sortDirection = 'asc';
+        }
+
+        $this->resetPage();
+    }
+
+    public function removeFilter(string $filter): void
+    {
+        if (in_array($filter, self::FILTERS['page'], true)) {
+            $this->reset($filter);
+            $this->resetPage();
+        }
+    }
+
+    /** Clear the filters on one tab's paginator ('page', 'workersPage' or 'activityPage'). */
+    public function clearFilters(string $pageName = 'page'): void
+    {
+        if (isset(self::FILTERS[$pageName])) {
+            $this->reset(...self::FILTERS[$pageName]);
+            $this->resetPage($pageName);
+        }
+    }
+
+    /** How many transfers are in each stage (for the status filters). */
+    #[Computed]
+    public function statusCounts(): array
+    {
+        return LocalTransfer::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
+    }
+
+    // ----- Contractors tab -----
+
+    public function hasFilters(): bool
+    {
+        return $this->search !== '' || $this->status !== '' || $this->advancedFilterCount() > 0;
+    }
+
+    /** Filters set in the Filters popover (for its badge). */
+    public function advancedFilterCount(): int
+    {
+        return count(array_filter([isset(Worker::TYPES[$this->workerType]), $this->overdue, $this->dueBack]));
+    }
+
+    public function activeChips(): array
+    {
+        return array_filter([
+            'status' => isset(LocalTransfer::STAGES[$this->status]) ? 'Status: '.LocalTransfer::STAGES[$this->status]['label'] : null,
+            'workerType' => isset(Worker::TYPES[$this->workerType]) ? 'Worker type: '.Worker::TYPES[$this->workerType] : null,
+            'overdue' => $this->overdue ? 'Open over '.LocalTransfer::OVERDUE_AFTER.' days' : null,
+            'dueBack' => $this->dueBack ? 'Due back to CLAB' : null,
+        ]);
+    }
+
+    /** The callout's button: show only the transfers whose workers are due back to CLAB. */
+    public function showDueBack(): void
+    {
+        $this->reset(...self::FILTERS['page']);
+        $this->dueBack = true;
+        $this->tab = 'contractors';
+        $this->resetPage();
+    }
+
+    #[Computed]
+    public function transfers()
+    {
+        $column = self::SORTABLE[$this->sortBy] ?? 'local_transfers.submitted_at';
+        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
+        $term = '%'.trim($this->search).'%';
+
+        return LocalTransfer::query()
+            ->select('local_transfers.*')
+            ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
+            ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
+            ->with('fromContractor', 'toContractor', 'workers')
+            ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
+                ->where('local_transfers.reference_no', 'like', $term)
+                ->orWhere('from_contractors.name', 'like', $term)
+                ->orWhere('from_contractors.clab_id', 'like', $term)
+                ->orWhere('to_contractors.name', 'like', $term)
+                ->orWhere('to_contractors.clab_id', 'like', $term)))
+            ->when(isset(LocalTransfer::STAGES[$this->status]), fn ($q) => $q->where('local_transfers.status', $this->status))
+            ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->where('local_transfers.worker_type', $this->workerType))
+            ->when($this->overdue, fn ($q) => $q->open()->whereDate('local_transfers.submitted_at', '<', today()->subDays(LocalTransfer::OVERDUE_AFTER)))
+            ->when($this->dueBack, fn ($q) => $q->dueBackToClab())
+            ->orderBy($column, $direction)
+            ->orderByDesc('local_transfers.id')
+            ->paginate(10);
+    }
+
+    // ----- Workers tab -----
+
+    #[Computed]
+    public function transferWorkers()
+    {
+        $term = '%'.trim($this->workerSearch).'%';
+
+        return LocalTransferWorker::query()
+            ->select('local_transfer_worker.*')
+            ->join('workers', 'workers.id', '=', 'local_transfer_worker.worker_id')
+            ->join('local_transfers', 'local_transfers.id', '=', 'local_transfer_worker.local_transfer_id')
+            ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
+            ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
+            ->with('worker', 'transfer.fromContractor', 'transfer.toContractor')
+            ->when(trim($this->workerSearch) !== '', fn ($q) => $q->where(fn ($q) => $q
+                ->where('workers.name', 'like', $term)
+                ->orWhere('workers.passport_no', 'like', $term)
+                ->orWhere('workers.permit_no', 'like', $term)
+                ->orWhere('local_transfers.reference_no', 'like', $term)
+                ->orWhere('from_contractors.name', 'like', $term)
+                ->orWhere('to_contractors.name', 'like', $term)))
+            ->when(isset(LocalTransfer::STAGES[$this->workerStatus]), fn ($q) => $q->where('local_transfers.status', $this->workerStatus))
+            ->orderByDesc('local_transfers.submitted_at')
+            ->orderByDesc('local_transfers.id')
+            ->orderBy('workers.name')
+            ->paginate(15, pageName: 'workersPage');
+    }
+
+    // ----- Activity tab -----
+
+    /** Every event on every transfer, newest first, filtered and paged here (they come from several tables). */
+    #[Computed]
+    public function activity(): LengthAwarePaginator
+    {
+        $term = mb_strtolower(trim($this->activitySearch));
+
+        $events = LocalTransfer::with('fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')->get()
+            ->flatMap(fn (LocalTransfer $t) => $t->activity())
+            ->when(isset(LocalTransfer::EVENTS[$this->event]), fn ($events) => $events->where('type', $this->event))
+            ->when($term !== '', fn ($events) => $events->filter(fn ($e) => str_contains(mb_strtolower(implode(' ', [
+                $e['transfer']->reference_no, $e['transfer']->fromContractor->name, $e['transfer']->toContractor->name, $e['by'], $e['text'],
+            ])), $term)))
+            ->sortByDesc(fn ($e) => LocalTransfer::eventSortKey($e))
+            ->values();
+
+        $page = $this->getPage('activityPage');
+
+        return new LengthAwarePaginator($events->forPage($page, 20)->values(), $events->count(), 20, $page, ['pageName' => 'activityPage']);
+    }
+
+    /** How many events of each kind (for the event filter): every transfer was requested once. */
+    #[Computed]
+    public function eventCounts(): array
+    {
+        $decisions = ApprovalRequest::where('subject_type', 'local_transfer')->whereIn('status', ['approved', 'rejected'])
+            ->whereHasMorph('subject', [LocalTransfer::class])
+            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+
+        return [
+            'requested' => array_sum($this->statusCounts),
+            'approved' => $decisions['approved'] ?? 0,
+            'rejected' => $decisions['rejected'] ?? 0,
+            'contract' => LocalTransfer::whereNotNull('contract_generated_at')->count(),
+            'transferred' => $this->statusCounts['completed'] ?? 0,
+            'cancelled' => $this->statusCounts['cancelled'] ?? 0,
+        ];
+    }
+
+    public function render()
+    {
+        return view('livewire.local-transfers.index');
+    }
+}

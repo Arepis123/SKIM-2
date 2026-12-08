@@ -1,7 +1,8 @@
-{{-- One cell of a stat strip: label, large value, a line of context and an icon (color: blue, violet, teal or amber). --}}
-@props(['label', 'value', 'icon' => null, 'tone' => null, 'color' => null])
+{{-- One cell of a stat strip: label, large value, a line of context and an icon (color: blue, violet, teal or amber).
+     href: the whole cell links there (the module dashboards link each figure to its list, already filtered). --}}
+@props(['label', 'value', 'icon' => null, 'tone' => null, 'color' => null, 'href' => null])
 
-<div {{ $attributes->class('stat') }}>
+<{{ $href ? 'a' : 'div' }} @if ($href) href="{{ $href }}" wire:navigate @endif {{ $attributes->class(['stat', 'stat-link' => $href]) }}>
     <div class="stat-text">
         <flux:text size="sm">{{ $label }}</flux:text>
         <flux:heading size="lg" class="stat-value tabular">{{ $value }}</flux:heading>
@@ -13,4 +14,4 @@
             <flux:icon :name="$icon" />
         </div>
     @endif
-</div>
+</{{ $href ? 'a' : 'div' }}>

@@ -25,7 +25,8 @@ class ApprovalRequested extends Notification
             'icon' => $request->icon(),
             'color' => 'amber',
             'title' => $request->title().' needs your approval',
-            'text' => $request->summary().'. Requested by '.$request->requester->name.'.',
+            // A summary ending in "Sdn. Bhd." already ends the sentence.
+            'text' => str($request->summary())->finish('.').' Requested by '.$request->requester->name.'.',
         ];
     }
 }
