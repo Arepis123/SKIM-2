@@ -182,7 +182,8 @@
             <div>
                 <flux:heading size="lg">{{ $opened->data['title'] }}</flux:heading>
                 <div class="status-now">
-                    <flux:badge size="sm" :color="($opened->data['kind'] ?? '') === 'message' ? 'blue' : 'amber'">{{ ($opened->data['kind'] ?? '') === 'message' ? 'Message' : 'Alert' }}</flux:badge>
+                    @php [$kindLabel, $kindColor] = match ($opened->data['kind'] ?? '') { 'message' => ['Message', 'blue'], 'task' => ['Task', 'sky'], default => ['Alert', 'amber'] }; @endphp
+                    <flux:badge size="sm" :color="$kindColor">{{ $kindLabel }}</flux:badge>
                     <flux:text>From SKIM, {{ $opened->created_at->format('d M Y, g:i a') }}</flux:text>
                 </div>
             </div>

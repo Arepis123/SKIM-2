@@ -113,7 +113,7 @@ class BoxMenuTest extends TestCase
 
     public function test_a_module_without_pages_of_its_own_does_not_open_as_a_group(): void
     {
-        $response = $this->actingAs($this->user())->get('/home?group=vdr')->assertOk();
+        $response = $this->actingAs($this->user())->get('/home?group=g1g3')->assertOk();
 
         $this->assertSame(7, $this->boxCount($response->getContent()));
     }

@@ -27,6 +27,7 @@ class Index extends Component
 
     public const KINDS = [
         'approval' => 'Approval requests',
+        'task' => 'Tasks',
         'decision' => 'Approval decisions',
         'alert' => 'Alerts',
         'message' => 'Messages',

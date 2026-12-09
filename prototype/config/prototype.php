@@ -8,5 +8,10 @@ return [
     'linked_accounts' => [
         'test@example.com',  // Redzuan
         'management@example.com',  // Management
+        // Staff with a step in the VDR approval chain
+        'aida.kamaruddin@example.com',  // Operation
+        'faizal.rahim@example.com',  // Operation Assistant
+        'lim.siewpeng@example.com',  // HOU Operation
+        'chong.meiling@example.com',  // Finance
     ],
 ];

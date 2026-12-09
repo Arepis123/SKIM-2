@@ -73,6 +73,24 @@ class WorkerDetailsTest extends TestCase
             ->get(route('labour.workers.show', $worker))->assertOk()->assertSee('View only');
     }
 
+    public function test_the_full_activity_log_shows_20_events_at_a_time(): void
+    {
+        $worker = $this->riadi($this->contractor(), $this->contractor());
+        foreach (range(1, 25) as $day) {
+            $worker->statusChanges()->create([
+                'from_status' => 'active', 'from_substatus' => 'Hired', 'to_status' => 'active', 'to_substatus' => 'Renewal In-Progress',
+                'reason' => "Check {$day}", 'changed_by' => 'Aida', 'changed_at' => today()->subDays(26 - $day),
+            ]);
+        }
+        $logged = fn (int $day) => "From Active · Hired. Check {$day}. By Aida.";
+
+        // 25 changes, the entry and two employers; Management may page through it too
+        $page = Livewire::actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->test(WorkerDetails::class, ['worker' => $worker])
+            ->assertSee([$logged(25), $logged(6), 'Showing 20 of 28'])->assertDontSee($logged(5))
+            ->call('showMoreActivity')
+            ->assertSee([$logged(5), $logged(1)])->assertDontSeeHtml('wire:click="showMoreActivity"');
+    }
+
     public function test_biodata_skill_and_employment_tabs_show_the_legacy_form_fields(): void
     {
         $first = $this->contractor(['name' => 'Bina Awal Sdn. Bhd.', 'state' => 'Perak']);
@@ -109,7 +127,7 @@ class WorkerDetailsTest extends TestCase
             // Types are guessed from the file names; passport and permit rows get the worker's numbers.
             ->set('incoming', [$pdf('E2087904-PLKS_4.pdf'), UploadedFile::fake()->image('riadi.jpg'), $pdf('scan-letter.pdf'), $pdf('laporan-polis.pdf')])
             ->assertCount('files', 4)
-            ->assertSet('uploads.3.type', 'other')->assertSet('uploads.3.description', 'Police Report')
+            ->assertSet('uploads.3.type', 'police_report')->assertSet('uploads.3.description', '')
             ->call('removeUpload', 3)
             ->assertCount('files', 3)
             ->assertSet('uploads.0.type', 'permit')->assertSet('uploads.0.file_no', 'EP900516228180525F09')
@@ -146,7 +164,7 @@ class WorkerDetailsTest extends TestCase
         $this->assertSame([true, false], $list->where('type', 'permit')->pluck('is_current')->values()->all());
 
         // Filter by type, download and delete.
-        $page->set('docType', 'permit')->assertSee('E2087904-PLKS-2.pdf')->assertDontSee('E2087904-DOC-1.pdf');
+        $page->set('docType', 'permit')->assertSee('Download E2087904-PLKS-2.pdf')->assertDontSee('Download E2087904-DOC-1.pdf');
         $latest = $worker->documents()->where('type', 'permit')->where('sequence', 2)->first();
         $page->call('downloadDocument', $latest->id)->assertFileDownloaded('E2087904-PLKS-2.pdf');
         $page->call('confirmDelete', $latest->id)->assertSee('Delete E2087904-PLKS-2.pdf?')->call('deleteDocument');
@@ -174,6 +192,39 @@ class WorkerDetailsTest extends TestCase
         $this->assertSame(['C3194402', 'E2087904', 'EP222222222222222B22'], [$worker->passport_no, $worker->old_passport_no, $worker->permit_no]);
     }
 
+    public function test_a_police_report_is_filed_under_its_own_type_with_its_report_no(): void
+    {
+        Storage::fake();
+        $worker = $this->riadi($this->contractor(), $this->contractor());
+
+        Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker])
+            ->set('tab', 'documents')
+            ->set('incoming', [UploadedFile::fake()->create('police-report-cancel-permit.pdf', 200, 'application/pdf')])
+            ->assertSet('uploads.0.type', 'police_report')->assertSet('uploads.0.file_no', '')
+            ->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', 'sentul/054321/26')
+            ->call('uploadDocuments')->assertHasNoErrors()
+            ->assertSee(['Police report', 'E2087904-POLICE-1.pdf', 'SENTUL/054321/26']);
+
+        $report = $worker->documents()->sole();
+        $this->assertSame(['police_report', 1, 'SENTUL/054321/26'], [$report->type, $report->sequence, $report->file_no]);
+        // The report no. is the report's own, not the worker's permit no.
+        $this->assertSame('EP900516228180525F09', $worker->fresh()->permit_no);
+    }
+
+    public function test_a_rejected_file_does_not_block_the_next_upload(): void
+    {
+        $worker = $this->riadi($this->contractor(), $this->contractor());
+
+        Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker])
+            ->set('incoming', [UploadedFile::fake()->create('setup.exe', 10)])
+            ->assertHasErrors(['incoming.0' => 'mimes'])
+            ->assertCount('files', 0)
+            ->set('incoming', [UploadedFile::fake()->create('plks.pdf', 200, 'application/pdf')])
+            ->assertHasNoErrors()
+            ->assertCount('files', 1);
+    }
+
     public function test_each_section_is_edited_in_its_own_modal(): void
     {
         $worker = $this->riadi($this->contractor(), $this->contractor());
@@ -188,12 +239,13 @@ class WorkerDetailsTest extends TestCase
             ->assertHasErrors(['form.date_of_birth', 'form.postcode', 'form.nationality'])
             ->assertSee('The worker must be at least 18 years old.')
             ->set('form.date_of_birth', '2002-12-29')->set('form.postcode', '85000')->set('form.nationality', 'Indonesia')
-            ->set('form.phone', '012-3456789')->set('form.place_of_birth', '  ')
+            ->set('form.phone', '012-3456789')->set('form.place_of_birth', '  ')->set('form.home_address', 'Jl. Kenanga No. 4, RT.02/RW.011, Siborna')
             ->call('save')
             ->assertHasNoErrors()
-            ->assertSet('section', null);
+            ->assertSet('section', null)
+            ->assertSee('Jl. Kenanga No. 4, RT.02/RW.011, Siborna');
         $worker->refresh();
-        $this->assertSame(['012-3456789', null], [$worker->phone, $worker->place_of_birth]);
+        $this->assertSame(['012-3456789', null, 'Jl. Kenanga No. 4, RT.02/RW.011, Siborna'], [$worker->phone, $worker->place_of_birth, $worker->home_address]);
 
         // A new passport no.: the previous one becomes the old passport no.
         $page->call('edit', 'passport')->set('form.passport_no', 'e3100200')->set('form.passport_expires_at', '2036-03-01')->call('save')->assertHasNoErrors();
@@ -232,11 +284,13 @@ class WorkerDetailsTest extends TestCase
         $worker = $this->riadi($this->contractor(), $this->contractor());
         $staff = User::factory()->create();
 
+        // With no photo there is nothing to enlarge; once there is one, clicking it shows it larger
         $page = Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker])
-            ->assertSee('Add photo')
+            ->assertSee('Add photo')->assertDontSeeHtml('View photo of Riadi Siahaan')
             ->set('photo', UploadedFile::fake()->image('2024.jpg'))
             ->set('photo', UploadedFile::fake()->image('2025.jpg'))
-            ->assertSee('Change photo');
+            ->assertSee('Change photo')
+            ->assertSeeHtml(['aria-label="View photo of Riadi Siahaan"', 'alt="Photo of Riadi Siahaan"']);
 
         $photos = $worker->documents()->where('type', 'photo')->reorder('sequence')->get();
         $this->assertSame(['E2087904-PHOTO-1.jpg', 'E2087904-PHOTO-2.jpg'], $photos->pluck('file_name')->all());

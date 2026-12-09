@@ -23,7 +23,7 @@
 
             <flux:chart :value="$this->monthlyWorkers" class="min-h-48 flex-1">
                 <flux:chart.svg>
-                    <flux:chart.bar field="workers" class="text-teal-500" />
+                    <flux:chart.bar field="workers" class="text-accent" />
                     <flux:chart.axis axis="x" field="month" :format="['month' => 'short']">
                         <flux:chart.axis.tick />
                     </flux:chart.axis>

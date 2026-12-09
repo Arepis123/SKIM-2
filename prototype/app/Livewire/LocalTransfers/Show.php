@@ -3,6 +3,7 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Models\LocalTransfer;
+use App\Support\OutsourceContract;
 use Flux\Flux;
 use Illuminate\Support\Carbon;
 use Livewire\Attributes\Layout;
@@ -12,8 +13,8 @@ use Livewire\Component;
 
 /**
  * Transfer details: the two contractors, the workers and what has happened, as tabs. Staff do the handover
- * of an approved transfer, or cancel one that is still open, from here. For outsourced workers they first
- * generate CLAB's one-year contract for the receiving contractor. ?action=handover, ?action=contract or
+ * of an approved transfer, or cancel one that is still open, from here. For outsourced workers going to a
+ * contractor they first generate CLAB's contract (usually a year) for the receiving contractor. ?action=handover, ?action=contract or
  * ?action=cancel opens that step straight away (from the list's row menu).
  */
 #[Layout('layouts.app')]
@@ -31,6 +32,9 @@ class Show extends Component
 
     /** Planned contract start (outsource): the handover date then sets the final dates. */
     public string $contractStart = '';
+
+    /** How long the contract runs, in months (usually 12). */
+    public string $contractMonths = '';
 
     public string $cancelReason = '';
 
@@ -73,7 +77,7 @@ class Show extends Component
             'handoverDate.after_or_equal' => 'The handover date cannot be before Management approved it ('.$transfer->earliestHandoverDate()->format('d M Y').').',
         ], ['handoverDate' => 'handover date']);
 
-        if ($problem = $transfer->handoverProblem()) {
+        if ($problem = $transfer->handoverProblem(Carbon::parse($this->handoverDate))) {
             $this->addError('handoverDate', $problem);
 
             return;
@@ -81,12 +85,13 @@ class Show extends Component
 
         $transfer->handOver(Carbon::parse($this->handoverDate), auth()->user()->name);
         $this->closeAction('handover', "Transfer {$transfer->reference_no} handed over: {$transfer->workersLabel()} moved."
-            .($transfer->isOutsource() ? ' They are due back with CLAB by '.$transfer->contract_ends_at->format('d M Y').'.' : ''));
+            .($transfer->needsContract() ? ' They are due back with CLAB by '.$transfer->contract_ends_at->format('d M Y').'.' : ''));
     }
 
     public function startContract(): void
     {
         $this->contractStart = ($this->transfer->contract_starts_at ?? today())->toDateString();
+        $this->contractMonths = (string) $this->transfer->contractMonths();
         $this->resetValidation();
         Flux::modal('transfer-contract')->show();
     }
@@ -101,9 +106,19 @@ class Show extends Component
         ], [
             'contractStart.after_or_equal' => 'The contract cannot start before Management approved the transfer ('.$transfer->earliestHandoverDate()->format('d M Y').').',
             'contractStart.before_or_equal' => 'The contract must start within 90 days.',
-        ], ['contractStart' => 'contract start date']);
+        ], ['contractStart' => 'contract start date', 'contractMonths' => 'contract length']);
 
-        $transfer->generateContract(Carbon::parse($this->contractStart), auth()->user()->name);
+        $this->validate(['contractMonths' => ['required', 'integer', 'min:1', 'max:'.OutsourceContract::MAX_MONTHS]], [
+            'contractMonths.max' => 'A contract runs '.OutsourceContract::MAX_MONTHS.' months at most.',
+        ], ['contractMonths' => 'contract length']);
+
+        if ($problem = $transfer->contractProblem(Carbon::parse($this->contractStart), (int) $this->contractMonths)) {
+            $this->addError('contractMonths', $problem);
+
+            return;
+        }
+
+        $transfer->generateContract(Carbon::parse($this->contractStart), auth()->user()->name, (int) $this->contractMonths);
         $this->closeAction('contract', "Contract {$transfer->contract_no} generated. Print it for both parties to sign before the handover.");
     }
 
@@ -127,7 +142,7 @@ class Show extends Component
     {
         Flux::modal('transfer-'.$action)->close();
         Flux::toast(variant: 'success', text: $message);
-        $this->reset('cancelReason', 'handoverDate', 'contractStart');
+        $this->reset('cancelReason', 'handoverDate', 'contractStart', 'contractMonths');
         $this->transfer->refresh();
     }
 

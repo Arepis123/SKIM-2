@@ -29,16 +29,20 @@ class WorkerDocument extends Model
         'entry' => ['label' => 'Entry record', 'code' => 'ENTRY', 'renews' => false],
         'green_card' => ['label' => 'CIDB Green Card', 'code' => 'GC', 'renews' => true],
         'skill' => ['label' => 'Skill certificate (SKK)', 'code' => 'SKK', 'renews' => false],
+        'police_report' => ['label' => 'Police report', 'code' => 'POLICE', 'renews' => false],
         'other' => ['label' => 'Others', 'code' => 'DOC', 'renews' => false],
     ];
 
     /**
      * Documents filed under Others, suggested when specifying one (staff may still type another).
-     * Confirmed by CLAB (7 Dec 2026); Visa as on the legacy system.
+     * Confirmed by CLAB (7 Dec 2026); Visa as on the legacy system. A police report has its own type.
      */
-    public const OTHER_KINDS = ['Visa', 'Death Certificate', 'Police Report', 'Cancel Permit'];
+    public const OTHER_KINDS = ['Visa', 'Death Certificate', 'Cancel Permit'];
 
-    /** Types that carry a document number, and the worker field it defaults to. */
+    /** Types that carry a document number, with the hint shown when entering it. */
+    public const FILE_NO_HINTS = ['permit' => 'EP + 18 characters', 'passport' => 'Passport no.', 'police_report' => 'Report no.'];
+
+    /** Types whose document number is also the worker's, and the worker field it defaults to. */
     public const FILE_NO_FIELDS = ['passport' => 'passport_no', 'permit' => 'permit_no'];
 
     protected function casts(): array
@@ -49,6 +53,18 @@ class WorkerDocument extends Model
     public function worker(): BelongsTo
     {
         return $this->belongsTo(Worker::class);
+    }
+
+    /** The police report this document links to: one file shared by every worker named in it. */
+    public function policeReport(): BelongsTo
+    {
+        return $this->belongsTo(PoliceReport::class);
+    }
+
+    /** Whether another document still uses this one's file (a police report naming several workers). */
+    public function fileIsShared(): bool
+    {
+        return $this->path !== null && static::where('path', $this->path)->whereKeyNot($this->id)->exists();
     }
 
     public function typeLabel(): string
@@ -94,15 +110,15 @@ class WorkerDocument extends Model
     public static function guess(string $fileName): array
     {
         $name = Str::upper($fileName);
-        $other = match (true) {
+        $type = self::guessType($fileName);
+        $other = $type === 'police_report' ? null : match (true) {
             Str::contains($name, 'VISA') => 'Visa',
             Str::contains($name, ['DEATH', 'KEMATIAN']) => 'Death Certificate',
-            Str::contains($name, ['POLICE', 'POLIS']) => 'Police Report',
             Str::contains($name, 'CANCEL') => 'Cancel Permit',
             default => null,
         };
 
-        return $other ? ['other', $other] : [self::guessType($fileName), ''];
+        return $other ? ['other', $other] : [$type, ''];
     }
 
     public static function guessType(string $fileName): string
@@ -111,6 +127,7 @@ class WorkerDocument extends Model
         $image = in_array(strtolower(pathinfo($fileName, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png', 'webp'], true);
 
         return match (true) {
+            Str::contains($name, ['POLICE', 'POLIS']) => 'police_report',
             Str::contains($name, ['PLKS', 'PERMIT']) => 'permit',
             Str::contains($name, ['PASS']) => 'passport',
             Str::contains($name, ['CONTRACT', 'KONTRAK']) => 'contract',

@@ -6,6 +6,7 @@ use App\Models\LeaveApplication;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
 
 /**
  * Labour module sample data: a status history entry for every worker who has left, and about
@@ -15,13 +16,16 @@ class LabourSeeder extends Seeder
 {
     private const STAFF = ['Aida Kamaruddin', 'Chong Mei Ling', 'Faizal Rahim', 'Lim Siew Peng'];
 
-    /** Substatus => the document filed under Others to support it. */
+    /** Substatus => the document that supports it: its type and, under Others, what it is. A runaway has a police report. */
     private const SUPPORTING_DOCUMENTS = [
-        'Death' => 'Death Certificate',
-        'Runaway' => 'Police Report', 'Com-Runaway' => 'Police Report', 'Unfit-Runaway' => 'Police Report',
-        'Runaway-VDR' => 'Police Report', 'Runaway-Rekab' => 'Police Report',
-        'Cancel Permit' => 'Cancel Permit', 'Cancel Permit (6P)' => 'Cancel Permit',
+        'Death' => ['other', 'Death Certificate'],
+        'Runaway' => ['police_report', null], 'Com-Runaway' => ['police_report', null], 'Unfit-Runaway' => ['police_report', null],
+        'Runaway-VDR' => ['police_report', null], 'Runaway-Rekab' => ['police_report', null],
+        'Cancel Permit' => ['other', 'Cancel Permit'], 'Cancel Permit (6P)' => ['other', 'Cancel Permit'],
     ];
+
+    /** Police district HQs (IPD) a sample police report is lodged at. */
+    private const POLICE_STATIONS = ['Sentul', 'Cheras', 'Kajang', 'Klang Utara', 'Petaling Jaya'];
 
     private const DESTINATIONS = [
         'Indonesia' => ['Surabaya', 'Medan', 'Lombok', 'Semarang'], 'Bangladesh' => ['Dhaka', 'Chittagong', 'Sylhet'],
@@ -55,11 +59,19 @@ class LabourSeeder extends Seeder
                 'changed_at' => today()->subDays(mt_rand(5, 200))->setTime(mt_rand(9, 17), mt_rand(0, 59)),
             ]);
 
-            if ($kind = self::SUPPORTING_DOCUMENTS[$w->substatus] ?? null) {
-                $sequence = WorkerDocument::nextSequence($w, 'other');
+            $supporting = self::SUPPORTING_DOCUMENTS[$w->substatus] ?? null;
+            if ($supporting) {
+                [$type, $description] = $supporting;
+                $reportNo = null;
+                if ($type === 'police_report') {
+                    $station = self::POLICE_STATIONS[array_rand(self::POLICE_STATIONS)];
+                    $reportNo = Str::upper(Str::before($station, ' ')).'/'.sprintf('%06d', mt_rand(20000, 89999)).'/'.$change->changed_at->format('y');
+                    $description = 'Lodged '.$change->changed_at->format('d M Y').' at IPD '.$station;
+                }
+                $sequence = WorkerDocument::nextSequence($w, $type);
                 $w->documents()->create([
-                    'type' => 'other', 'sequence' => $sequence, 'description' => $kind,
-                    'file_name' => WorkerDocument::storedName($w, 'other', $sequence, 'pdf'),
+                    'type' => $type, 'sequence' => $sequence, 'file_no' => $reportNo, 'description' => $description,
+                    'file_name' => WorkerDocument::storedName($w, $type, $sequence, 'pdf'),
                     'size' => mt_rand(80, 900) * 1024, 'path' => null,
                     'uploaded_by' => $change->changed_by, 'uploaded_at' => $change->changed_at,
                 ]);

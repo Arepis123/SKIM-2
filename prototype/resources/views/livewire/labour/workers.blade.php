@@ -68,11 +68,21 @@
                             @endforeach
                         </flux:select>
 
+                        <flux:select wire:model.live="limit" variant="listbox" label="13-year limit" placeholder="Any" clearable>
+                            @foreach (\App\Models\Worker::WORK_LIMIT as $key => $tone)
+                                <flux:select.option :value="$key">{{ $tone['label'] }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
                         <flux:separator variant="subtle" />
 
                         <flux:switch wire:model.live="expiring" label="Expiring within 60 days" description="Work permit or passport expiry is coming up." />
 
+                        <flux:switch wire:model.live="reportDue" label="Police report due" :description="'Still active '.\App\Models\Worker::POLICE_REPORT_AFTER_MONTHS.' months after the work permit expired.'" />
+
                         <flux:switch wire:model.live="added" label="Added this month" :description="'Records added since '.today()->startOfMonth()->format('j F').'.'" />
+
+                        <flux:switch wire:model.live="clab" label="Held by CLAB" description="Returned to CLAB, waiting for a new contractor." />
                     </div>
                 </flux:popover>
             </flux:dropdown>

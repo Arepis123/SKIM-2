@@ -11,16 +11,16 @@
 @theme {
     --font-sans: Geist, ui-sans-serif, system-ui, sans-serif;
 
-    /* SKIM brand accent (#1BA79D) — drives Flux primary buttons, links, active nav, tabs, checkboxes, etc. */
-    --color-accent: #1ba79d;
-    --color-accent-content: #138a82;   /* slightly darker teal for readable text on white */
+    /* CLAB theme colour (#168B88) — drives Flux primary buttons, links, active nav, tabs, checkboxes, etc. */
+    --color-accent: #168b88;
+    --color-accent-content: #10706d;   /* a shade darker, for readable text on white */
     --color-accent-foreground: #ffffff;
 }
 
 @layer theme {
     .dark {
-        --color-accent: #1ba79d;
-        --color-accent-content: #3cc9be; /* brighter teal for readable text on dark */
+        --color-accent: #168b88;
+        --color-accent-content: #4cc4c0; /* a lighter shade, for readable text on dark */
         --color-accent-foreground: #ffffff;
     }
 }
@@ -35,7 +35,7 @@ body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased;
 
 /* Auth pages */
 .auth-shell {
-    /* SKIM brand teal #1BA79D */
+    /* CLAB theme colour #168B88 */
     --skim: var(--color-accent);
     --shader-base: #f4f4f5; --shader-accent: var(--skim); --shader-ink: #18181b;
     position: relative; isolation: isolate; contain: paint;
@@ -70,9 +70,9 @@ body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased;
 /* Header icons as one group. Box menu: the logo side and the icons side share the space equally, centring the search */
 .header-actions { display: flex; align-items: center; gap: 0.5rem; }
 .header-group { display: inline-flex; align-items: center; gap: 0.5rem; }
-/* Box menu: a teal header (the brand teal at 75%, so white text stays readable), the CLAB logo in white */
-.app-header.box-menu-header { background: #147d76; border-color: #147d76; }
-.dark .app-header.box-menu-header { background: #0f5c57; border-color: #0f5c57; }
+/* Box menu: the header in the CLAB theme colour (a darker shade in dark mode), the CLAB logo in white */
+.app-header.box-menu-header { background: #168b88; border-color: #168b88; }
+.dark .app-header.box-menu-header { background: #0f6462; border-color: #0f6462; }
 .header-logo-image { height: 1.5rem; width: auto; max-width: none; filter: brightness(0) invert(1); } /* max-width none: otherwise the flexible header side can squeeze it to nothing */
 .box-menu-header .header-side { flex: 1 1 0; display: flex; align-items: center; }
 .box-menu-header .header-actions { flex: 1 1 0; justify-content: flex-end; }
@@ -164,14 +164,14 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .menu-box {
     position: relative; isolation: isolate; overflow: hidden;
     display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 0.75rem;
-    height: 10rem; padding: 1rem 1.125rem; border-radius: 0.75rem; color: #fff; background: #1c3533;
+    height: 10rem; padding: 1rem 1.125rem; border-radius: 0.75rem; color: #fff; background: #133e3d;
     box-shadow: 0 8px 20px -12px rgb(0 0 0 / 0.45); transition: box-shadow 0.15s;
 }
 @media (width >= 768px) { .menu-box { height: 14rem; gap: 1rem; padding: 1.5rem 1.75rem; } }
 /* The picture layer: the teal box with its pattern, or the photo, which zooms in a little on hover */
 .menu-box::before {
     content: ''; position: absolute; inset: 0; z-index: -2;
-    background: url('../images/menu-box-pattern.svg') center top / cover no-repeat, linear-gradient(180deg, #4ab9af 0%, #36a399 32%, #26776f 64%, #1c3533 100%);
+    background: url('../images/menu-box-pattern.svg') center top / cover no-repeat, linear-gradient(180deg, #45aeab 0%, #168b88 32%, #11625f 64%, #133e3d 100%);
     transition: transform 0.4s ease;
 }
 .menu-box[data-photo]::before { background: var(--box-photo) var(--box-focus, center) / cover no-repeat; }
@@ -211,7 +211,7 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .menu-preview-lines span:last-child { width: 60%; }
 .dark .menu-preview-sidebar span, .dark .menu-preview-lines span { background: #52525b; }
 .menu-preview-boxes { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); align-content: start; gap: 0.1875rem; padding: 0.3125rem 0.4375rem; }
-.menu-preview-boxes span { aspect-ratio: 1; border-radius: 0.125rem; background: linear-gradient(180deg, #4ab9af, #1c3533); }
+.menu-preview-boxes span { aspect-ratio: 1; border-radius: 0.125rem; background: linear-gradient(180deg, #45aeab, #133e3d); }
 .empty-state { display: flex; flex-direction: column; align-items: center; text-align: center; padding-block: 2.5rem; gap: 0.25rem; }
 .empty-state-icon { width: 1.5rem; height: 1.5rem; color: #a1a1aa; margin-bottom: 0.5rem; }
 
@@ -259,12 +259,24 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .table-card { overflow: hidden; }
 .table-card [data-flux-pagination] { padding-block: 0.75rem; }
 .save-view-modal { width: 28rem; }
+.picker-modal { width: 60rem; max-width: calc(100vw - 2rem); }
 .modal-form > * + * { margin-top: 1.5rem; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+/* VDR batch stage forms: the stage's fields side by side, then one row per worker */
+.modal-fields { display: grid; gap: 1rem; }
+@media (width >= 640px) { .modal-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.worker-entries { display: flex; flex-direction: column; gap: 0.75rem; max-height: 50vh; overflow-y: auto; }
+.worker-entry { display: grid; gap: 0.5rem; align-items: center; }
+@media (width >= 640px) { .worker-entry { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; } }
+.worker-entry-name { min-width: 0; }
+.worker-entry-fields { display: grid; gap: 0.5rem; }
+@media (width >= 640px) { .worker-entry-fields { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); } }
 
 /* Contractor details page (compact) */
 .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.375rem; }
 .detail-actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
+/* Phones: a detail page's buttons go under its title, so two of them still fit */
+@media (width < 640px) { .list-header:has(.detail-actions) { flex-direction: column; } .detail-actions { flex-wrap: wrap; } }
 .detail-alerts > * + * { margin-top: 0.5rem; }
 .list-page > .detail-alerts + *, .list-page > .stat-strip + *, .list-page > .detail-grid + * { margin-top: 1rem; }
 .list-page > .detail-alerts { margin-top: 1rem; }
@@ -292,12 +304,12 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .stat-icon [data-flux-icon] { width: 1.25rem; height: 1.25rem; }
 .stat-icon-blue { color: #2563eb; background: #eff6ff; }
 .stat-icon-violet { color: #7c3aed; background: #f5f3ff; }
-.stat-icon-teal { color: #1BA79D; background: #e8f6f5; }
+.stat-icon-teal { color: #168b88; background: #e6f3f3; }
 .stat-icon-amber { color: #d97706; background: #fffbeb; }
 .dark .stat-icon { color: #a1a1aa; background: rgb(255 255 255 / 0.06); }
 .dark .stat-icon-blue { color: #60a5fa; background: rgb(96 165 250 / 0.14); }
 .dark .stat-icon-violet { color: #a78bfa; background: rgb(167 139 250 / 0.14); }
-.dark .stat-icon-teal { color: #2dd4bf; background: rgb(45 212 191 / 0.14); }
+.dark .stat-icon-teal { color: #4cc4c0; background: rgb(76 196 192 / 0.14); }
 .dark .stat-icon-amber { color: #fbbf24; background: rgb(251 191 36 / 0.14); }
 .detail-grid { display: grid; gap: 1rem; grid-template-columns: 1fr; align-items: start; }
 @media (width >= 1024px) { .detail-grid { grid-template-columns: minmax(0, 1fr) 22rem; } }   /* Activity: fixed, enough for a title and date on one line */
@@ -321,6 +333,8 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 /* Four cards: two by two on smaller laptops, one row from 1280px */
 @media (width >= 1024px) { .dashboard-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (width >= 1280px) { .dashboard-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* Four cards with lists and a chart (VDR): two by two, each wide enough for its rows */
+@media (width >= 1024px) { .dashboard-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .list-page > .stat-strip + .dashboard-grid { margin-top: 1rem; }
 /* A figure that opens its list */
 .stat-link { transition: background-color 0.12s; }
@@ -339,6 +353,15 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .dark .due-row:hover { background: rgb(255 255 255 / 0.06); }
 .due-row-text { min-width: 0; }
 .tab-count { margin-inline-start: 0.375rem; }
+.tab-note { padding-top: 0.75rem; }
+/* VDR workorder: the basic required documents, each with the date it was received */
+.required-docs { display: flex; flex-direction: column; margin-top: 0.75rem; }
+.required-doc { display: flex; align-items: flex-start; gap: 0.75rem; padding-block: 0.75rem; border-top: 1px solid rgb(0 0 0 / 0.07); }
+.dark .required-doc { border-top-color: rgb(255 255 255 / 0.08); }
+.required-doc-text { flex: 1; min-width: 0; }
+.required-doc-date { width: 13rem; flex-shrink: 0; }
+.required-doc-by { margin-top: 0.375rem; }
+@media (width < 640px) { .required-doc { flex-wrap: wrap; } .required-doc-date { width: 100%; } }
 .status-now { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .cell-wrap { white-space: normal; min-width: 16rem; }
 /* Company names in a wide table: wrap rather than push the last columns off-screen. */
@@ -374,7 +397,7 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .dark .letter-toolbar { background: #18181b; border-bottom-color: #3f3f46; }
 .letter { box-sizing: border-box; width: 210mm; min-height: 297mm; margin: 1.5rem auto; padding: 20mm 22mm; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); font-size: 11pt; line-height: 1.55; }
 .letter p { margin: 0 0 0.85em; }
-.letter-head { display: flex; align-items: center; gap: 0.875rem; padding-bottom: 0.875rem; margin-bottom: 1.25rem; border-bottom: 2px solid #1BA79D; }
+.letter-head { display: flex; align-items: center; gap: 0.875rem; padding-bottom: 0.875rem; margin-bottom: 1.25rem; border-bottom: 2px solid #168b88; }
 .letter-logo { height: 3.75rem; width: auto; }
 .letter-head p { margin: 0; }
 .letter-muted { color: #52525b; }
@@ -438,8 +461,8 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
     box-shadow: 0 0 0 2px #fff; pointer-events: none;
 }
 .dark .bell-count { box-shadow: 0 0 0 2px #18181b; }
-.box-menu-header .bell-count { box-shadow: 0 0 0 2px #147d76; }
-.dark .box-menu-header .bell-count { box-shadow: 0 0 0 2px #0f5c57; }
+.box-menu-header .bell-count { box-shadow: 0 0 0 2px #168b88; }
+.dark .box-menu-header .bell-count { box-shadow: 0 0 0 2px #0f6462; }
 .bell-popover { width: 25rem; max-width: calc(100vw - 1rem); }
 .bell-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .bell-approvals { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; padding: 0.5rem 0.75rem; border-radius: 0.5rem; color: #b45309; background: #fffbeb; }
@@ -462,13 +485,13 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .notification-icon-green { color: #16a34a; background: #f0fdf4; }
 .notification-icon-red { color: #dc2626; background: #fef2f2; }
 .notification-icon-blue { color: #2563eb; background: #eff6ff; }
-.notification-icon-teal { color: #1BA79D; background: #e8f6f5; }
+.notification-icon-teal { color: #168b88; background: #e6f3f3; }
 .dark .notification-icon { color: #a1a1aa; background: rgb(255 255 255 / 0.06); }
 .dark .notification-icon-amber { color: #fbbf24; background: rgb(251 191 36 / 0.14); }
 .dark .notification-icon-green { color: #4ade80; background: rgb(74 222 128 / 0.14); }
 .dark .notification-icon-red { color: #f87171; background: rgb(248 113 113 / 0.14); }
 .dark .notification-icon-blue { color: #60a5fa; background: rgb(96 165 250 / 0.14); }
-.dark .notification-icon-teal { color: #2dd4bf; background: rgb(45 212 191 / 0.14); }
+.dark .notification-icon-teal { color: #4cc4c0; background: rgb(76 196 192 / 0.14); }
 .notification-body { flex: 1; min-width: 0; }
 .notification-body > * + * { margin-top: 0.125rem; }
 .notification-row.is-compact .notification-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

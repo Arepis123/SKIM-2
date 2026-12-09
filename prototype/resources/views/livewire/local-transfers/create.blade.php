@@ -10,7 +10,7 @@
 
     <div>
         <flux:heading size="xl" level="1">New local transfer</flux:heading>
-        <flux:subheading>Move workers from one contractor to another. Management approve the transfer before the handover.</flux:subheading>
+        <flux:subheading>Move workers from one contractor to another, or return them to CLAB. Management approve the transfer before the handover.</flux:subheading>
     </div>
 
     <form wire:submit="submit" class="application-form">
@@ -20,22 +20,22 @@
             <div class="form-grid card-form">
                 <flux:select wire:model.live="fromId" variant="listbox" searchable label="From contractor" placeholder="Choose the contractor workers leave">
                     @foreach ($this->fromOptions as $option)
-                        <flux:select.option :value="(string) $option->id" wire:key="from-{{ $option->id }}">{{ $option->name }} · {{ $option->clab_id }}</flux:select.option>
+                        <flux:select.option :value="(string) $option->id" wire:key="from-{{ $option->id }}">{{ $option->isClab() ? 'CLAB · workers CLAB holds' : $option->name.' · '.$option->clab_id }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
                 <flux:select wire:model.live="toId" wire:key="to-{{ $fromId ?: 'none' }}" variant="listbox" searchable label="To contractor" description:trailing="Only active contractors can take workers." placeholder="Choose the contractor workers join">
                     @foreach ($this->toOptions as $option)
-                        <flux:select.option :value="(string) $option->id" wire:key="to-{{ $option->id }}">{{ $option->name }} · {{ $option->clab_id }}</flux:select.option>
+                        <flux:select.option :value="(string) $option->id" wire:key="to-{{ $option->id }}">{{ $option->isClab() ? 'CLAB · return the workers' : $option->name.' · '.$option->clab_id }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                {{-- Required: Normal workers move for good; Outsource workers go on a 1-year contract and come back to CLAB --}}
+                {{-- Required: Normal workers move for good; Outsource workers go on CLAB's contract (usually a year) and come back to CLAB --}}
                 <flux:field class="span-2">
                     <flux:label>Worker type</flux:label>
                     <flux:radio.group wire:model.live="workerType" variant="cards" class="flex-wrap">
                         <flux:radio value="normal" label="Normal" description="The contractor's own workers. They move to the receiving contractor for good." />
-                        <flux:radio value="outsource" label="Outsource" description="CLAB's workers. The receiving contractor gets them on a 1-year contract and must return them to CLAB." />
+                        <flux:radio value="outsource" label="Outsource" description="On CLAB's contract. The receiving contractor gets them on a new contract, pays their salary through e-Salary, and must return them to CLAB." />
                     </flux:radio.group>
                     <flux:error name="workerType" />
                 </flux:field>
@@ -62,7 +62,7 @@
                     <flux:heading>{{ $workerType ? \App\Models\Worker::TYPES[$workerType].' workers' : 'Workers' }}</flux:heading>
                     <flux:text class="card-header-text">
                         @if ($listing)
-                            {{ count($workerIds) }} selected. Workers whose permit has expired, or who are already in a transfer, can't be added.
+                            {{ count($workerIds) }} selected. Workers already in a transfer can't be added. Workers whose permit has expired, or who are past the 13-year limit, can only be returned to CLAB.
                         @else
                             Choose the contractor to transfer from and the worker type to see the workers.
                         @endif
@@ -108,6 +108,8 @@
                                     <flux:table.cell>
                                         @if ($problem)
                                             <flux:badge size="sm" color="zinc" inset="top bottom">{{ $problem }}</flux:badge>
+                                        @elseif ($worker->workLimitTone())
+                                            <flux:badge size="sm" :color="$worker->workLimitTone() === 'over' ? 'red' : 'amber'" inset="top bottom">13-year limit {{ $worker->workLimitDate()->format('d M Y') }}</flux:badge>
                                         @else
                                             —
                                         @endif

@@ -81,7 +81,7 @@ class ChangeStatus extends Component
 
         return Contractor::query()
             ->withCount(['workerRecords as expired_permits_count' => fn ($q) => $q
-                ->where('status', 'active')->where('type', 'normal')->whereDate('permit_expires_at', '<', today())])
+                ->where('status', 'active')->whereDate('permit_expires_at', '<', today())])
             ->when($term !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('clab_id', 'like', "%{$term}%")
                 ->orWhere('name', 'like', "%{$term}%")))

@@ -23,7 +23,7 @@
             <flux:callout.heading>
                 {{ $dueBack }} outsource {{ str('transfer')->plural($dueBack) }} due back to CLAB{{ $overdueBack ? ', '.$overdueBack.' overdue' : '' }}
             </flux:callout.heading>
-            <flux:callout.text>The 1-year contracts end within 60 days or have ended. Arrange for the workers to return to CLAB.</flux:callout.text>
+            <flux:callout.text>The contracts end within 60 days or have ended. Arrange for the workers to return to CLAB.</flux:callout.text>
             <x-slot name="actions">
                 <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
             </x-slot>

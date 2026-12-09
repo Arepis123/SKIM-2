@@ -5,7 +5,7 @@ namespace App\Models\Concerns;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
- * Shared by VDR applications, permit renewals and local transfers: a STAGES constant
+ * Shared by permit renewals and local transfers: a STAGES constant
  * (key => label, color) ending with the closed stages: 'completed', 'rejected' and, where it applies, 'cancelled'.
  */
 trait HasOperationStages

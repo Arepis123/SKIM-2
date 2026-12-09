@@ -244,6 +244,19 @@ class ContractorListTest extends TestCase
         $this->assertCount(0, $component->instance()->savedViews);
     }
 
+    public function test_clabs_own_record_is_left_out_of_contractor_lists_and_counts(): void
+    {
+        $clab = Contractor::clab();
+        $this->contractor(['name' => 'Bina Jaya Sdn. Bhd.']);
+        $user = User::factory()->create();
+
+        $this->assertSame([$clab->id, 'CLAB000000', 1], [Contractor::clab()->id, $clab->clab_id, Contractor::count()]);
+        $this->actingAs($user)->get('/contractors')->assertOk()->assertSee(['Bina Jaya Sdn. Bhd.', '1 contractor'])->assertDontSee('CLAB000000');
+
+        // Its page still opens, from the workers CLAB holds
+        $this->actingAs($user)->get(route('contractors.show', $clab))->assertOk()->assertSee("This is CLAB's own record, not a contractor");
+    }
+
     public function test_details_page_shows_contractor_and_is_linked_from_list(): void
     {
         $contractor = $this->contractor(['name' => 'Detail Test Sdn. Bhd.', 'pic_name' => 'Aminah Yusof']);
@@ -767,16 +780,16 @@ class ContractorListTest extends TestCase
             ->assertSee('No workers match');
     }
 
-    public function test_outsourced_or_inactive_workers_with_expired_permits_do_not_suspend_the_contractor(): void
+    public function test_inactive_workers_with_expired_permits_do_not_suspend_the_contractor_but_outsourced_ones_do(): void
     {
         $contractor = $this->contractor(['status' => 'active']);
-        $this->worker($contractor, 'Outsourced')->update(['type' => 'outsource', 'permit_expires_at' => today()->subDays(5)]);
         $this->worker($contractor, 'Gone')->update(['status' => 'inactive', 'substatus' => 'Runaway', 'permit_expires_at' => today()->subDays(5)]);
 
         $this->artisan('skim:suspend-expired-permits')->expectsOutputToContain('Suspended 0');
         $this->assertSame('active', $contractor->fresh()->status);
 
-        $this->worker($contractor, 'Own worker')->update(['permit_expires_at' => today()->subDays(5)]);
+        // Outsourced workers' permits are the contractor's to renew too
+        $this->worker($contractor, 'Outsourced')->update(['type' => 'outsource', 'permit_expires_at' => today()->subDays(5)]);
         $this->artisan('skim:suspend-expired-permits')->expectsOutputToContain('Suspended 1');
         $this->assertSame('suspended', $contractor->fresh()->status);
     }

@@ -50,7 +50,7 @@ class Dashboard extends Component
             ])->all();
     }
 
-    /** @return list<array{label: string, count: int, url: string}> active workers by type: normal (the contractor's) or outsource (CLAB's) */
+    /** @return list<array{label: string, count: int, url: string}> active workers by type: normal or outsource (on CLAB's contract, salary through e-Salary) */
     #[Computed]
     public function typeRows(): array
     {

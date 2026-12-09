@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\LocalTransfers\Create;
 use App\Livewire\LocalTransfers\Dashboard;
 use App\Livewire\LocalTransfers\Index;
@@ -11,6 +12,7 @@ use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
+use App\Models\WorkerContract;
 use App\Notifications\ApprovalRequested;
 use App\Notifications\SystemAlert;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -309,6 +311,132 @@ class LocalTransferTest extends TestCase
         $end = today()->addYear()->subDay()->toDateString();
         $this->assertSame(['completed', today()->toDateString(), $end], [$transfer->fresh()->status, $transfer->fresh()->contract_starts_at->toDateString(), $transfer->fresh()->contract_ends_at->toDateString()]);
         $this->assertSame([$mega->id, $end], [$ram->fresh()->contractor_id, $ram->fresh()->contract_expires_at->toDateString()]);
+        $this->assertSame([12, $end], [$ram->contracts()->sole()->period_months, $ram->contracts()->sole()->ends_at->toDateString()]);
+    }
+
+    /** Worker $worker on a contract with $contractor that started $monthsAgo months ago. */
+    private function onContract(Worker $worker, Contractor $contractor, int $monthsAgo = 6): WorkerContract
+    {
+        return WorkerContract::create([
+            'contract_no' => 'OSC-2606-00001', 'contractor_id' => $contractor->id, 'worker_id' => $worker->id, 'period_months' => 12,
+            'starts_at' => today()->subMonths($monthsAgo), 'ends_at' => today()->subMonths($monthsAgo)->addYear()->subDay(),
+        ]);
+    }
+
+    public function test_workers_go_back_to_clab_and_on_from_clab_to_a_new_contractor(): void
+    {
+        $clab = Contractor::clab();
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['workers' => 1]);
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $sita = $this->worker($bina, 'Sita Gurung', ['type' => 'outsource', 'contract_expires_at' => today()->addMonths(6)]);
+        $contract = $this->onContract($sita, $bina);
+
+        // CLAB comes first on both sides
+        $form = Livewire::actingAs($this->staff())->test(Create::class)->set('fromId', (string) $bina->id);
+        $this->assertSame($clab->id, $form->instance()->toOptions->first()->id);
+        $form->assertSee('CLAB · return the workers')
+            ->set('toId', (string) $clab->id)->set('workerType', 'outsource')->set('workerIds', [(string) $sita->id])->set('reason', 'Project ended.')
+            ->call('submit')->assertHasNoErrors();
+
+        // A return needs no contract
+        $transfer = LocalTransfer::sole();
+        ApprovalRequest::submit($transfer, $this->staff())->approve($this->management());
+        $page = Livewire::actingAs($this->staff('Faizal'))->test(Show::class, ['transfer' => $transfer->fresh()])->assertSee('Return to CLAB');
+        $this->assertFalse($transfer->fresh()->canGenerateContract());
+        $page->call('startHandover')->call('handOver')->assertHasNoErrors();
+
+        $sita->refresh();
+        $this->assertSame([$clab->id, null, 1, 0], [$sita->contractor_id, $sita->contract_expires_at, $clab->fresh()->workers, $bina->fresh()->workers]);
+        $this->assertSame([today()->toDateString(), "Returned to CLAB by {$transfer->reference_no}."], [$contract->fresh()->ended_at->toDateString(), $contract->fresh()->end_reason]);
+        $this->assertSame(1, $sita->contracts()->count());
+        Livewire::test(WorkerDetails::class, ['worker' => $sita])->assertSee('Held by CLAB');
+
+        // From CLAB, outsourced workers go on a new contract
+        $next = $this->transfer($clab, $mega, [$sita], 'approved', attributes: ['worker_type' => 'outsource']);
+        $this->assertTrue($next->canGenerateContract());
+        Livewire::test(Create::class)->assertSee('CLAB · workers CLAB holds');
+    }
+
+    public function test_a_worker_with_an_expired_permit_can_be_returned_to_clab_and_stays_hired_only_while_the_permit_is_valid(): void
+    {
+        $clab = Contractor::clab();
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['workers' => 2]);
+        $ram = $this->worker($bina, 'Ram Bahadur Rai', ['substatus' => 'Hired', 'permit_expires_at' => today()]);
+        $hari = $this->worker($bina, 'Hari Magar', ['substatus' => 'Hired', 'permit_expires_at' => today()->subDay()]);
+
+        // An expired permit: back to CLAB only
+        $form = Livewire::actingAs($this->staff())->test(Create::class)->set('fromId', (string) $bina->id)->set('workerType', 'normal')
+            ->set('toId', (string) $this->contractor('Mega Bina Sdn. Bhd.')->id)->assertSee('Permit expired: return to CLAB only');
+        $this->assertArrayHasKey($hari->id, $form->instance()->unavailable);
+        $form->set('toId', (string) $clab->id);
+        $this->assertSame([], $form->instance()->unavailable);
+
+        $transfer = $this->transfer($bina, $clab, [$ram, $hari], 'approved');
+
+        Livewire::actingAs($this->staff('Faizal'))->test(Show::class, ['transfer' => $transfer])->call('startHandover')->call('handOver')->assertHasNoErrors();
+
+        $this->assertSame([$clab->id, 'active', 'Hired', 0], [$ram->fresh()->contractor_id, $ram->fresh()->status, $ram->fresh()->substatus, $ram->statusChanges()->count()]);
+        $change = $hari->statusChanges()->sole();
+        $this->assertSame([$clab->id, 'active', 'Permit Expired'], [$hari->fresh()->contractor_id, $hari->fresh()->status, $hari->fresh()->substatus]);
+        $this->assertSame(['Hired', 'Permit Expired', "Returned to CLAB by {$transfer->reference_no} with the work permit expired.", 'Faizal'],
+            [$change->from_substatus, $change->to_substatus, $change->reason, $change->changed_by]);
+    }
+
+    public function test_each_outsourced_worker_goes_on_their_own_contract_for_its_length(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['workers' => 1]);
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $ram = $this->worker($bina, 'Ram Bahadur Rai', ['type' => 'outsource']);
+        $before = $this->onContract($ram, $bina);
+        $transfer = $this->transfer($bina, $mega, [$ram], daysAgo: 3, attributes: ['worker_type' => 'outsource']);
+        ApprovalRequest::submit($transfer, $this->staff())->approve($this->management());
+
+        // Usually 12 months; at most 12
+        $page = Livewire::actingAs($this->staff('Faizal'))->test(Show::class, ['transfer' => $transfer->fresh()])
+            ->call('startContract')->assertSet('contractMonths', '12');
+        $page->set('contractMonths', '13')->call('generateContract')->assertHasErrors(['contractMonths' => 'max']);
+        $page->set('contractMonths', '6')->call('generateContract')->assertHasNoErrors();
+        $end = today()->addMonths(6)->subDay()->toDateString();
+        $this->assertSame([6, $end], [$transfer->fresh()->contract_months, $transfer->fresh()->contract_ends_at->toDateString()]);
+        $this->get(route('local-transfers.contract', $transfer))->assertSee('for a period of 6 months');
+
+        // The handover ends the contract the worker was on and starts this one
+        $page->call('startHandover')->call('handOver')->assertHasNoErrors();
+        $this->assertSame([today()->toDateString(), "Transferred to Mega Bina Sdn. Bhd. by {$transfer->reference_no}."], [$before->fresh()->ended_at->toDateString(), $before->fresh()->end_reason]);
+        $now = $ram->contracts()->first();
+        $this->assertSame([$mega->id, $transfer->fresh()->contract_no, $transfer->id, 6, today()->toDateString(), $end, null, 'Faizal'],
+            [$now->contractor_id, $now->contract_no, $now->local_transfer_id, $now->period_months, $now->starts_at->toDateString(), $now->ends_at->toDateString(), $now->ended_at, $now->created_by]);
+        Livewire::test(WorkerDetails::class, ['worker' => $ram])->set('tab', 'employment')
+            ->assertSee(['Outsource contracts', 'Current', '6 months', 'Ended early', 'Transferred to Mega Bina Sdn. Bhd.']);
+    }
+
+    public function test_the_13_year_limit_blocks_transfers_to_contractors_and_contracts_that_run_past_it(): void
+    {
+        $clab = Contractor::clab();
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $hari = $this->worker($bina, 'Hari Magar', ['entered_at' => today()->subYears(13)]);
+        $bishnu = $this->worker($bina, 'Bishnu Tamang', ['type' => 'outsource', 'entered_at' => today()->addMonths(8)->subYears(13)]);
+
+        // Past the limit: back to CLAB only
+        $form = Livewire::actingAs($this->staff())->test(Create::class)->set('fromId', (string) $bina->id)->set('workerType', 'normal')
+            ->set('toId', (string) $mega->id)->assertSee('Past the 13-year limit: return to CLAB only');
+        $this->assertArrayHasKey($hari->id, $form->instance()->unavailable);
+        $form->set('toId', (string) $clab->id);
+        $this->assertArrayNotHasKey($hari->id, $form->instance()->unavailable);
+
+        $late = $this->transfer($bina, $mega, [$hari], 'approved');
+        Livewire::test(Show::class, ['transfer' => $late])->call('startHandover')->call('handOver')
+            ->assertHasErrors(['handoverDate' => 'Hari Magar is past the 13-year limit and can only go back to CLAB.']);
+
+        // Reaching the limit within the contract: shorten it
+        $limit = today()->addMonths(8)->subDay()->format('d M Y');
+        $transfer = $this->transfer($bina, $mega, [$bishnu], 'approved', attributes: ['worker_type' => 'outsource']);
+        $page = Livewire::test(Show::class, ['transfer' => $transfer])->call('startContract')->call('generateContract')->assertHasErrors('contractMonths');
+        $this->assertSame("Bishnu Tamang: 13-year limit on {$limit}, before the contract ends (".today()->addYear()->subDay()->format('d M Y').'). Shorten the contract or leave them out of the transfer.',
+            $page->errors()->first('contractMonths'));
+        $page->set('contractMonths', '6')->call('generateContract')->assertHasNoErrors();
+        $this->assertSame(6, $transfer->fresh()->contract_months);
     }
 
     public function test_the_contract_prints_for_staff_once_generated(): void

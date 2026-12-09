@@ -17,7 +17,9 @@ use Livewire\Component;
 /**
  * New local transfer: some of one contractor's workers move to another contractor. It goes to Management
  * for approval; staff do the handover once approved. Staff choose the worker type first: Normal (the
- * contractor's own workers, for good) or Outsource (CLAB's workers, on a one-year contract; see LocalTransfer).
+ * contractor's own workers, for good) or Outsource (on CLAB's contract, usually a year; see LocalTransfer).
+ * CLAB (Contractor::CLAB_ID) is listed first on both sides: a transfer to CLAB returns workers, one from CLAB
+ * places workers it holds.
  * Opened with ?from=CONTRACTOR_ID or ?worker=WORKER_ID to start from a contractor or a worker.
  */
 #[Layout('layouts.app')]
@@ -46,7 +48,7 @@ class Create extends Component
             if (! LocalTransfer::workerProblem($worker, LocalTransfer::workerIdsInOpenTransfers())) {
                 $this->workerIds = [(string) $worker->id];
             }
-        } elseif ($from = Contractor::find((int) request()->query('from'))) {
+        } elseif ($from = Contractor::includingClab()->find((int) request()->query('from'))) {
             $this->fromId = (string) $from->id;
         }
     }
@@ -73,31 +75,32 @@ class Create extends Component
         return $this->fromContractor->workerRecords()->where('status', 'active')->where('type', $this->workerType);
     }
 
-    /** Contractors with workers who could be transferred. */
+    /** Contractors with workers who could be transferred, CLAB (the workers it holds) first. */
     #[Computed]
     public function fromOptions(): Collection
     {
-        return Contractor::whereHas('workerRecords', fn ($q) => $q->where('status', 'active'))->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return Contractor::includingClab()->whereHas('workerRecords', fn ($q) => $q->where('status', 'active'))
+            ->orderByRaw('clab_id = ? desc', [Contractor::CLAB_ID])->orderBy('name')->get(['id', 'name', 'clab_id']);
     }
 
-    /** Only an active contractor can take workers. */
+    /** Only an active contractor can take workers. CLAB, first, takes workers back. */
     #[Computed]
     public function toOptions(): Collection
     {
-        return Contractor::where('status', 'active')->when($this->fromId, fn ($q) => $q->whereKeyNot((int) $this->fromId))
-            ->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return Contractor::includingClab()->where('status', 'active')->when($this->fromId, fn ($q) => $q->whereKeyNot((int) $this->fromId))
+            ->orderByRaw('clab_id = ? desc', [Contractor::CLAB_ID])->orderBy('name')->get(['id', 'name', 'clab_id']);
     }
 
     #[Computed]
     public function fromContractor(): ?Contractor
     {
-        return $this->fromId ? Contractor::find((int) $this->fromId) : null;
+        return $this->fromId ? Contractor::includingClab()->find((int) $this->fromId) : null;
     }
 
     #[Computed]
     public function toContractor(): ?Contractor
     {
-        return $this->toId ? Contractor::find((int) $this->toId) : null;
+        return $this->toId ? Contractor::includingClab()->find((int) $this->toId) : null;
     }
 
     /** The sending contractor's active workers of the chosen type (only they can be transferred). */
@@ -134,7 +137,7 @@ class Create extends Component
         $openIds = LocalTransfer::workerIdsInOpenTransfers();
 
         return $this->candidates()->get()
-            ->mapWithKeys(fn (Worker $worker) => [$worker->id => LocalTransfer::workerProblem($worker, $openIds)])
+            ->mapWithKeys(fn (Worker $worker) => [$worker->id => LocalTransfer::workerProblem($worker, $openIds, $this->toContractor)])
             ->filter()->all();
     }
 

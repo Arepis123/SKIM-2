@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Carbon;
 
 class Worker extends Model
 {
@@ -97,6 +98,11 @@ class Worker extends Model
         ]);
 
         $this->update(['status' => $status, 'substatus' => $substatus]);
+
+        // A worker who stops working leaves any outsource contract they were on.
+        if ($status === 'inactive') {
+            WorkerContract::endFor($this, today(), "No longer working: {$substatus}.");
+        }
     }
 
     public function statusChanges(): HasMany
@@ -110,8 +116,10 @@ class Worker extends Model
     }
 
     /**
-     * Normal: the contractor is fully responsible, including permit and passport renewal.
-     * Outsource: CLAB is fully responsible.
+     * Normal: the contractor pays the worker's salary directly.
+     * Outsource: the worker is on CLAB's contract with the contractor (WorkerContract, usually a year), and the contractor
+     * pays the salary through CLAB's e-Salary system: it reports hours, overtime and deductions each month, pays CLAB,
+     * and CLAB pays the worker. For both, permits and passports are the contractor's to renew; CLAB only reminds.
      */
     public const TYPES = [
         'normal' => 'Normal',
@@ -119,6 +127,26 @@ class Worker extends Model
     ];
 
     public const GENDERS = ['male' => 'Male', 'female' => 'Female'];
+
+    /** The most years a foreign worker may work in Malaysia, counted from the entry date (Normal and Outsource alike). */
+    public const MAX_YEARS_IN_MALAYSIA = 13;
+
+    /** Months before the 13-year limit when SKIM starts warning. */
+    public const WORK_LIMIT_WARNING_MONTHS = 12;
+
+    /**
+     * Months after a work permit expired when CLAB lodges a police report for a worker still on record as active:
+     * by then they are likely to have run away. The report sets them to POLICE_REPORT_SUBSTATUS (Inactive).
+     */
+    public const POLICE_REPORT_AFTER_MONTHS = 2;
+
+    public const POLICE_REPORT_SUBSTATUS = 'Cancel Permit';
+
+    /** The 13-year limit for the labour list's filter. */
+    public const WORK_LIMIT = [
+        'over' => ['label' => 'Reached', 'color' => 'red'],
+        'soon' => ['label' => 'Within 12 months', 'color' => 'amber'],
+    ];
 
     /** How soon the passport expires, soonest first (the Labour dashboard and the labour list's filter). */
     public const PASSPORT_EXPIRY = [
@@ -173,6 +201,8 @@ class Worker extends Model
             'scc_accredited_at' => 'date',
             'green_card_expires_at' => 'date',
             'contract_expires_at' => 'date',
+            'cv_expires_at' => 'date',
+            'cv_fee_paid_at' => 'date',
             'salary' => 'decimal:2',
             'biometric_registered' => 'boolean',
             'jtk_submitted' => 'boolean',
@@ -257,6 +287,41 @@ class Worker extends Model
         return $this->hasOne(WorkerEmployment::class)->whereNull('ended_at');
     }
 
+    /** CLAB's outsource contracts the worker has been on, newest first (WorkerContract). */
+    public function contracts(): HasMany
+    {
+        return $this->hasMany(WorkerContract::class)->latest('starts_at')->latest('id');
+    }
+
+    /** The VDR batch place that brought the worker in, if they came through VDR. */
+    public function vdrBatchWorker(): HasOne
+    {
+        return $this->hasOne(VdrBatchWorker::class, 'worker_id');
+    }
+
+    /**
+     * The outsource contract the worker is on with their current contractor, if any: an outsource local transfer,
+     * or the outsource VDR batch that brought them in. They go back to CLAB when it ends.
+     */
+    public function outsourcePlacement(): LocalTransfer|VdrBatch|null
+    {
+        $current = $this->employments->first(fn (WorkerEmployment $employment) => $employment->isCurrent());
+
+        if (! $current) {
+            return null;
+        }
+
+        if ($current->local_transfer_id) {
+            $transfer = $current->localTransfer;
+
+            return $transfer->needsContract() && $transfer->status === 'completed' ? $transfer : null;
+        }
+
+        $batch = $this->vdrBatchWorker?->batch;
+
+        return $batch?->hasContract() && $batch->handed_over_at && $batch->workorder->contractor_id === $current->contractor_id ? $batch : null;
+    }
+
     public function documents(): HasMany
     {
         return $this->hasMany(WorkerDocument::class)->latest('uploaded_at');
@@ -294,9 +359,41 @@ class Worker extends Model
         return $years < 1 ? 'Under 1 year' : $years.' '.str('year')->plural($years);
     }
 
+    /** The last day the worker may work in Malaysia: 13 years from the entry date, less a day. */
+    public function workLimitDate(): ?Carbon
+    {
+        return $this->entered_at?->copy()->addYearsNoOverflow(self::MAX_YEARS_IN_MALAYSIA)->subDay();
+    }
+
+    /** "over" once the 13-year limit has passed, "soon" within 12 months of it, otherwise null. */
+    public function workLimitTone(): ?string
+    {
+        $limit = $this->workLimitDate();
+
+        return match (true) {
+            ! $limit => null,
+            $limit->lt(today()) => 'over',
+            $limit->lte(today()->addMonthsNoOverflow(self::WORK_LIMIT_WARNING_MONTHS)) => 'soon',
+            default => null,
+        };
+    }
+
+    /** Why the worker can't work until $until (a contract's last day, or today), or null: the 13-year limit falls before it. */
+    public function workLimitProblem(?Carbon $until = null): ?string
+    {
+        $limit = $this->workLimitDate();
+
+        return match (true) {
+            ! $limit => null,
+            $limit->lt(today()) => 'Past the 13-year limit ('.$limit->format('d M Y').')',
+            $until && $limit->lt($until) => '13-year limit on '.$limit->format('d M Y').', before the contract ends',
+            default => null,
+        };
+    }
+
     public function contractor(): BelongsTo
     {
-        return $this->belongsTo(Contractor::class);
+        return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
     public function specialPasses(): HasMany
@@ -329,6 +426,28 @@ class Worker extends Model
         $start = $day->copy()->startOfMonth();
 
         return $query->where('workers.created_at', '>=', $start)->where('workers.created_at', '<', $start->copy()->addMonth());
+    }
+
+    /** Workers past the 13-year limit ("over"), or reaching it within 12 months ("soon"): see workLimitTone(). */
+    public function scopeWorkLimit(Builder $query, string $tone): Builder
+    {
+        $entered = 'workers.entered_at';
+        // The limit is passed once 13 years since entry have gone by.
+        $overOnOrBefore = today()->subYearsNoOverflow(self::MAX_YEARS_IN_MALAYSIA);
+        $soonOnOrBefore = today()->addMonthsNoOverflow(self::WORK_LIMIT_WARNING_MONTHS)->addDay()->subYearsNoOverflow(self::MAX_YEARS_IN_MALAYSIA);
+
+        return match ($tone) {
+            'over' => $query->whereDate($entered, '<=', $overOnOrBefore),
+            'soon' => $query->whereDate($entered, '>', $overOnOrBefore)->whereDate($entered, '<=', $soonOnOrBefore),
+            default => $query,
+        };
+    }
+
+    /** Still active, with the work permit expired at least two months ago: CLAB lodges a police report for them. */
+    public function scopePoliceReportDue(Builder $query): Builder
+    {
+        return $query->where('workers.status', 'active')
+            ->whereDate('workers.permit_expires_at', '<=', today()->subMonthsNoOverflow(self::POLICE_REPORT_AFTER_MONTHS));
     }
 
     /** Passport expiring in one of the PASSPORT_EXPIRY bands; "60d" is the same window as scopeExpiringSoon(). */

@@ -15,7 +15,7 @@ class SuspendContractorsWithExpiredPermits extends Command
     public function handle(): int
     {
         $suspended = Contractor::where('status', 'active')
-            ->whereHas('workerRecords', fn ($q) => $q->where('status', 'active')->where('type', 'normal')->whereDate('permit_expires_at', '<', today()))
+            ->whereHas('workerRecords', fn ($q) => $q->where('status', 'active')->whereDate('permit_expires_at', '<', today()))
             ->get()
             ->filter(fn (Contractor $c) => $c->suspendForExpiredPermits());
 

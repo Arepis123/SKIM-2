@@ -9,7 +9,14 @@
     {{-- Header --}}
     <div class="list-header">
         <div class="flex items-center gap-4">
-            <flux:avatar size="lg" :src="$worker->photoUrl()" :name="$worker->name" :initials="$worker->initials()" />
+            @if ($worker->photo)
+                {{-- Click the photo to see it larger --}}
+                <flux:modal.trigger name="photo-view">
+                    <flux:avatar as="button" size="lg" :src="$worker->photoUrl()" :name="$worker->name" :initials="$worker->initials()" tooltip="View photo" aria-label="View photo of {{ $worker->name }}" />
+                </flux:modal.trigger>
+            @else
+                <flux:avatar size="lg" :name="$worker->name" :initials="$worker->initials()" />
+            @endif
             <div>
                 <flux:heading size="xl">Labour details</flux:heading>
                 {{-- Who this page is about: visible on every tab --}}
@@ -18,6 +25,9 @@
                     <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
                     <flux:text variant="strong">{{ $worker->passport_no }}</flux:text>
                     <flux:badge size="sm" :color="$worker->statusColor()">{{ $worker->statusLabel() }}</flux:badge>
+                    @if ($worker->contractor?->isClab())
+                        <flux:badge size="sm" color="teal" icon="building">Held by CLAB</flux:badge>
+                    @endif
                     @cannot('staff')
                         <flux:badge size="sm" icon="eye">View only</flux:badge>
                     @endcannot
@@ -66,10 +76,30 @@
             {{ $expiryText($worker->passport_expires_at) }}
         </x-stat>
 
-        <x-stat label="In Malaysia" icon="plane-landing" color="amber" :value="$worker->yearsInMalaysia() ?? '—'">
-            {{ $worker->entered_at ? 'Entered '.$worker->entered_at->format('d M Y') : 'No entry date on record' }}
+        @php
+            $workLimit = $worker->workLimitDate();
+            $workLimitTone = $worker->workLimitTone();
+        @endphp
+        <x-stat label="In Malaysia" icon="plane-landing" color="amber" :value="$worker->yearsInMalaysia() ?? '—'"
+            :tone="match ($workLimitTone) { 'over' => 'expired', 'soon' => 'soon', default => null }">
+            {{ match (true) { ! $workLimit => 'No entry date on record', (bool) $workLimitTone => '13-year limit '.$workLimit->format('d M Y'), default => 'Entered '.$worker->entered_at->format('d M Y') } }}
         </x-stat>
     </flux:card>
+
+    {{-- Foreign workers may work in Malaysia for 13 years from entry (Worker::MAX_YEARS_IN_MALAYSIA). Staff can close it for this visit. --}}
+    @if ($workLimitTone)
+        <div class="approval-callout" x-data="{ open: true }" x-show="open">
+            <flux:callout :color="$workLimitTone === 'over' ? 'red' : 'amber'" icon="plane-landing"
+                :heading="($workLimitTone === 'over' ? 'Past the 13-year limit on ' : 'Reaches the 13-year limit on ').$workLimit->format('d M Y')"
+                :text="$workLimitTone === 'over'
+                    ? 'Foreign workers may work in Malaysia for 13 years from their entry date. This worker can only be returned to CLAB: no transfer to a contractor and no new contract.'
+                    : 'Foreign workers may work in Malaysia for 13 years from their entry date. No contract can run past this date, and the worker can only be returned to CLAB after it.'">
+                <x-slot name="controls">
+                    <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
+                </x-slot>
+            </flux:callout>
+        </div>
+    @endif
 
     {{-- Tabs --}}
     <flux:tab.group class="detail-tabs">
@@ -151,6 +181,9 @@
                                         <flux:select.option :value="$state">{{ $state }}</flux:select.option>
                                     @endforeach
                                 </flux:select>
+                                <div class="sm:col-span-2">
+                                    <flux:input wire:model="form.home_address" :label="$labels['home_address']" description:trailing="In the worker's own country." />
+                                </div>
                                 @break
 
                             @case('passport')
@@ -229,7 +262,23 @@
         </flux:modal>
     @endcan
 
-    {{-- Photo --}}
+    {{-- Photo, larger: opened by clicking the photo in the header --}}
+    @if ($worker->photo)
+        <flux:modal name="photo-view">
+            <div class="modal-form w-80 sm:w-96">
+                <div>
+                    <flux:heading size="lg">Photo</flux:heading>
+                    <flux:text class="card-header-text">{{ $worker->name }} · {{ $worker->passport_no }}</flux:text>
+                </div>
+
+                <img src="{{ $worker->photoUrl() }}" alt="Photo of {{ $worker->name }}" class="max-h-[65vh] w-full rounded-lg bg-zinc-100 object-contain dark:bg-zinc-800">
+
+                <flux:text size="sm">{{ $worker->photo->file_name }}, uploaded {{ $worker->photo->uploaded_at->format('d M Y') }}.</flux:text>
+            </div>
+        </flux:modal>
+    @endif
+
+    {{-- Photo: add or change it --}}
     <flux:modal name="worker-photo" class="save-view-modal">
         <div class="modal-form">
             <div>

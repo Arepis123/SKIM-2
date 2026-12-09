@@ -26,7 +26,8 @@ use Illuminate\Support\Facades\DB;
  * transfer on a 1-year contract (its other workers are made outsource too, so the records agree). So that a
  * contract past its end shows, the latest transfer handed over 12 to 14 months ago with a worker still placed is
  * made outsource too, if none is overdue already. Every third open transfer moves outsourced workers, where the
- * sending contractor has any; the second approved one of those already has its contract.
+ * sending contractor has any; the second approved one of those already has its contract. Each outsourced worker's
+ * own contract row comes from WorkerContractSeeder. Transfers to and from CLAB are ClabReturnSeeder's, and left alone.
  */
 class LocalTransferSeeder extends Seeder
 {
@@ -56,8 +57,10 @@ class LocalTransferSeeder extends Seeder
     public function run(): void
     {
         mt_srand(907);
-        DB::table('local_transfer_worker')->delete();
-        LocalTransfer::query()->update([
+        $clabId = Contractor::includingClab()->where('clab_id', Contractor::CLAB_ID)->value('id');
+        $transfers = LocalTransfer::query()->when($clabId, fn ($q) => $q->where('from_contractor_id', '!=', $clabId)->where('to_contractor_id', '!=', $clabId));
+        DB::table('local_transfer_worker')->whereIn('local_transfer_id', (clone $transfers)->select('id'))->delete();
+        (clone $transfers)->update([
             'worker_type' => 'normal', 'contract_no' => null, 'contract_starts_at' => null, 'contract_ends_at' => null,
             'contract_generated_at' => null, 'contract_generated_by' => null,
         ]);
@@ -66,7 +69,7 @@ class LocalTransferSeeder extends Seeder
         $activeContractors = Contractor::where('status', 'active')->pluck('id')->all();
         $dropped = [];
 
-        foreach (LocalTransfer::orderBy('submitted_at')->orderBy('id')->get() as $transfer) {
+        foreach ((clone $transfers)->orderBy('submitted_at')->orderBy('id')->get() as $transfer) {
             // An open transfer can only go to an active contractor.
             if ($transfer->isOpen() && ! in_array($transfer->to_contractor_id, $activeContractors, true)) {
                 $choices = array_values(array_diff($activeContractors, [$transfer->from_contractor_id]));

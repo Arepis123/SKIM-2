@@ -83,7 +83,9 @@
                     <flux:timeline.content>
                         <div class="activity-row">
                             <flux:text variant="strong">{{ $event['title'] }}</flux:text>
-                            <flux:text>{{ $event['date']->format('d M Y') }}</flux:text>
+                            <div class="shrink-0 whitespace-nowrap">
+                                <flux:text>{{ $event['date']->format('d M Y') }}</flux:text>
+                            </div>
                         </div>
                     </flux:timeline.content>
                 </flux:timeline.item>
@@ -233,7 +235,7 @@
     </div>
 
     <flux:timeline align="start" class="activity-full">
-        @foreach ($activity as $event)
+        @foreach (array_slice($activity, 0, $activityShown) as $event)
             <flux:timeline.item>
                 <flux:timeline.indicator :color="($event['alert'] ?? false) ? 'red' : null">
                     <flux:icon :name="$event['icon']" variant="micro" />
@@ -241,9 +243,16 @@
                 <flux:timeline.content>
                     <flux:heading>{{ $event['title'] }}</flux:heading>
                     <flux:text>{{ $event['text'] }}</flux:text>
-                    <flux:text size="sm" class="activity-date tabular">{{ $event['date']->format('d M Y') }}</flux:text>
+                    <flux:text size="sm" class="activity-date tabular">{{ $event['date']->format(($event['timed'] ?? false) ? 'd M Y, g:i a' : 'd M Y') }}</flux:text>
                 </flux:timeline.content>
             </flux:timeline.item>
         @endforeach
     </flux:timeline>
+
+    @if (count($activity) > $activityShown)
+        <div class="flex items-center justify-between gap-3">
+            <flux:text size="sm">Showing {{ $activityShown }} of {{ count($activity) }}</flux:text>
+            <flux:button size="sm" icon="chevron-down" wire:click="showMoreActivity">View more</flux:button>
+        </div>
+    @endif
 </flux:modal>

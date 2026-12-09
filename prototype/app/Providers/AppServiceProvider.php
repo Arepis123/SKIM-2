@@ -7,6 +7,7 @@ use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\SpecialPassApplication;
 use App\Models\User;
+use App\Models\VdrBatch;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -35,6 +36,7 @@ class AppServiceProvider extends ServiceProvider
             'leave' => LeaveApplication::class,
             'special_pass' => SpecialPassApplication::class,
             'local_transfer' => LocalTransfer::class,
+            'vdr_batch' => VdrBatch::class,
         ]);
 
         // Dashboard: Management (who see nothing else) and Super Admin.

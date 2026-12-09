@@ -63,7 +63,7 @@
                     <flux:table :paginate="$this->contractors" bleed container:class="directors-table" class="table-compact">
                         <flux:table.columns>
                             <flux:table.column class="w-10">
-                                <flux:checkbox :checked="$pageTicked" wire:click="togglePage" aria-label="Select every contractor on this page" />
+                                <flux:checkbox wire:key="tick-page-{{ $pageTicked ? 'on' : 'off' }}" :checked="$pageTicked" wire:click="togglePage" aria-label="Select every contractor on this page" />
                             </flux:table.column>
                             <flux:table.column>CLAB ID</flux:table.column>
                             <flux:table.column>Company name</flux:table.column>
@@ -75,7 +75,7 @@
                             @forelse ($this->contractors as $contractor)
                                 <flux:table.row :key="'pick-'.$contractor->id" class="hover-row">
                                     <flux:table.cell>
-                                        <flux:checkbox :checked="in_array($contractor->id, $selected, true)" wire:click="toggle({{ $contractor->id }})" aria-label="Select {{ $contractor->name }}" />
+                                        <flux:checkbox wire:key="tick-{{ $contractor->id }}-{{ in_array($contractor->id, $selected, true) ? 'on' : 'off' }}" :checked="in_array($contractor->id, $selected, true)" wire:click="toggle({{ $contractor->id }})" aria-label="Select {{ $contractor->name }}" />
                                     </flux:table.cell>
                                     <flux:table.cell>{{ $contractor->clab_id }}</flux:table.cell>
                                     <flux:table.cell variant="strong">{{ $contractor->name }}</flux:table.cell>

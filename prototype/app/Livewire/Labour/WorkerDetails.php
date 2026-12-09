@@ -11,7 +11,9 @@ use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -40,7 +42,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
      * by local transfer, and the movement status only through Change status.
      */
     public const SECTIONS = [
-        'personal' => ['title' => 'Personal details', 'fields' => ['name', 'gender', 'date_of_birth', 'place_of_birth', 'nationality', 'phone', 'address_line1', 'address_line2', 'address_line3', 'postcode', 'state']],
+        'personal' => ['title' => 'Personal details', 'fields' => ['name', 'gender', 'date_of_birth', 'place_of_birth', 'nationality', 'phone', 'address_line1', 'address_line2', 'address_line3', 'postcode', 'state', 'home_address']],
         'passport' => ['title' => 'Passport and permit', 'fields' => ['passport_no', 'old_passport_no', 'passport_issue_place', 'passport_expires_at', 'permit_no', 'permit_expires_at', 'entered_at']],
         'kin' => ['title' => 'Next of kin', 'fields' => ['next_of_kin_name', 'next_of_kin_relationship', 'next_of_kin_phone']],
         'bank' => ['title' => 'Bank and contributions', 'fields' => ['bank_name', 'bank_account_no', 'bank_draft_no', 'socso_no', 'kwsp_no']],
@@ -53,7 +55,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
     public const LABELS = [
         'name' => 'Name', 'gender' => 'Gender', 'date_of_birth' => 'Date of birth', 'place_of_birth' => 'Place of birth',
         'nationality' => 'Nationality', 'phone' => 'Phone', 'address_line1' => 'Address line 1', 'address_line2' => 'Address line 2',
-        'address_line3' => 'Address line 3', 'postcode' => 'Postcode', 'state' => 'State',
+        'address_line3' => 'Address line 3', 'postcode' => 'Postcode', 'state' => 'State', 'home_address' => 'Home address',
         'passport_no' => 'Passport no.', 'old_passport_no' => 'Old passport no.', 'passport_issue_place' => 'Place of issue',
         'passport_expires_at' => 'Passport expiry', 'permit_no' => 'Permit no. (PLKS)', 'permit_expires_at' => 'Permit expiry',
         'entered_at' => 'Date of entry',
@@ -90,6 +92,11 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
 
     public const MAX_UPLOADS = 10;
 
+    /** Full activity log: it shows the newest 20 events, and 20 more each time "View more" is pressed. */
+    public const ACTIVITY_PAGE = 20;
+
+    public int $activityShown = self::ACTIVITY_PAGE;
+
     public function mount(Worker $worker): void
     {
         $this->worker = $worker->load('contractor');
@@ -103,7 +110,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
 
     public function viewOnlyActions(): array
     {
-        return ['downloadDocument'];
+        return ['downloadDocument', 'showMoreActivity'];
     }
 
     public function viewOnlyProperties(): array
@@ -148,6 +155,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
                 'form.address_line1' => $text, 'form.address_line2' => $text, 'form.address_line3' => $text,
                 'form.postcode' => ['nullable', 'digits:5'],
                 'form.state' => ['nullable', Rule::in(Worker::STATES)],
+                'form.home_address' => ['nullable', 'string', 'max:255'],
             ],
             'passport' => [
                 'form.passport_no' => ['required', 'string', 'max:20', Rule::unique('workers', 'passport_no')->ignore($id)],
@@ -239,7 +247,13 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
     /** Files chosen in the upload modal: one row each, with a guessed type and the worker's current number. */
     public function updatedIncoming(): void
     {
-        $this->validate(['incoming.*' => ['file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:10240']], [], ['incoming.*' => 'file']);
+        try {
+            $this->validate(['incoming.*' => ['file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:10240']], [], ['incoming.*' => 'file']);
+        } catch (ValidationException $e) {
+            $this->reset('incoming');
+
+            throw $e;
+        }
 
         foreach ((array) $this->incoming as $file) {
             if (count($this->files) >= self::MAX_UPLOADS) {
@@ -328,7 +342,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
         ])->filter()->implode(' '));
     }
 
-    /** Why a row's document no. can't be used, or null. Only a PLKS and a passport need one. */
+    /** Why a row's document no. can't be used, or null. Only a PLKS, a passport and a police report need one. */
     private function fileNoProblem(string $type, string $no): ?string
     {
         $takenByAnother = fn (string $field) => Worker::where($field, $no)->whereKeyNot($this->worker->id)->exists();
@@ -346,6 +360,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
                 $takenByAnother('passport_no') => 'Another worker has this passport no.',
                 default => null,
             },
+            'police_report' => $no === '' ? 'Enter the report no.' : null,
             default => null,
         };
     }
@@ -404,7 +419,8 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
     public function deleteDocument(): void
     {
         $document = $this->worker->documents()->findOrFail($this->deletingId);
-        if ($document->path) {
+        // A police report's file is shared by every worker named in it: it goes with the last link to it.
+        if ($document->path && ! $document->fileIsShared()) {
             Storage::delete($document->path);
         }
         $document->delete();
@@ -437,8 +453,10 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
     }
 
     /**
-     * Activity for the timeline, newest first.
+     * Activity for the timeline, newest first. A 'timed' event shows its time as well as its date.
      * Prototype: derived from the worker's own records rather than a real audit log.
+     *
+     * @return list<array{date: CarbonInterface, icon: string, title: string, text: string, timed?: bool, alert?: bool}>
      */
     public function activity(): array
     {
@@ -449,24 +467,36 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
             $events[] = ['date' => $w->entered_at, 'icon' => 'plane-landing', 'title' => 'Entered Malaysia', 'text' => 'Date of entry on the work permit.'];
         }
 
+        // A worker brought in by an outsource VDR batch starts with its contractor on CLAB's contract
+        $vdrContract = $w->vdrBatchWorker?->batch?->contract_no ? $w->vdrBatchWorker->batch : null;
         foreach ($w->employments as $employment) {
-            $events[] = $employment->local_transfer_id
-                ? ['date' => $employment->started_at, 'icon' => 'arrow-left-right', 'title' => 'Local transfer', 'text' => "To {$employment->contractor->name}".($employment->localTransfer->isOutsource() ? ' on a 1-year contract' : '').", by {$employment->localTransfer->reference_no}."]
-                : ['date' => $employment->started_at, 'icon' => 'building', 'title' => 'First employer', 'text' => "Placed with {$employment->contractor->name}."];
+            $transfer = $employment->localTransfer;
+            $events[] = match (true) {
+                ! $transfer => ['date' => $employment->started_at, 'icon' => 'building', 'title' => 'First employer', 'text' => "Placed with {$employment->contractor->name}".($vdrContract ? " on contract {$vdrContract->contract_no} ({$vdrContract->contractPeriodLabel()}), by VDR batch {$vdrContract->batch_no}" : '').'.'],
+                $employment->contractor->isClab() => ['date' => $employment->started_at, 'icon' => 'undo-2', 'title' => 'Returned to CLAB', 'text' => "CLAB holds the worker until a new contractor takes them, by {$transfer->reference_no}."],
+                default => ['date' => $employment->started_at, 'icon' => 'arrow-left-right', 'title' => 'Local transfer', 'text' => "To {$employment->contractor->name}".($transfer->isOutsource() && $transfer->contract_no ? " on contract {$transfer->contract_no} ({$transfer->contractPeriodLabel()})" : '').", by {$transfer->reference_no}."],
+            };
         }
 
+        // Every status and substatus change, as the audit trail: from what, to what, why and by whom
+        $state = fn (string $status, ?string $substatus) => collect([Worker::STATUSES[$status]['label'] ?? ucfirst($status), $substatus])->filter()->implode(' · ');
         foreach ($w->statusChanges as $change) {
             $events[] = [
                 'date' => $change->changed_at,
+                'timed' => true,
                 'icon' => 'refresh-cw',
-                'title' => 'Status changed to '.$change->to_substatus,
-                'text' => "{$change->reason} By {$change->changed_by}.",
+                'title' => 'Status changed to '.$state($change->to_status, $change->to_substatus),
+                'text' => collect([
+                    $change->from_status ? 'From '.$state($change->from_status, $change->from_substatus).'.' : null,
+                    filled($change->reason) ? Str::finish(trim($change->reason), '.') : null,
+                    "By {$change->changed_by}.",
+                ])->filter()->implode(' '),
                 'alert' => $change->to_status === 'inactive',
             ];
         }
 
         foreach ($w->leaveApplications as $leave) {
-            $events[] = ['date' => $leave->applied_at, 'icon' => 'calendar', 'title' => 'Leave applied', 'text' => "{$leave->reference_no}, {$leave->leave_from->format('d M Y')} to {$leave->return_by->format('d M Y')}."];
+            $events[] = ['date' => $leave->applied_at, 'timed' => true, 'icon' => 'calendar', 'title' => 'Leave applied', 'text' => "{$leave->reference_no}, {$leave->leave_from->format('d M Y')} to {$leave->return_by->format('d M Y')}."];
 
             if ($leave->returned_at) {
                 $events[] = ['date' => $leave->returned_at, 'icon' => 'undo-2', 'title' => 'Back from leave', 'text' => "{$leave->reference_no}."];
@@ -476,7 +506,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
         }
 
         foreach ($w->documents as $document) {
-            $events[] = ['date' => $document->uploaded_at, 'icon' => 'file-text', 'title' => $document->typeLabel().' uploaded', 'text' => "{$document->file_name}, by {$document->uploaded_by}."];
+            $events[] = ['date' => $document->uploaded_at, 'timed' => true, 'icon' => 'file-text', 'title' => $document->typeLabel().' uploaded', 'text' => "{$document->file_name}, by {$document->uploaded_by}."];
         }
 
         foreach ([[$w->permit_expires_at, 'Work permit expired'], [$w->passport_expires_at, 'Passport expired']] as [$date, $title]) {
@@ -485,7 +515,13 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
             }
         }
 
-        return collect($events)->filter(fn ($e) => $e['date']->lte(today()))->sortByDesc('date')->values()->all();
+        // Up to now, so a change made today shows straight away
+        return collect($events)->filter(fn ($e) => $e['date']->lte(now()))->sortByDesc('date')->values()->all();
+    }
+
+    public function showMoreActivity(): void
+    {
+        $this->activityShown += self::ACTIVITY_PAGE;
     }
 
     /** Leave applications, newest first, for the Overview table. */
@@ -508,7 +544,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
 
     public function render()
     {
-        $this->worker->load('employments.contractor', 'employments.localTransfer', 'statusChanges', 'leaveApplications', 'documents', 'photo');
+        $this->worker->load('employments.contractor', 'employments.localTransfer', 'contracts.contractor', 'contracts.localTransfer', 'contracts.batch', 'vdrBatchWorker.batch.workorder', 'statusChanges', 'leaveApplications', 'documents', 'photo');
 
         return view('livewire.labour.worker-details')->title($this->worker->name);
     }

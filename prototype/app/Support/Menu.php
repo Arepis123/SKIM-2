@@ -37,7 +37,12 @@ class Menu
                     ['key' => 'local-transfers', 'label' => 'All local transfers', 'icon' => 'arrow-left-right', 'route' => 'local-transfers.index',
                         'current' => ['local-transfers.index', 'local-transfers.create', 'local-transfers.show']],
                 ]],
-                ['key' => 'vdr', 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'can' => 'staff'],
+                ['key' => 'vdr', 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'can' => 'staff', 'children' => [
+                    ['key' => 'vdr-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'vdr.dashboard'],
+                    ['key' => 'vdr-workorders', 'label' => 'All VDRs', 'icon' => 'id-card-lanyard', 'route' => 'vdr.workorders.index',
+                        'current' => ['vdr.workorders.*', 'vdr.batches.*']],
+                    ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index'],
+                ]],
                 ['key' => 'g1g3', 'label' => 'G1G3', 'icon' => 'id-card', 'can' => 'staff'],
                 ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'refresh-cw', 'can' => 'staff'],
                 ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => 'staff'],

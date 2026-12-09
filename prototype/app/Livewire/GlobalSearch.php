@@ -229,6 +229,7 @@ class GlobalSearch extends Component
         return $this->matching([
             ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave', ['apply' => 'new'])],
             ['key' => 'new-transfer', 'icon' => 'arrow-left-right', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')],
+            ['key' => 'new-workorder', 'icon' => 'id-card-lanyard', 'title' => 'New VDR workorder', 'words' => 'new workers quota visa', 'url' => route('vdr.workorders.create')],
         ], $q);
     }
 
@@ -249,6 +250,9 @@ class GlobalSearch extends Component
             $staff ? ['key' => 'leave', 'icon' => 'calendar', 'title' => 'Leave application', 'meta' => 'Labour', 'words' => 'cuti', 'url' => route('labour.leave')] : null,
             $staff ? ['key' => 'local-transfer-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Local Transfer', 'words' => 'statistics summary', 'url' => route('local-transfers.dashboard')] : null,
             $staff ? ['key' => 'local-transfers', 'icon' => 'arrow-left-right', 'title' => 'All local transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
+            $staff ? ['key' => 'vdr-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'VDR', 'words' => 'statistics summary new workers', 'url' => route('vdr.dashboard')] : null,
+            $staff ? ['key' => 'vdr-workorders', 'icon' => 'id-card-lanyard', 'title' => 'All VDRs', 'meta' => 'VDR', 'words' => 'workorders new workers visa batch pekerja baru', 'url' => route('vdr.workorders.index')] : null,
+            $staff ? ['key' => 'vdr-quotas', 'icon' => 'ticket', 'title' => 'Quota', 'meta' => 'VDR', 'words' => 'kuota kdn 446 clab client approval balance', 'url' => route('vdr.quotas.index')] : null,
             ['key' => 'approvals', 'icon' => 'clipboard-check', 'title' => $user->can('management') ? 'Approval requests' : 'My requests', 'meta' => 'Notifications', 'words' => 'approve approval', 'url' => route('notifications', ['tab' => 'approvals'])],
             ['key' => 'notifications', 'icon' => 'bell', 'title' => 'Notifications', 'words' => 'alerts messages', 'url' => route('notifications', ['tab' => 'notifications'])],
             ['key' => 'settings', 'icon' => 'settings', 'title' => 'Settings', 'url' => route('settings')],

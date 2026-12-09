@@ -5,13 +5,17 @@ namespace Tests\Feature;
 use App\Livewire\Labour\ChangeStatus;
 use App\Livewire\Labour\Dashboard;
 use App\Livewire\Labour\LeaveApplications;
+use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\Labour\Workers;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
+use App\Models\PoliceReport;
 use App\Models\User;
 use App\Models\Worker;
+use App\Models\WorkerContract;
+use App\Models\WorkerDocument;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -100,6 +104,10 @@ class LabourTest extends TestCase
         $this->assertSame(['inactive', 'Runaway'], [$one->fresh()->status, $one->fresh()->substatus]);
         $change = $one->statusChanges()->first();
         $this->assertSame(['Hired', 'Runaway', 'Aida'], [$change->from_substatus, $change->to_substatus, $change->changed_by]);
+
+        // It is on the worker's Activity straight away: to and from what, why and by whom
+        Livewire::test(WorkerDetails::class, ['worker' => $one])
+            ->assertSeeInOrder(['Activity', 'Status changed to Inactive · Runaway', 'From Active · Hired. Not at site since Monday. By Aida.']);
 
         $csv = "Passport No.,Worker Name,Substatus,Reason\n"
             ."{$two->passport_no},agus  wijaya,renewal in-progress,Permit renewal submitted\n"
@@ -357,5 +365,130 @@ class LabourTest extends TestCase
 
         $this->assertSame(['Added This Month'], collect($list->instance()->workers->items())->pluck('name')->all());
         $list->assertSee('Added this month');
+    }
+
+    public function test_worker_list_filters_by_the_13_year_limit_and_workers_held_by_clab(): void
+    {
+        $c = $this->contractor();
+        // The limit is the day before the 13th anniversary of entry
+        $this->worker($c, 'Passed Yesterday', ['entered_at' => today()->subYears(13)]);
+        $limitToday = $this->worker($c, 'Limit Today', ['entered_at' => today()->subYears(13)->addDay()]);
+        $this->worker($c, 'Limit In 12 Months', ['entered_at' => today()->addMonths(12)->addDay()->subYears(13)]);
+        $this->worker($c, 'Limit Later', ['entered_at' => today()->addMonths(12)->addDays(2)->subYears(13)]);
+        $this->worker($c, 'No Entry Date', ['entered_at' => null]);
+        $this->worker(Contractor::clab(), 'Held By Clab');
+
+        $list = Livewire::actingAs($this->staff())->test(Workers::class);
+        $shown = fn (string $filter, mixed $value) => collect($list->set($filter, $value)->instance()->workers->items())->pluck('name')->sort()->values()->all();
+
+        $this->assertSame(['Passed Yesterday'], $shown('limit', 'over'));
+        $this->assertSame(['Limit In 12 Months', 'Limit Today'], $shown('limit', 'soon'));
+        $list->assertSee('13-year limit: Within 12 months');
+        $this->assertSame([today()->toDateString(), 'soon'], [$limitToday->workLimitDate()->toDateString(), $limitToday->workLimitTone()]);
+        $list->set('limit', '');
+        $this->assertSame(['Held By Clab'], $shown('clab', true));
+        $list->assertSee('Held by CLAB');
+
+        Livewire::test(WorkerDetails::class, ['worker' => $limitToday])->assertSee('Reaches the 13-year limit on '.today()->format('d M Y'));
+    }
+
+    public function test_a_worker_who_stops_working_leaves_their_outsource_contract(): void
+    {
+        $c = $this->contractor();
+        $gone = $this->worker($c, 'Budi Santoso', ['type' => 'outsource']);
+        $renewing = $this->worker($c, 'Agus Wijaya', ['type' => 'outsource']);
+        foreach ([$gone, $renewing] as $worker) {
+            WorkerContract::create(['contract_no' => 'OSC-2606-00001', 'contractor_id' => $c->id, 'worker_id' => $worker->id, 'period_months' => 12,
+                'starts_at' => today()->subMonths(6), 'ends_at' => today()->subMonths(6)->addYear()->subDay()]);
+        }
+
+        foreach (['Runaway' => $gone, 'Renewal In-Progress' => $renewing] as $substatus => $worker) {
+            Livewire::actingAs($this->staff())->test(ChangeStatus::class)
+                ->call('toggle', $worker->id)->set('newSubstatus', $substatus)->set('reason', 'As reported by the contractor.')
+                ->call('reviewSelection')->call('applyChanges');
+        }
+
+        $this->assertSame([today()->toDateString(), 'No longer working: Runaway.'], [$gone->contracts()->sole()->ended_at->toDateString(), $gone->contracts()->sole()->end_reason]);
+        $this->assertNull($renewing->contracts()->sole()->ended_at);
+    }
+
+    public function test_a_police_report_is_kept_once_and_linked_to_each_worker_set_to_cancel_permit(): void
+    {
+        Storage::fake();
+        $c = $this->contractor();
+        $budi = $this->worker($c, 'Budi Santoso', ['permit_expires_at' => today()->subMonths(2)]);
+        $agus = $this->worker($c, 'Agus Wijaya', ['permit_expires_at' => today()->subMonths(3)]);
+        $this->worker($c, 'Dedi Riyadi', ['permit_expires_at' => today()->subMonths(2)->addDay()]);
+        $this->worker($c, 'Eko Prasetyo');
+
+        // A police report is due two months after the permit expired: on the labour list (to export) and here
+        $list = Livewire::actingAs($this->staff())->test(Workers::class)->set('reportDue', true)->assertSee('Police report due');
+        $this->assertSame(['Agus Wijaya', 'Budi Santoso'], collect($list->instance()->workers->items())->pluck('name')->all());
+        $page = Livewire::test(ChangeStatus::class)->set('reportDue', true);
+        $this->assertSame(['Agus Wijaya', 'Budi Santoso'], $page->instance()->workers->pluck('name')->all());
+
+        $page->call('togglePage')->set('newSubstatus', 'Cancel Permit')->set('fromPoliceReport', true)->set('reason', 'Permit expired over 2 months; police report lodged.')
+            ->call('reviewSelection')->assertHasErrors(['reportFile' => 'required', 'reportNo' => 'required', 'reportDate' => 'required'])
+            ->set('reportFile', UploadedFile::fake()->create('laporan polis.pdf', 300, 'application/pdf'))
+            ->set('reportNo', 'SENTUL/012345/26')->set('reportDate', today()->toDateString())->set('reportStation', 'IPD Sentul')
+            ->call('reviewSelection')->assertHasNoErrors()->assertSee('Will be added to the documents of 2 workers')
+            ->call('applyChanges')->assertSee('Added to the documents of 2 workers');
+
+        // Both inactive; the file is kept once and each worker's documents link to it
+        $report = PoliceReport::sole();
+        $this->assertSame([['inactive', 'Cancel Permit'], ['inactive', 'Cancel Permit']], [[$budi->fresh()->status, $budi->fresh()->substatus], [$agus->fresh()->status, $agus->fresh()->substatus]]);
+        $documents = WorkerDocument::where('police_report_id', $report->id)->orderBy('worker_id')->get();
+        $this->assertSame([[$budi->id, 'police_report', 1, 'SENTUL/012345/26', $report->path], [$agus->id, 'police_report', 1, 'SENTUL/012345/26', $report->path]],
+            $documents->map(fn ($document) => [$document->worker_id, $document->type, $document->sequence, $document->file_no, $document->path])->all());
+        $this->assertSame([$report->path], Storage::allFiles('police-reports'));
+        Livewire::test(WorkerDetails::class, ['worker' => $budi])->set('tab', 'documents')
+            ->assertSee(['Police report', 'SENTUL/012345/26', 'Lodged '.today()->format('d M Y').' at IPD Sentul']);
+
+        // Removing it from one worker keeps the file for the other; it goes with the last link
+        Livewire::test(WorkerDetails::class, ['worker' => $budi->fresh()])->call('confirmDelete', $documents[0]->id)->call('deleteDocument');
+        Storage::assertExists($report->path);
+        Livewire::test(WorkerDetails::class, ['worker' => $agus->fresh()])->call('confirmDelete', $documents[1]->id)->call('deleteDocument');
+        Storage::assertMissing($report->path);
+    }
+
+    public function test_cancel_permit_is_not_always_from_a_police_report(): void
+    {
+        Storage::fake();
+        $c = $this->contractor();
+        $budi = $this->worker($c, 'Budi Santoso');
+
+        // Unticked: no police report asked for, none attached
+        $page = Livewire::actingAs($this->staff())->test(ChangeStatus::class)->call('toggle', $budi->id)
+            ->set('newSubstatus', 'Cancel Permit')->set('fromPoliceReport', true)
+            ->set('newSubstatus', 'Runaway')->assertSet('fromPoliceReport', false)
+            ->set('newSubstatus', 'Cancel Permit')->set('reason', 'The contractor cancelled the permit at Immigration.')
+            ->call('reviewSelection')->assertHasNoErrors()->assertDontSee('Will be added to the documents');
+        $page->call('applyChanges');
+
+        $this->assertSame(['inactive', 'Cancel Permit'], [$budi->fresh()->status, $budi->fresh()->substatus]);
+        $this->assertSame([0, 0], [PoliceReport::count(), $budi->documents()->count()]);
+    }
+
+    public function test_an_import_from_a_police_report_needs_the_report_and_a_cancel_permit_row(): void
+    {
+        Storage::fake();
+        $c = $this->contractor();
+        $budi = $this->worker($c, 'Budi Santoso');
+        $agus = $this->worker($c, 'Agus Wijaya');
+        $runawayOnly = "Passport no.,Worker name,Substatus,Reason\n{$agus->passport_no},Agus Wijaya,Runaway,Not at site since Monday\n";
+        $csv = $runawayOnly."{$budi->passport_no},Budi Santoso,Cancel Permit,Police report lodged\n";
+        $report = fn ($page) => $page->set('reportFile', UploadedFile::fake()->create('report.pdf', 100, 'application/pdf'))
+            ->set('reportNo', 'SENTUL/012345/26')->set('reportDate', today()->toDateString());
+
+        $page = Livewire::actingAs($this->staff())->test(ChangeStatus::class)->set('mode', 'import')->set('fromPoliceReport', true)
+            ->set('file', UploadedFile::fake()->createWithContent('workers.csv', $csv))
+            ->call('reviewImport')->assertHasErrors(['reportFile' => 'required'])->assertSet('rows', []);
+        $report($page)->set('file', UploadedFile::fake()->createWithContent('workers.csv', $runawayOnly))
+            ->call('reviewImport')->assertHasErrors('fromPoliceReport')->assertSet('rows', []);
+        $page->set('file', UploadedFile::fake()->createWithContent('workers.csv', $csv))
+            ->call('reviewImport')->assertHasNoErrors()->call('applyChanges');
+
+        $this->assertSame(['Cancel Permit', 1], [$budi->fresh()->substatus, $budi->documents()->whereNotNull('police_report_id')->count()]);
+        $this->assertSame(['Runaway', 0], [$agus->fresh()->substatus, $agus->documents()->count()]);
     }
 }

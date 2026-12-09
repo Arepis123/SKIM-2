@@ -35,7 +35,7 @@
     @endphp
     <flux:card class="stat-strip">
         <x-stat label="Workers" icon="users" color="blue" :value="number_format($contractor->workers)">
-            On record with CLAB
+            {{ $contractor->isClab() ? 'Held by CLAB' : 'On record with CLAB' }}
         </x-stat>
 
         <x-stat label="CIDB grade" icon="badge-check" color="violet" :value="$contractor->cidb_grade" :tone="$cidbTone">
@@ -55,6 +55,18 @@
             {{ $activeApplications ? $activeApplications.' active now' : 'None active now' }}
         </x-stat>
     </flux:card>
+
+    {{-- CLAB's own record (Contractor::CLAB_ID): not a contractor, and left out of contractor lists and counts --}}
+    @if ($contractor->isClab())
+        <div class="approval-callout" x-data="{ open: true }" x-show="open">
+            <flux:callout icon="building" heading="This is CLAB's own record, not a contractor"
+                text="Workers returned to CLAB by local transfer are held here until a new contractor takes them by a transfer from CLAB. It is left out of contractor lists and counts.">
+                <x-slot name="controls">
+                    <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
+                </x-slot>
+            </flux:callout>
+        </div>
+    @endif
 
     {{-- Tabs --}}
     @php
