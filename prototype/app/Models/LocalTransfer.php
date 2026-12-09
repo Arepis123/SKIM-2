@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasOperationStages;
+use App\Support\OutsourceContract;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
@@ -17,9 +18,12 @@ use Illuminate\Support\Facades\DB;
  * approve it (ApprovalRequest), then staff do the handover: each worker's employment with the sending
  * contractor ends and one with the receiving contractor starts. Staff may cancel it until then.
  *
- * Worker type: Normal workers are the contractor's own and move for good. Outsource workers are CLAB's:
- * staff generate a one-year contract for the receiving contractor before the handover, the year runs from
- * the handover date, and the workers must be back with CLAB when it ends.
+ * Worker type: Normal workers are the contractor's own and move for good. Outsource workers go on CLAB's contract
+ * with the receiving contractor (usually a year, see OutsourceContract), whose salary it pays through e-Salary: staff
+ * generate it before the handover, it runs from the handover date, and the workers must be back with CLAB when it ends.
+ * A transfer to CLAB (Contractor::CLAB_ID) is a return: CLAB holds the workers, of either type, until a new
+ * contractor takes them by a transfer from CLAB. A return needs no contract, and ends the one the workers were on.
+ * Returned workers stay Hired while their work permit is valid; one whose permit has expired becomes Permit Expired.
  */
 class LocalTransfer extends Model
 {
@@ -49,9 +53,6 @@ class LocalTransfer extends Model
         'cancelled' => ['label' => 'Cancelled', 'icon' => 'undo-2', 'color' => 'zinc', 'step' => 4],
     ];
 
-    /** How long CLAB places outsourced workers with the receiving contractor. */
-    public const CONTRACT_YEARS = 1;
-
     protected function casts(): array
     {
         return [
@@ -67,12 +68,12 @@ class LocalTransfer extends Model
 
     public function fromContractor(): BelongsTo
     {
-        return $this->belongsTo(Contractor::class, 'from_contractor_id');
+        return $this->belongsTo(Contractor::class, 'from_contractor_id')->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
     public function toContractor(): BelongsTo
     {
-        return $this->belongsTo(Contractor::class, 'to_contractor_id');
+        return $this->belongsTo(Contractor::class, 'to_contractor_id')->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
     public function workers(): BelongsToMany
@@ -83,6 +84,24 @@ class LocalTransfer extends Model
     public function isOutsource(): bool
     {
         return $this->worker_type === 'outsource';
+    }
+
+    /** Workers going back to CLAB, who holds them until a new contractor takes them. Needs toContractor. */
+    public function isReturn(): bool
+    {
+        return (bool) $this->toContractor?->isClab();
+    }
+
+    /** Workers CLAB was holding, going to a new contractor. Needs fromContractor. */
+    public function isFromClab(): bool
+    {
+        return (bool) $this->fromContractor?->isClab();
+    }
+
+    /** Outsourced workers going to a contractor: they go on CLAB's contract. A return to CLAB needs none. */
+    public function needsContract(): bool
+    {
+        return $this->isOutsource() && ! $this->isReturn();
     }
 
     public function workerTypeLabel(): string
@@ -140,15 +159,38 @@ class LocalTransfer extends Model
             ->pluck('worker_id')->all();
     }
 
-    /** Why $worker can't be transferred now, or null. */
-    public static function workerProblem(Worker $worker, array $openTransferWorkerIds): ?string
+    /**
+     * Why $worker can't be transferred now (to $to, if chosen), or null. A worker whose permit has expired, or who
+     * is past the 13-year limit, can only go back to CLAB.
+     */
+    public static function workerProblem(Worker $worker, array $openTransferWorkerIds, ?Contractor $to = null): ?string
     {
+        $toClab = (bool) $to?->isClab();
+
         return match (true) {
             $worker->status !== 'active' => 'Not active',
-            (bool) $worker->permit_expires_at?->isPast() => 'Permit expired',
             in_array($worker->id, $openTransferWorkerIds, true) => 'In another transfer',
+            (bool) $worker->permit_expires_at?->isPast() && ! $toClab => 'Permit expired: return to CLAB only',
+            $worker->workLimitTone() === 'over' && ! $toClab => 'Past the 13-year limit: return to CLAB only',
             default => null,
         };
+    }
+
+    /**
+     * Why the workers can't go on a contract from $startsOn for $months months, or null: one of them reaches the
+     * 13-year limit before it ends.
+     */
+    public function contractProblem(Carbon $startsOn, int $months): ?string
+    {
+        $end = self::contractEnd($startsOn, $months);
+
+        foreach ($this->workers as $worker) {
+            if ($problem = $worker->workLimitProblem($end)) {
+                return "{$worker->name}: {$problem} ({$end->format('d M Y')}). Shorten the contract or leave them out of the transfer.";
+            }
+        }
+
+        return null;
     }
 
     /** Why workers can't go from $from to $to, or null. Only an active contractor can take workers. */
@@ -162,8 +204,11 @@ class LocalTransfer extends Model
         };
     }
 
-    /** Why it can't be handed over as it stands, or null: things may have changed since it was approved. */
-    public function handoverProblem(): ?string
+    /**
+     * Why it can't be handed over on $on as it stands, or null: things may have changed since it was approved, and
+     * the contract runs from the handover date.
+     */
+    public function handoverProblem(?Carbon $on = null): ?string
     {
         if (! $this->canHandOver()) {
             return 'Only an approved transfer can be handed over.';
@@ -173,8 +218,12 @@ class LocalTransfer extends Model
             return $problem;
         }
 
-        if ($this->isOutsource() && ! $this->hasContract()) {
+        if ($this->needsContract() && ! $this->hasContract()) {
             return 'Generate the contract before the handover.';
+        }
+
+        if ($this->needsContract() && ($problem = $this->contractProblem($on ?? $this->contract_starts_at, $this->contractMonths()))) {
+            return $problem;
         }
 
         foreach ($this->workers as $worker) {
@@ -186,6 +235,9 @@ class LocalTransfer extends Model
             }
             if ($worker->type !== $this->worker_type) {
                 return "{$worker->name} is no longer a ".mb_strtolower($this->workerTypeLabel()).' worker.';
+            }
+            if (! $this->isReturn() && $worker->workLimitTone() === 'over') {
+                return "{$worker->name} is past the 13-year limit and can only go back to CLAB.";
             }
         }
 
@@ -200,25 +252,41 @@ class LocalTransfer extends Model
 
     /**
      * Move the workers to the receiving contractor on $on. Each worker's current employment ends that day and
-     * one with the receiving contractor starts, linked to this transfer. Both contractors' worker counts follow.
+     * one with the receiving contractor starts, linked to this transfer. Any outsource contract a worker was on
+     * ends early that day; outsourced workers going to a contractor start on this transfer's contract. A worker
+     * returned to CLAB with an expired work permit becomes Permit Expired (Hired otherwise stays). Both contractors'
+     * worker counts follow.
      */
     public function handOver(Carbon $on, string $by): void
     {
         DB::transaction(function () use ($on, $by) {
             // Outsourced workers are on the contract until it ends, when they go back to CLAB.
-            $contractEnd = $this->isOutsource() ? self::contractEnd($on) : null;
+            $contractEnd = $this->needsContract() ? self::contractEnd($on, $this->contractMonths()) : null;
+            $leaving = $this->isReturn() ? "Returned to CLAB by {$this->reference_no}." : "Transferred to {$this->toContractor->name} by {$this->reference_no}.";
 
             foreach ($this->workers as $worker) {
                 $worker->currentEmployment?->update(['ended_at' => $on]);
                 $worker->employments()->create(['contractor_id' => $this->to_contractor_id, 'local_transfer_id' => $this->id, 'started_at' => $on]);
-                $worker->update(['contractor_id' => $this->to_contractor_id] + ($contractEnd ? ['contract_expires_at' => $contractEnd] : []));
+                WorkerContract::endFor($worker, $on, $leaving);
+                $worker->update(['contractor_id' => $this->to_contractor_id] + match (true) {
+                    $contractEnd !== null => ['contract_expires_at' => $contractEnd],
+                    $this->isReturn() => ['contract_expires_at' => null],
+                    default => [],
+                });
+                if ($this->isReturn() && $worker->permit_expires_at?->lt($on) && $worker->substatus !== 'Permit Expired') {
+                    $worker->changeSubstatus('Permit Expired', "Returned to CLAB by {$this->reference_no} with the work permit expired.", $by);
+                }
+            }
+
+            if ($contractEnd) {
+                WorkerContract::startFor($this->workers, $this->to_contractor_id, $this->contract_no, $on, $this->contractMonths(), ['local_transfer_id' => $this->id], $by);
             }
 
             foreach ([$this->fromContractor, $this->toContractor] as $contractor) {
                 $contractor->update(['workers' => $contractor->workerRecords()->count()]);
             }
 
-            // An outsource contract runs one year from the handover date.
+            // An outsource contract runs from the handover date.
             $contract = $contractEnd ? ['contract_starts_at' => $on, 'contract_ends_at' => $contractEnd] : [];
             $this->update(['status' => 'completed', 'completed_at' => $on, 'completed_by' => $by, 'workers_count' => $this->workers->count()] + $contract);
         });
@@ -226,10 +294,10 @@ class LocalTransfer extends Model
 
     // ----- Outsource contract -----
 
-    /** Staff generate the contract once Management approve an outsource transfer, before the handover. */
+    /** Staff generate the contract once Management approve an outsource transfer to a contractor, before the handover. */
     public function canGenerateContract(): bool
     {
-        return $this->isOutsource() && $this->status === 'approved';
+        return $this->needsContract() && $this->status === 'approved';
     }
 
     public function hasContract(): bool
@@ -237,29 +305,38 @@ class LocalTransfer extends Model
         return $this->contract_no !== null;
     }
 
-    /** The last day of a contract starting on $start: one year, less a day. */
-    public static function contractEnd(Carbon $start): Carbon
+    /** How long the contract runs: usually 12 months. */
+    public function contractMonths(): int
     {
-        return $start->copy()->addYears(self::CONTRACT_YEARS)->subDay();
+        return $this->contract_months ?? OutsourceContract::MONTHS;
     }
 
-    /** "OSC-2612-00004": the next contract number for the month. */
+    /** "1 year", "6 months". */
+    public function contractPeriodLabel(): string
+    {
+        return OutsourceContract::periodLabel($this->contractMonths());
+    }
+
+    /** The last day of a contract starting on $start and running $months months (usually a year), less a day. */
+    public static function contractEnd(Carbon $start, int $months = OutsourceContract::MONTHS): Carbon
+    {
+        return OutsourceContract::end($start, $months);
+    }
+
+    /** "OSC-2612-00004": the next contract number for the month, shared with VDR batches' contracts. */
     public static function nextContractNo(?Carbon $on = null): string
     {
-        $prefix = 'OSC-'.($on ?? now())->format('ym').'-';
-        $last = static::where('contract_no', 'like', $prefix.'%')->max('contract_no');
-        $next = $last ? (int) substr($last, -5) + 1 : 1;
-
-        return $prefix.str_pad((string) $next, 5, '0', STR_PAD_LEFT);
+        return OutsourceContract::nextNo($on);
     }
 
-    /** Record the contract, planned to start on $startsOn (the handover date sets the final dates). */
-    public function generateContract(Carbon $startsOn, string $by): void
+    /** Record the contract, planned to start on $startsOn for $months months (the handover date sets the final dates). */
+    public function generateContract(Carbon $startsOn, string $by, int $months = OutsourceContract::MONTHS): void
     {
         $this->update([
             'contract_no' => $this->contract_no ?? self::nextContractNo(),
+            'contract_months' => $months,
             'contract_starts_at' => $startsOn,
-            'contract_ends_at' => self::contractEnd($startsOn),
+            'contract_ends_at' => self::contractEnd($startsOn, $months),
             'contract_generated_at' => now(),
             'contract_generated_by' => $by,
         ]);
@@ -272,7 +349,7 @@ class LocalTransfer extends Model
      */
     public function workersOnContract(): Collection
     {
-        if (! $this->isOutsource() || $this->status !== 'completed') {
+        if (! $this->needsContract() || $this->status !== 'completed') {
             return new Collection;
         }
 
@@ -333,11 +410,11 @@ class LocalTransfer extends Model
         }
 
         if ($this->contract_generated_at) {
-            $events[] = ['type' => 'contract', 'at' => $this->contract_generated_at, 'timed' => true, 'by' => $this->contract_generated_by, 'text' => "{$this->contract_no}, one year with {$this->toContractor->name}"];
+            $events[] = ['type' => 'contract', 'at' => $this->contract_generated_at, 'timed' => true, 'by' => $this->contract_generated_by, 'text' => "{$this->contract_no}, {$this->contractPeriodLabel()} with {$this->toContractor->name}"];
         }
 
         if ($this->status === 'completed') {
-            $events[] = ['type' => 'transferred', 'at' => $this->completed_at, 'timed' => false, 'by' => $this->completed_by, 'text' => "{$this->workersLabel()} moved."];
+            $events[] = ['type' => 'transferred', 'at' => $this->completed_at, 'timed' => false, 'by' => $this->completed_by, 'text' => $this->isReturn() ? "{$this->workersLabel()} returned to CLAB." : "{$this->workersLabel()} moved."];
         } elseif ($this->status === 'cancelled') {
             $events[] = ['type' => 'cancelled', 'at' => $this->cancelled_at, 'timed' => true, 'by' => $this->cancelled_by, 'text' => $this->cancel_reason];
         }

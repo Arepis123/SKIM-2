@@ -18,8 +18,8 @@ class WorkerProfileSeeder extends Seeder
 {
     private const STAFF = ['Aida Kamaruddin', 'Chong Mei Ling', 'Faizal Rahim', 'Lim Siew Peng', 'Farhana Zainal'];
 
-    /** Towns for place of birth and passport issue, per nationality. */
-    private const TOWNS = [
+    /** Towns for place of birth and passport issue, per nationality (VdrSeeder uses them for biodata too). */
+    public const TOWNS = [
         'Indonesia' => ['Medan', 'Pematang Siantar', 'Surabaya', 'Semarang', 'Mataram', 'Lombok Timur', 'Kupang'],
         'Bangladesh' => ['Dhaka', 'Comilla', 'Chittagong', 'Sylhet', 'Tangail', 'Mymensingh'],
         'Nepal' => ['Kathmandu', 'Pokhara', 'Butwal', 'Dhanusha', 'Morang'],
@@ -29,7 +29,7 @@ class WorkerProfileSeeder extends Seeder
     ];
 
     /** Given names for next of kin (the family name is the worker's). */
-    private const KIN = [
+    public const KIN = [
         'Indonesia' => ['Saut', 'Sri', 'Siti', 'Bambang', 'Dewi', 'Sutrisno'],
         'Bangladesh' => ['Md. Abul', 'Rokeya', 'Nasima', 'Md. Habib', 'Shirin'],
         'Nepal' => ['Man Bahadur', 'Sita', 'Kamala', 'Gopal', 'Laxmi'],
@@ -38,7 +38,7 @@ class WorkerProfileSeeder extends Seeder
         'Vietnam' => ['Thi Lan', 'Van Hai', 'Thi Hoa', 'Van Minh'],
     ];
 
-    private const RELATIONSHIPS = ['Father', 'Father', 'Mother', 'Wife', 'Wife', 'Brother', 'Sister'];
+    public const RELATIONSHIPS = ['Father', 'Father', 'Mother', 'Wife', 'Wife', 'Brother', 'Sister'];
 
     private const BANKS = ['Maybank', 'CIMB Bank', 'Bank Islam', 'RHB Bank', 'BSN', 'Bank Rakyat'];
 
@@ -55,6 +55,37 @@ class WorkerProfileSeeder extends Seeder
     private const STREETS = ['Jalan Abdullah', 'Jalan Perindustrian', 'Jalan Kenanga', 'Jalan Sentosa', 'Jalan Bunga Raya', 'Jalan Merdeka', 'Jalan Hang Tuah'];
 
     private const AREAS = ['Taman Sri Jaya', 'Taman Desa Indah', 'Kampung Baru', 'Taman Perindustrian', 'Taman Bukit Permai', 'Pekan Jabi'];
+
+    /** Streets and villages for a made-up home address, per nationality. */
+    private const HOME_PLACES = [
+        'Indonesia' => ['Melati', 'Kenanga', 'Cempaka', 'Merdeka', 'Mawar'],
+        'Bangladesh' => ['Charpara', 'Kashipur', 'Rampur', 'Shibpur'],
+        'Nepal' => ['Bhimsen', 'Ganesh', 'Shanti', 'Jana'],
+        'Myanmar' => ['Bogyoke', 'Thiri', 'Zay', 'Pyay'],
+        'India' => ['Gandhi', 'Nehru', 'Kamaraj', 'Anna'],
+        'Vietnam' => ['Dong Hoa', 'Xuan Lam', 'Phu Loc', 'An Binh'],
+    ];
+
+    /** Made-up quota approvals workers were applied for under before SKIM (as KDN/NNNNN/QBYYNNNNNN). */
+    private const PAST_QUOTA_PREFIXES = [22140, 23517, 24806, 25391, 26754, 27218];
+
+    /** A made-up home address in the worker's own country, written the way that country writes them. */
+    public static function homeAddress(string $country): string
+    {
+        $towns = self::TOWNS[$country] ?? ['—'];
+        $town = $towns[array_rand($towns)];
+        $places = self::HOME_PLACES[$country] ?? ['Main'];
+        $place = $places[array_rand($places)];
+        $no = mt_rand(1, 120);
+
+        return match ($country) {
+            'Indonesia' => sprintf('Jl. %s No. %d, RT.%02d/RW.%03d, %s', $place, $no, mt_rand(1, 12), mt_rand(1, 20), $town),
+            'Bangladesh' => "Vill. {$place}, P.O. {$town}, {$town} District",
+            'Nepal' => "Ward No. {$no}, {$place} Tole, {$town}",
+            'Vietnam' => "Hamlet {$no}, {$place} Commune, {$town}",
+            default => "No. {$no}, {$place} Street, {$town}",
+        };
+    }
 
     /** Local transfers already linked to workers: id => workers moved. */
     private array $transferUse = [];
@@ -106,6 +137,7 @@ class WorkerProfileSeeder extends Seeder
             'address_line3' => $c->hq_city,
             'postcode' => $c->postcode,
             'state' => $c->state,
+            'home_address' => self::homeAddress($w->nationality),
 
             'next_of_kin_name' => $this->pick(self::KIN[$w->nationality] ?? ['—']).' '.$family,
             'next_of_kin_relationship' => $this->pick(self::RELATIONSHIPS),
@@ -131,7 +163,31 @@ class WorkerProfileSeeder extends Seeder
             'person_in_charge' => $this->pick(self::STAFF),
             'jtk_submitted' => $jtk = $this->chance(60),
             'jtk_reference_no' => $jtk ? sprintf('JTK/60K/%s/%05d', $entered->format('Y'), mt_rand(1, 99999)) : null,
-        ]);
+        ] + $this->vdrApplication($w, $entered));
+    }
+
+    /**
+     * The VDR application each worker came in on, as their record from the other system has it: the quota, FWCMS and
+     * a Calling Visa issued two weeks to two months before entry, valid three months. A few records have none.
+     *
+     * @return array<string, mixed>
+     */
+    private function vdrApplication(Worker $w, Carbon $entered): array
+    {
+        if (! $this->chance(92)) {
+            return [];
+        }
+        $visa = $entered->copy()->subDays(mt_rand(14, 60));
+
+        return [
+            'biodata_type' => $this->chance(65) ? 'own' : 'clab',
+            'source_country' => $w->nationality,
+            'quota_approval_no' => sprintf('KDN/%05d/QB%s%06d', $this->pick(self::PAST_QUOTA_PREFIXES), $visa->format('y'), mt_rand(100000, 999999)),
+            'fwcms_ref' => sprintf('BPA/FWCMS/RDAW%010d', mt_rand(1000000000, 1999999999)),
+            'cv_receipt_no' => sprintf('%s%07dG', $visa->format('y'), mt_rand(1000000, 9999999)),
+            'cv_expires_at' => $visa->copy()->addMonths(3)->subDay(),
+            'cv_fee_paid_at' => $visa->copy()->subDays(mt_rand(1, 6)),
+        ];
     }
 
     /**

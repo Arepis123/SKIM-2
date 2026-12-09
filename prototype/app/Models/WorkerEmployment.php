@@ -22,7 +22,7 @@ class WorkerEmployment extends Model
 
     public function contractor(): BelongsTo
     {
-        return $this->belongsTo(Contractor::class);
+        return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
     /** The local transfer that moved the worker to this contractor (none for the first employer). */

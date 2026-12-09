@@ -6,6 +6,7 @@ use App\Models\Contractor;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\User;
+use App\Models\VdrBatch;
 use App\Models\Worker;
 use App\Notifications\SystemAlert;
 use Illuminate\Console\Command;
@@ -29,6 +30,8 @@ class SendSystemAlerts extends Command
         $overdue = LeaveApplication::notReturned()->count();
         $dueBack = LocalTransfer::dueBackToClab()->pluck('contract_ends_at');
         $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
+        $vdrDueBack = VdrBatch::dueBackToClab()->pluck('contract_ends_at');
+        $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
         $contractors = Contractor::expiringSoon()->count();
 
         $alerts = array_filter([
@@ -43,10 +46,18 @@ class SendSystemAlerts extends Command
             $dueBack->isNotEmpty() ? new SystemAlert(
                 key: 'outsource-due-back:'.$from,
                 title: $count($dueBack->count(), 'outsource transfer').' due back to CLAB'.($dueBackOverdue ? ", {$dueBackOverdue} overdue" : ''),
-                text: 'The 1-year contracts for these outsourced workers end within 60 days or have ended. Arrange with the contractors for the workers to return to CLAB.',
+                text: 'The contracts for these outsourced workers end within 60 days or have ended. Arrange with the contractors for the workers to return to CLAB.',
                 url: route('local-transfers.index', ['due_back' => 1]),
                 action: 'View transfers',
                 color: $dueBackOverdue ? 'red' : 'amber',
+            ) : null,
+            $vdrDueBack->isNotEmpty() ? new SystemAlert(
+                key: 'vdr-outsource-due-back:'.$from,
+                title: $count($vdrDueBack->count(), 'outsource VDR batch').' due back to CLAB'.($vdrDueBackOverdue ? ", {$vdrDueBackOverdue} overdue" : ''),
+                text: 'The contracts for these outsourced workers, brought in by VDR, end within 60 days or have ended. Arrange with the contractors for the workers to return to CLAB.',
+                url: route('vdr.workorders.index', ['due_back' => 1]),
+                action: 'View workorders',
+                color: $vdrDueBackOverdue ? 'red' : 'amber',
             ) : null,
             $workers ? new SystemAlert(
                 key: 'workers-expiring:'.$from,

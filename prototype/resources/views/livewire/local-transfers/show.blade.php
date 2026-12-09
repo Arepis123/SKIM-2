@@ -23,6 +23,11 @@
                 <flux:text variant="strong">{{ $from->name }} → {{ $to->name }}</flux:text>
                 <flux:badge size="sm" :color="$transfer->stageColor()">{{ $transfer->stageLabel() }}</flux:badge>
                 <flux:badge size="sm" :color="$transfer->isOutsource() ? 'sky' : null">{{ $transfer->workerTypeLabel() }} workers</flux:badge>
+                @if ($transfer->isReturn())
+                    <flux:badge size="sm" color="teal" icon="undo-2">Return to CLAB</flux:badge>
+                @elseif ($transfer->isFromClab())
+                    <flux:badge size="sm" color="teal" icon="building">From CLAB</flux:badge>
+                @endif
                 @if ($transfer->isOverdue())
                     <flux:badge size="sm" color="amber" icon="clock">Open {{ $transfer->submitted_at->diffInDays(today()) }} days</flux:badge>
                 @endif
@@ -68,7 +73,7 @@
     @php
         $returnTone = $transfer->returnTone();
         $contractEnd = $transfer->contract_ends_at;
-        if ($transfer->isOutsource()) {
+        if ($transfer->needsContract()) {
             $days = $contractEnd ? (int) abs(today()->diffInDays($contractEnd)) : 0;
             $inDays = $days.' '.str('day')->plural($days);
             [$moved, $movedNote] = match (true) {
@@ -76,14 +81,14 @@
                 $transfer->status === 'completed' => [$contractEnd?->format('d M Y') ?? '—', 'Workers no longer on the contract'],
                 $transfer->status === 'approved' && $transfer->hasContract() => [$contractEnd->format('d M Y'), 'If handed over on '.$transfer->contract_starts_at->format('d M Y')],
                 $transfer->status === 'approved' => ['—', 'Generate the contract first'],
-                $transfer->status === 'requested' => ['—', 'One year from the handover'],
+                $transfer->status === 'requested' => ['—', 'Usually a year from the handover'],
                 default => ['—', 'No contract'],
             };
         }
     @endphp
     <flux:card class="stat-strip">
         <x-stat :label="$transfer->workerTypeLabel().' workers'" icon="users" color="blue" :value="$transfer->workers_count">
-            {{ match ($transfer->status) { 'completed' => 'Now with the receiving contractor', 'requested', 'approved' => 'Still with the sending contractor', default => 'Stayed with the sending contractor' } }}
+            {{ match ($transfer->status) { 'completed' => $transfer->isReturn() ? 'Now held by CLAB' : 'Now with the receiving contractor', 'requested', 'approved' => 'Still with the sending contractor', default => 'Stayed with the sending contractor' } }}
         </x-stat>
 
         <x-stat label="Submitted" icon="send" color="amber" :value="$transfer->submitted_at->format('d M Y')">
@@ -94,7 +99,7 @@
             {{ $decisionNote }}
         </x-stat>
 
-        <x-stat :label="$transfer->isOutsource() ? 'Due back to CLAB' : 'Transferred'" icon="arrow-left-right" color="violet" :value="$moved"
+        <x-stat :label="$transfer->needsContract() ? 'Due back to CLAB' : ($transfer->isReturn() ? 'Returned' : 'Transferred')" icon="arrow-left-right" color="violet" :value="$moved"
             :tone="match ($returnTone) { 'overdue' => 'expired', 'soon' => 'soon', default => null }">
             {{ $movedNote }}
         </x-stat>
@@ -111,7 +116,7 @@
         </div>
     @elseif ($transfer->status !== 'completed')
         <x-approval-callout :request="$request" :next="$transfer->status === 'approved'" closable />
-    @elseif ($transfer->isOutsource() && $returnTone)
+    @elseif ($transfer->needsContract() && $returnTone)
         {{-- Outsourced workers must come back to CLAB when the contract ends --}}
         @php $onContract = $transfer->workersOnContract(); @endphp
         <div class="approval-callout" x-data="{ open: true }" x-show="open">
@@ -193,7 +198,7 @@
                     </div>
                     <div>
                         <flux:text>Worker type</flux:text>
-                        <flux:heading>{{ $transfer->workerTypeLabel() }}{{ $transfer->isOutsource() ? ' · 1-year contract' : ' · moved for good' }}</flux:heading>
+                        <flux:heading>{{ $transfer->workerTypeLabel() }} · {{ match (true) { $transfer->isReturn() => 'returned to CLAB', $transfer->needsContract() => $transfer->contractPeriodLabel().' contract', default => 'moved for good' } }}</flux:heading>
                     </div>
                     @if ($transfer->hasContract())
                         <div>
@@ -328,19 +333,23 @@
                 <div>
                     <flux:heading size="lg">Handover {{ $transfer->reference_no }}</flux:heading>
                     <flux:text class="card-header-text">
-                        On the handover date, each worker's employment with {{ $from->name }} ends and a new one with {{ $to->name }} starts.
+                        @if ($transfer->isReturn())
+                            On the handover date, each worker's employment with {{ $from->name }} ends and CLAB holds them until a new contractor takes them. Any contract they are on ends that day. Workers whose permit is still valid stay Hired; any whose permit has expired become Permit Expired.
+                        @else
+                            On the handover date, each worker's employment with {{ $from->name }} ends and a new one with {{ $to->name }} starts.
+                        @endif
                     </flux:text>
                 </div>
 
                 <flux:date-picker wire:model.live="handoverDate" label="Handover date" :min="$transfer->earliestHandoverDate()->toDateString()" :max="today()->toDateString()" />
 
-                @if ($transfer->isOutsource() && $transfer->hasContract() && $handoverDate)
-                    @php $handoverOn = \Illuminate\Support\Carbon::parse($handoverDate); @endphp
-                    <flux:callout icon="file-text" color="sky" :heading="'Contract '.$transfer->contract_no.': '.$handoverOn->format('d M Y').' to '.\App\Models\LocalTransfer::contractEnd($handoverOn)->format('d M Y')"
-                        text="The contract runs one year from the handover date. The workers must be back with CLAB when it ends." />
+                @php $handoverOn = $handoverDate ? \Illuminate\Support\Carbon::parse($handoverDate) : null; @endphp
+                @if ($transfer->needsContract() && $transfer->hasContract() && $handoverOn)
+                    <flux:callout icon="file-text" color="sky" :heading="'Contract '.$transfer->contract_no.': '.$handoverOn->format('d M Y').' to '.\App\Models\LocalTransfer::contractEnd($handoverOn, $transfer->contractMonths())->format('d M Y')"
+                        :text="'The contract runs '.$transfer->contractPeriodLabel().' from the handover date. The workers must be back with CLAB when it ends.'" />
                 @endif
 
-                @if ($problem = $transfer->handoverProblem())
+                @if ($problem = $transfer->handoverProblem($handoverOn))
                     <flux:callout variant="danger" icon="circle-exclamation-point" heading="Can't be handed over as it stands" :text="$problem" />
                 @endif
 
@@ -354,24 +363,34 @@
         @endif
     </flux:modal>
 
-    {{-- Outsource: CLAB's one-year contract for the receiving contractor, generated before the handover --}}
+    {{-- Outsource: CLAB's contract (usually a year) for the receiving contractor, generated before the handover --}}
     <flux:modal name="transfer-contract" class="save-view-modal">
         @if ($transfer->canGenerateContract())
             <form wire:submit="generateContract" class="modal-form">
                 <div>
                     <flux:heading size="lg">Generate contract for {{ $transfer->reference_no }}</flux:heading>
                     <flux:text class="card-header-text">
-                        CLAB places {{ $transfer->workersLabel() }} with {{ $to->name }} for one year. They must come back to CLAB when the contract ends.
+                        CLAB places {{ $transfer->workersLabel() }} with {{ $to->name }}, usually for a year. They must come back to CLAB when the contract ends.
                     </flux:text>
                 </div>
 
                 <flux:date-picker wire:model.live="contractStart" label="Contract start" description="The planned handover date. The actual handover date sets the final dates."
                     :min="$transfer->earliestHandoverDate()->toDateString()" :max="today()->addDays(90)->toDateString()" />
 
-                @if ($contractStart)
-                    @php $startsOn = \Illuminate\Support\Carbon::parse($contractStart); @endphp
-                    <flux:callout icon="calendar" color="sky" :heading="'One year: '.$startsOn->format('d M Y').' to '.\App\Models\LocalTransfer::contractEnd($startsOn)->format('d M Y')"
-                        :text="'The workers are due back with CLAB by '.\App\Models\LocalTransfer::contractEnd($startsOn)->format('d M Y').'.'" />
+                {{-- Usually 12 months; now and then shorter --}}
+                <flux:select wire:model.live="contractMonths" label="Contract length">
+                    @foreach (range(\App\Support\OutsourceContract::MAX_MONTHS, 1) as $months)
+                        <flux:select.option :value="$months">{{ $months }} {{ str('month')->plural($months) }}{{ $months === \App\Support\OutsourceContract::MONTHS ? ' (usual)' : '' }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+
+                @if ($contractStart && (int) $contractMonths > 0)
+                    @php
+                        $startsOn = \Illuminate\Support\Carbon::parse($contractStart);
+                        $endsOn = \App\Models\LocalTransfer::contractEnd($startsOn, min((int) $contractMonths, \App\Support\OutsourceContract::MAX_MONTHS));
+                    @endphp
+                    <flux:callout icon="calendar" color="sky" :heading="\App\Support\OutsourceContract::periodLabel((int) $contractMonths).': '.$startsOn->format('d M Y').' to '.$endsOn->format('d M Y')"
+                        :text="'The workers are due back with CLAB by '.$endsOn->format('d M Y').'.'" />
                 @endif
 
                 <div class="modal-actions">

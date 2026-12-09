@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Labour;
 
+use App\Models\PoliceReport;
 use App\Models\Worker;
 use App\Support\SpreadsheetReader;
 use Flux\Flux;
@@ -21,6 +22,11 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * Labour > Change Status: change many workers' substatus at once (status follows the substatus).
  * Same two steps as Contractor > Change Status: pick the changes (tick workers or import a file),
  * then review every row; only rows without a problem are applied.
+ *
+ * Cancel Permit may come from CLAB's police report (PoliceReport) for workers it can't trace, usually two months
+ * after their permit expired ("Police report due" lists them), but not always: staff tick "From a police report"
+ * when it does. The report is then uploaded once, and each worker set to Cancel Permit gets a link to it in their
+ * documents.
  */
 #[Layout('layouts.app')]
 #[Title('Change worker status')]
@@ -31,12 +37,25 @@ class ChangeStatus extends Component
 
     public const MAX_ROWS = 500;
 
+    private const POLICE_REPORT_MESSAGES = [
+        'reportFile.required' => 'Attach the police report, or untick "From a police report".',
+        'reportFile.mimes' => 'Upload the police report as a PDF, or a photo (JPG or PNG).',
+        'reportDate.before_or_equal' => 'The report date cannot be in the future.',
+    ];
+
+    private const POLICE_REPORT_ATTRIBUTES = [
+        'reportFile' => 'police report', 'reportNo' => 'report no.', 'reportDate' => 'report date', 'reportStation' => 'police station',
+    ];
+
     public string $mode = 'select';
 
     /** "Select workers" */
     public string $search = '';
 
     public string $statusFilter = '';
+
+    /** Only workers a police report is due for: still active two months after their permit expired. */
+    public bool $reportDue = false;
 
     /** @var list<int> */
     public array $selected = [];
@@ -47,6 +66,18 @@ class ChangeStatus extends Component
 
     /** "Import file" */
     public $file;
+
+    /** Ticked when the change to Cancel Permit comes from a police report: the report is then needed. */
+    public bool $fromPoliceReport = false;
+
+    /** The police report, for workers set to Cancel Permit: its file, no., date and the station it was lodged at. */
+    public $reportFile;
+
+    public string $reportNo = '';
+
+    public string $reportDate = '';
+
+    public string $reportStation = '';
 
     /** @var list<array<string, mixed>> Review rows: worker_id, passport_no, name, contractor, current, to, reason, problem, result. */
     public array $rows = [];
@@ -74,6 +105,19 @@ class ChangeStatus extends Component
         $this->resetPage();
     }
 
+    public function updatedReportDue(): void
+    {
+        $this->resetPage();
+    }
+
+    /** A police report only goes with Cancel Permit. */
+    public function updatedNewSubstatus(): void
+    {
+        if ($this->newSubstatus !== Worker::POLICE_REPORT_SUBSTATUS) {
+            $this->fromPoliceReport = false;
+        }
+    }
+
     #[Computed]
     public function workers()
     {
@@ -89,6 +133,7 @@ class ChangeStatus extends Component
                 ->orWhere('contractors.name', 'like', $term)
                 ->orWhere('contractors.clab_id', 'like', $term)))
             ->when(array_key_exists($this->statusFilter, Worker::STATUSES), fn ($q) => $q->where('workers.status', $this->statusFilter))
+            ->when($this->reportDue, fn ($q) => $q->policeReportDue())
             ->orderBy('workers.name')
             ->paginate(10);
     }
@@ -117,13 +162,14 @@ class ChangeStatus extends Component
 
     public function reviewSelection(): void
     {
+        $this->updatedNewSubstatus();
         $this->validate([
             'selected' => ['required', 'array', 'max:'.self::MAX_ROWS],
             'newSubstatus' => ['required', Rule::in(Worker::SUBSTATUSES)],
             'reason' => ['required', 'string', 'max:500'],
-        ], [
+        ] + ($this->fromPoliceReport ? $this->policeReportRules() : []), [
             'selected.required' => 'Tick at least one worker.',
-        ], ['newSubstatus' => 'new substatus']);
+        ] + self::POLICE_REPORT_MESSAGES, ['newSubstatus' => 'new substatus'] + self::POLICE_REPORT_ATTRIBUTES);
 
         $this->rows = Worker::with('contractor')->whereIn('id', $this->selected)->orderBy('name')->get()
             ->map(fn (Worker $w) => $this->row($w->passport_no, $w->name, $w, $this->newSubstatus, $this->reason))
@@ -174,7 +220,7 @@ class ChangeStatus extends Component
             ->get()->keyBy(fn ($w) => strtoupper($w->passport_no));
 
         $seen = [];
-        $this->rows = [];
+        $rows = [];
         foreach ($lines as $line) {
             $passport = strtoupper($cell($line, 'passport_no'));
             $raw = $cell($line, 'substatus');
@@ -185,8 +231,47 @@ class ChangeStatus extends Component
             }
             $seen[$passport] = true;
 
-            $this->rows[] = $row;
+            $rows[] = $row;
         }
+
+        // From a police report: it goes to the workers the file sets to Cancel Permit
+        if ($this->fromPoliceReport) {
+            $this->validate($this->policeReportRules(), self::POLICE_REPORT_MESSAGES, self::POLICE_REPORT_ATTRIBUTES);
+
+            if (! collect($rows)->contains(fn (array $row) => ! $row['problem'] && $row['to'] === Worker::POLICE_REPORT_SUBSTATUS)) {
+                $this->addError('fromPoliceReport', 'No row sets a worker to Cancel Permit, so the police report would go to no one. Untick "From a police report", or check the file.');
+
+                return;
+            }
+        }
+
+        $this->rows = $rows;
+    }
+
+    /** @return array<string, list<string>> */
+    private function policeReportRules(): array
+    {
+        return [
+            'reportFile' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:10240'],
+            'reportNo' => ['required', 'string', 'max:50'],
+            'reportDate' => ['required', 'date', 'before_or_equal:today'],
+            'reportStation' => ['nullable', 'string', 'max:100'],
+        ];
+    }
+
+    /** From a police report: how many of the rows ready to apply set a worker to Cancel Permit (each gets the report). */
+    #[Computed]
+    public function reportCount(): int
+    {
+        return $this->usesPoliceReport()
+            ? count(array_filter($this->rows, fn (array $row) => ! $row['problem'] && $row['to'] === Worker::POLICE_REPORT_SUBSTATUS))
+            : 0;
+    }
+
+    /** Ticked "From a police report" and attached it. */
+    private function usesPoliceReport(): bool
+    {
+        return $this->fromPoliceReport && $this->reportFile;
     }
 
     /** One review row, with the reason it can't be applied (if any). */
@@ -256,15 +341,19 @@ class ChangeStatus extends Component
         return count(array_filter($this->rows, fn ($r) => ! $r['problem']));
     }
 
-    /** Apply every row without a problem, re-checking each one in case it changed since the review. */
+    /**
+     * Apply every row without a problem, re-checking each one in case it changed since the review. The police report
+     * is kept once, and linked to each worker set to Cancel Permit.
+     */
     public function applyChanges(): void
     {
         abort_if($this->applied || ! $this->rows, 400);
 
         $by = auth()->user()->name;
         $changed = 0;
+        $report = null;
 
-        DB::transaction(function () use ($by, &$changed) {
+        DB::transaction(function () use ($by, &$changed, &$report) {
             foreach ($this->rows as $i => $row) {
                 if ($row['problem']) {
                     $this->rows[$i]['result'] = 'skipped';
@@ -281,6 +370,10 @@ class ChangeStatus extends Component
                 }
 
                 $worker->changeSubstatus($row['to'], $row['reason'], $by);
+                if ($row['to'] === Worker::POLICE_REPORT_SUBSTATUS && $this->usesPoliceReport()) {
+                    $report ??= PoliceReport::record($this->reportFile, $this->reportNo, $this->reportDate, $this->reportStation, $by);
+                    $report->linkTo($worker, $by);
+                }
                 $this->rows[$i]['result'] = 'changed';
                 $changed++;
             }
@@ -288,14 +381,16 @@ class ChangeStatus extends Component
 
         $this->applied = true;
         Flux::modal('confirm-apply')->close();
-        Flux::toast(variant: 'success', text: 'Status changed for '.$changed.' '.Str::plural('worker', $changed).'.');
+        $linked = $report?->documents()->count() ?? 0;
+        Flux::toast(variant: 'success', text: 'Status changed for '.$changed.' '.Str::plural('worker', $changed).'.'
+            .($report ? " Police report {$report->report_no} added to the documents of {$linked} ".Str::plural('worker', $linked).'.' : ''));
     }
 
     /** Back to step 1. Keeps the ticked workers and form unless the changes were applied. */
     public function startOver(): void
     {
         if ($this->applied) {
-            $this->reset('selected', 'newSubstatus', 'reason');
+            $this->reset('selected', 'newSubstatus', 'reason', 'fromPoliceReport', 'reportFile', 'reportNo', 'reportDate', 'reportStation');
         }
 
         $this->reset('rows', 'applied', 'file');
@@ -308,7 +403,8 @@ class ChangeStatus extends Component
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, ['Passport no.', 'Worker name', 'Substatus', 'Reason'], escape: '');
-            fputcsv($out, ['A1234567', 'Budi Santoso', 'Runaway', 'Did not report to site since 1 Dec; police report made.'], escape: '');
+            fputcsv($out, ['A1234567', 'Budi Santoso', 'Runaway', 'Did not report to site since 1 Dec.'], escape: '');
+            fputcsv($out, ['B7654321', 'Agus Wijaya', 'Cancel Permit', 'Permit expired over 2 months; police report lodged.'], escape: '');
             fclose($out);
         }, 'worker-status-template.csv', ['Content-Type' => 'text/csv']);
     }

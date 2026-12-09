@@ -41,6 +41,11 @@
             <flux:text>Current address</flux:text>
             <flux:heading>{{ implode(', ', $worker->addressLines()) ?: '—' }}</flux:heading>
         </div>
+
+        <div class="sm:col-span-2">
+            <flux:text>Home address</flux:text>
+            <flux:heading>{{ $worker->home_address ?? '—' }}</flux:heading>
+        </div>
     </div>
 </flux:card>
 

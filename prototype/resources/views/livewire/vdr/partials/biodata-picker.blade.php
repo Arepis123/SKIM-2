@@ -1,0 +1,88 @@
+{{-- Choosing workers from the recruitment system's biodata (PicksVdrBiodata). Needs $workorder and $country. --}}
+@php
+    $left = $workorder->quotaLeft();
+    $selected = count($biodataIds);
+    $candidates = $this->candidates;
+    $full = $selected >= $left;
+@endphp
+
+<div class="card-header">
+    <div>
+        <flux:heading>Workers{{ $country ? ' from '.$country : '' }}</flux:heading>
+        <flux:text class="card-header-text">
+            @if ($country)
+                Biodata from the recruitment system: {{ $workorder->contractor->name }}'s own candidates (OWN) and CLAB's (CLAB), not applied for yet.
+            @else
+                Choose the batch's country to see the candidates.
+            @endif
+        </flux:text>
+    </div>
+
+    @if ($country)
+        <flux:input wire:model.live.debounce.300ms="biodataSearch" icon="search" size="sm" placeholder="Search name or passport" clearable class="worker-search" />
+    @endif
+</div>
+
+{{-- The quota as it will stand: every worker selected uses a place --}}
+<div class="approval-callout">
+    @if ($problem = $workorder->quotaProblem())
+        <flux:callout variant="danger" icon="ticket" :heading="$problem" />
+    @else
+        <flux:callout :color="$selected > $left ? 'red' : ($full && $selected ? 'amber' : 'sky')" icon="ticket"
+            :heading="$selected.' of '.$left.' '.str('place')->plural($left).' left in the quota selected'"
+            :text="$workorder->quotaApproved().' approved, '.$workorder->quotaUsed().' applied for so far. '.($selected > $left
+                ? 'Take out '.($selected - $left).' to stay within the quota.'
+                : ($full ? 'The quota will be used up after this batch.' : max(0, $left - $selected).' will be left after this batch.'))" />
+    @endif
+</div>
+
+<flux:error name="biodataIds" class="worker-error" />
+<flux:error name="biodataIds.*" class="worker-error" />
+
+@if ($country)
+    <flux:checkbox.group wire:model.live="biodataIds">
+        <flux:table bleed container:class="directors-table" class="table-compact">
+            <flux:table.columns>
+                <flux:table.column class="check-col">
+                    @if ($candidates->count() && $candidates->count() <= $left)
+                        <flux:checkbox.all aria-label="Select all workers" />
+                    @endif
+                </flux:table.column>
+                <flux:table.column>Worker</flux:table.column>
+                <flux:table.column>Passport no.</flux:table.column>
+                <flux:table.column>Biodata</flux:table.column>
+                <flux:table.column>Recruiter</flux:table.column>
+                <flux:table.column>Trade</flux:table.column>
+                <flux:table.column>Received</flux:table.column>
+            </flux:table.columns>
+
+            <flux:table.rows>
+                @forelse ($candidates as $candidate)
+                    @php $checked = in_array((string) $candidate->id, $biodataIds, true); @endphp
+                    <flux:table.row :key="'bio-'.$candidate->id" class="hover-row">
+                        <flux:table.cell class="check-col">
+                            <flux:checkbox :value="(string) $candidate->id" :disabled="! $checked && $full" aria-label="Select {{ $candidate->name }}" />
+                        </flux:table.cell>
+                        <flux:table.cell variant="strong">{{ $candidate->name }}</flux:table.cell>
+                        <flux:table.cell>{{ $candidate->passport_no }}</flux:table.cell>
+                        <flux:table.cell>
+                            <flux:badge size="sm" :color="$candidate->type === 'own' ? 'blue' : 'teal'" inset="top bottom">{{ $candidate->typeLabel() }}</flux:badge>
+                        </flux:table.cell>
+                        <flux:table.cell>{{ $candidate->recruiter }}</flux:table.cell>
+                        <flux:table.cell>{{ \App\Models\Worker::WORK_TRADES[$candidate->trade] ?? $candidate->trade ?? '—' }}</flux:table.cell>
+                        <flux:table.cell>{{ $candidate->received_at->format('d M Y') }}</flux:table.cell>
+                    </flux:table.row>
+                @empty
+                    <flux:table.row>
+                        <flux:table.cell colspan="7">
+                            <div class="table-empty">
+                                <flux:heading>No candidates found</flux:heading>
+                                <flux:text>{{ $biodataSearch !== '' ? 'Try a different search.' : 'No biodata from '.$country.' is waiting. It comes in from the recruitment system.' }}</flux:text>
+                            </div>
+                        </flux:table.cell>
+                    </flux:table.row>
+                @endforelse
+            </flux:table.rows>
+        </flux:table>
+    </flux:checkbox.group>
+@endif

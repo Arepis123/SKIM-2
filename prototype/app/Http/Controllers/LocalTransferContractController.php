@@ -5,7 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\LocalTransfer;
 use Illuminate\Contracts\View\View;
 
-/** CLAB's 1-year contract placing outsourced workers with the receiving contractor. */
+/** CLAB's contract (usually a year) placing outsourced workers with the receiving contractor. */
 class LocalTransferContractController extends Controller
 {
     public function __invoke(LocalTransfer $transfer): View

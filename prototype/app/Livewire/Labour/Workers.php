@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Labour;
 
+use App\Models\Contractor;
 use App\Models\Worker;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
@@ -27,9 +28,9 @@ class Workers extends Component
     ];
 
     /** Filters in the "Filters" popover (counted on its badge). */
-    private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'passport', 'expiring', 'added'];
+    private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
 
-    private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'passport', 'expiring', 'added'];
+    private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
 
     #[Url(except: '')]
     public string $search = '';
@@ -50,8 +51,20 @@ class Workers extends Component
     #[Url(except: '')]
     public string $passport = '';
 
+    /** A Worker::WORK_LIMIT tone: past the 13-year limit, or reaching it within 12 months. */
+    #[Url(except: '')]
+    public string $limit = '';
+
     #[Url(except: false)]
     public bool $expiring = false;
+
+    /** Still active two months after the permit expired: CLAB lodges a police report for them (export the list for it). */
+    #[Url(as: 'report_due', except: false)]
+    public bool $reportDue = false;
+
+    /** Only workers CLAB holds (returned, waiting for a new contractor). */
+    #[Url(except: false)]
+    public bool $clab = false;
 
     /** Only records added since the first of this month (the Labour dashboard links here). */
     #[Url(except: false)]
@@ -119,8 +132,11 @@ class Workers extends Component
             'type' => isset(Worker::TYPES[$this->type]) ? 'Type: '.Worker::TYPES[$this->type] : null,
             'nationality' => $this->nationality !== '' ? 'Nationality: '.$this->nationality : null,
             'passport' => isset(Worker::PASSPORT_EXPIRY[$this->passport]) ? 'Passport expires: '.Worker::PASSPORT_EXPIRY[$this->passport]['label'] : null,
+            'limit' => isset(Worker::WORK_LIMIT[$this->limit]) ? '13-year limit: '.Worker::WORK_LIMIT[$this->limit]['label'] : null,
             'expiring' => $this->expiring ? 'Permit or passport expiring within 60 days' : null,
+            'reportDue' => $this->reportDue ? 'Police report due' : null,
             'added' => $this->added ? 'Added this month' : null,
+            'clab' => $this->clab ? 'Held by CLAB' : null,
         ]);
     }
 
@@ -148,6 +164,9 @@ class Workers extends Component
             ->when(isset(Worker::PASSPORT_EXPIRY[$this->passport]), fn ($q) => $q->passportExpiry($this->passport))
             ->when($this->expiring, fn ($q) => $q->expiringSoon())
             ->when($this->added, fn ($q) => $q->addedInMonth(today()))
+            ->when(isset(Worker::WORK_LIMIT[$this->limit]), fn ($q) => $q->workLimit($this->limit))
+            ->when($this->clab, fn ($q) => $q->where('contractors.clab_id', Contractor::CLAB_ID))
+            ->when($this->reportDue, fn ($q) => $q->policeReportDue())
             ->orderBy($column, $direction)
             ->orderBy('workers.name');
     }

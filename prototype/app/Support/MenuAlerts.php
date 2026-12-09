@@ -7,6 +7,7 @@ use App\Models\Contractor;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\User;
+use App\Models\VdrBatch;
 use App\Models\Worker;
 
 /**
@@ -68,6 +69,8 @@ class MenuAlerts
 
         $dueBack = LocalTransfer::dueBackToClab()->pluck('contract_ends_at');
         $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
+        $vdrDueBack = VdrBatch::dueBackToClab()->pluck('contract_ends_at');
+        $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
 
         $approver = $user->can('management');
         $requests = ApprovalRequest::where('status', 'pending')
@@ -76,7 +79,15 @@ class MenuAlerts
                 fn ($q) => $q->where('requested_by', $user->id))
             ->count();
 
+        $vdrSteps = VdrBatch::waitingFor($user)->count();
+
         return array_values(array_filter([
+            $vdrSteps ? [
+                'label' => self::count($vdrSteps, 'VDR batch').' waiting for you',
+                'title' => 'Your step of the approval chain',
+                'color' => 'amber',
+                'url' => route('vdr.workorders.index', ['waiting' => 1]),
+            ] : null,
             $notBack ? [
                 'label' => self::count($notBack, 'worker').' not back from leave',
                 'title' => 'Past their return date and not yet marked back',
@@ -88,6 +99,12 @@ class MenuAlerts
                 'title' => 'Outsource transfers whose contract ends within 60 days or has ended',
                 'color' => $dueBackOverdue ? 'red' : 'amber',
                 'url' => route('local-transfers.index', ['due_back' => 1]),
+            ] : null,
+            $vdrDueBack->isNotEmpty() ? [
+                'label' => self::count($vdrDueBack->count(), 'VDR batch').' due back to CLAB'.($vdrDueBackOverdue ? ", {$vdrDueBackOverdue} overdue" : ''),
+                'title' => 'Outsource VDR batches whose contract ends within 60 days or has ended',
+                'color' => $vdrDueBackOverdue ? 'red' : 'amber',
+                'url' => route('vdr.workorders.index', ['due_back' => 1]),
             ] : null,
             $contractors ? [
                 'label' => self::count($contractors, 'contractor').' expiring',

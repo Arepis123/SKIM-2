@@ -1,12 +1,12 @@
-{{-- Employment tab: current employer and terms, then every employer the worker has had (local transfers) --}}
+{{-- Employment tab: current employer and terms, the VDR application, every employer the worker has had (local transfers), then CLAB's outsource contracts --}}
 @php
     $employer = $worker->contractor;
     $employments = $worker->employments;
     $current = $employments->first(fn ($e) => $e->isCurrent());
     $first = $employments->sortBy('started_at')->first();
     $previous = $employments->reject(fn ($e) => $e->isCurrent())->sortByDesc('started_at')->first();
-    // An outsourced worker placed by local transfer goes back to CLAB when the 1-year contract ends.
-    $placement = $current?->localTransfer?->isOutsource() && $current->localTransfer->status === 'completed' ? $current->localTransfer : null;
+    // An outsourced worker placed by local transfer or brought in by VDR goes back to CLAB when the contract ends.
+    $placement = $worker->outsourcePlacement();
     $backTone = \App\Models\Contractor::expiryTone($placement?->contract_ends_at);
 @endphp
 
@@ -21,7 +21,7 @@
         <div class="sm:col-span-2">
             <flux:text>Employer</flux:text>
             <flux:heading>
-                <flux:link :href="route('contractors.show', $employer)" wire:navigate>{{ $employer->name }}</flux:link>
+                <flux:link :href="route('contractors.show', $employer)" wire:navigate>{{ $employer->name }}</flux:link>{{ $employer->isClab() ? ' · held until a new contractor takes them' : '' }}
             </flux:heading>
         </div>
 
@@ -98,6 +98,76 @@
     </div>
 </flux:card>
 
+{{-- How the worker was applied for, as on the legacy "Add Labour in Batch" form: from a SKIM VDR batch, or with the worker's record from another system --}}
+@php
+    $vdrBatch = $worker->vdrBatchWorker?->batch;
+    $vdrDate = fn ($date) => $date?->format('d M Y') ?? '—';
+@endphp
+<flux:card size="sm">
+    <div>
+        <flux:heading>VDR application</flux:heading>
+        <flux:text class="card-header-text">The quota the worker was applied for under, the FWCMS application and the Calling Visa.</flux:text>
+    </div>
+    <div>
+        <div>
+            <flux:text>Workorder</flux:text>
+            <flux:heading>
+                @if ($vdrBatch && auth()->user()->can('staff'))
+                    <flux:link :href="route('vdr.workorders.show', $vdrBatch->workorder)" wire:navigate>{{ $vdrBatch->workorder->workorder_no }}</flux:link>
+                @else
+                    {{ $vdrBatch?->workorder->workorder_no ?? '—' }}
+                @endif
+            </flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Batch</flux:text>
+            <flux:heading>
+                @if ($vdrBatch && auth()->user()->can('staff'))
+                    <flux:link :href="route('vdr.batches.show', $vdrBatch)" wire:navigate>{{ $vdrBatch->batch_no }}</flux:link>
+                @else
+                    {{ $vdrBatch?->batch_no ?? '—' }}
+                @endif
+            </flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Biodata type</flux:text>
+            <flux:heading>{{ \App\Models\VdrBiodata::TYPES[$worker->biodata_type] ?? '—' }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Source country</flux:text>
+            <flux:heading>{{ $worker->source_country ?? '—' }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Quota approval no.</flux:text>
+            <flux:heading>{{ $worker->quota_approval_no ?? '—' }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>FWCMS reference no.</flux:text>
+            <flux:heading>{{ $worker->fwcms_ref ?? '—' }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Calling Visa receipt no.</flux:text>
+            <flux:heading>{{ $worker->cv_receipt_no ?? '—' }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Calling Visa expiry</flux:text>
+            <flux:heading>{{ $vdrDate($worker->cv_expires_at) }}</flux:heading>
+        </div>
+
+        <div>
+            <flux:text>Calling Visa fee paid</flux:text>
+            <flux:heading>{{ $vdrDate($worker->cv_fee_paid_at) }}</flux:heading>
+        </div>
+    </div>
+</flux:card>
+
 <flux:card size="sm" class="table-card">
     <div>
         <flux:heading>Employer history</flux:heading>
@@ -160,3 +230,70 @@
         </flux:table.rows>
     </flux:table>
 </flux:card>
+
+{{-- CLAB's outsource contracts (WorkerContract): the contractor pays the salary through e-Salary while one runs --}}
+@if ($worker->contracts->isNotEmpty() || $worker->type === 'outsource')
+    <flux:card size="sm" class="table-card">
+        <div>
+            <flux:heading>Outsource contracts</flux:heading>
+            <flux:text class="card-header-text">
+                CLAB's contracts placing the worker with a contractor, usually for a year. The contractor pays the salary through e-Salary while one runs.
+            </flux:text>
+        </div>
+
+        <flux:table bleed container:class="directors-table" class="table-compact">
+            <flux:table.columns>
+                <flux:table.column>Contract no.</flux:table.column>
+                <flux:table.column>Contractor</flux:table.column>
+                <flux:table.column>Period</flux:table.column>
+                <flux:table.column>Length</flux:table.column>
+                <flux:table.column>Status</flux:table.column>
+                <flux:table.column>Source</flux:table.column>
+            </flux:table.columns>
+
+            <flux:table.rows>
+                @forelse ($worker->contracts as $contract)
+                    <flux:table.row :key="'contract-'.$contract->id" class="hover-row">
+                        <flux:table.cell variant="strong" class="tabular">{{ $contract->contract_no }}</flux:table.cell>
+                        <flux:table.cell>{{ $contract->contractor->name }}</flux:table.cell>
+                        <flux:table.cell class="tabular">{{ $contract->starts_at->format('d M Y') }} – {{ $contract->ends_at->format('d M Y') }}</flux:table.cell>
+                        <flux:table.cell>{{ \App\Support\OutsourceContract::periodLabel($contract->period_months) }}</flux:table.cell>
+                        <flux:table.cell>
+                            <flux:badge size="sm" :color="$contract->statusColor()" inset="top bottom">{{ $contract->statusLabel() }}</flux:badge>
+                            @if ($contract->ended_at)
+                                <flux:text size="sm">{{ $contract->ended_at->format('d M Y') }}: {{ $contract->end_reason }}</flux:text>
+                            @endif
+                        </flux:table.cell>
+                        <flux:table.cell>
+                            {{-- The source pages are for staff; Management see the reference only --}}
+                            @if ($contract->localTransfer)
+                                @can('staff')
+                                    <flux:link :href="route('local-transfers.show', $contract->local_transfer_id)" variant="ghost" wire:navigate>{{ $contract->localTransfer->reference_no }}</flux:link>
+                                @else
+                                    {{ $contract->localTransfer->reference_no }}
+                                @endcan
+                            @elseif ($contract->batch)
+                                @can('staff')
+                                    <flux:link :href="route('vdr.batches.show', $contract->vdr_batch_id)" variant="ghost" wire:navigate>VDR batch {{ $contract->batch->batch_no }}</flux:link>
+                                @else
+                                    VDR batch {{ $contract->batch->batch_no }}
+                                @endcan
+                            @else
+                                —
+                            @endif
+                        </flux:table.cell>
+                    </flux:table.row>
+                @empty
+                    <flux:table.row>
+                        <flux:table.cell colspan="6">
+                            <div class="table-empty">
+                                <flux:heading>No contract on record</flux:heading>
+                                <flux:text>Contracts are made by an outsource local transfer or VDR batch.</flux:text>
+                            </div>
+                        </flux:table.cell>
+                    </flux:table.row>
+                @endforelse
+            </flux:table.rows>
+        </flux:table>
+    </flux:card>
+@endif

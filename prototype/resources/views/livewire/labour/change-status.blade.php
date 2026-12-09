@@ -38,9 +38,17 @@
                                     Tick the workers to change. Your ticks are kept when you search or change page.
                                 @endif
                             </flux:text>
+                            @if ($reportDue)
+                                <flux:text class="card-header-text">
+                                    Active workers whose permit expired {{ \App\Models\Worker::POLICE_REPORT_AFTER_MONTHS }} months ago or more: lodge a police report for them, then set them to Cancel Permit.
+                                </flux:text>
+                            @endif
                         </div>
 
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-4">
+                            <div class="shrink-0 whitespace-nowrap">
+                                <flux:switch wire:model.live="reportDue" label="Police report due" align="left" />
+                            </div>
                             <div class="w-64">
                                 <flux:input size="sm" icon="search" placeholder="Search name, passport no. or contractor" wire:model.live.debounce.300ms="search" clearable />
                             </div>
@@ -62,7 +70,7 @@
                     <flux:table :paginate="$this->workers" bleed container:class="directors-table" class="table-compact">
                         <flux:table.columns>
                             <flux:table.column class="w-10">
-                                <flux:checkbox :checked="$pageTicked" wire:click="togglePage" aria-label="Select every worker on this page" />
+                                <flux:checkbox wire:key="tick-page-{{ $pageTicked ? 'on' : 'off' }}" :checked="$pageTicked" wire:click="togglePage" aria-label="Select every worker on this page" />
                             </flux:table.column>
                             <flux:table.column>Passport no.</flux:table.column>
                             <flux:table.column>Worker</flux:table.column>
@@ -75,7 +83,7 @@
                             @forelse ($this->workers as $worker)
                                 <flux:table.row :key="'pick-'.$worker->id" class="hover-row">
                                     <flux:table.cell>
-                                        <flux:checkbox :checked="in_array($worker->id, $selected, true)" wire:click="toggle({{ $worker->id }})" aria-label="Select {{ $worker->name }}" />
+                                        <flux:checkbox wire:key="tick-{{ $worker->id }}-{{ in_array($worker->id, $selected, true) ? 'on' : 'off' }}" :checked="in_array($worker->id, $selected, true)" wire:click="toggle({{ $worker->id }})" aria-label="Select {{ $worker->name }}" />
                                     </flux:table.cell>
                                     <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
                                     <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
@@ -107,7 +115,7 @@
                         </div>
 
                         <div class="max-w-sm">
-                            <flux:select wire:model="newSubstatus" variant="listbox" placeholder="Choose a substatus" searchable>
+                            <flux:select wire:model.live="newSubstatus" variant="listbox" placeholder="Choose a substatus" searchable>
                                 @foreach (\App\Models\Worker::SUBSTATUSES as $option)
                                     <flux:select.option :value="$option">{{ $option }} ({{ \App\Models\Worker::statusForSubstatus($option) === 'active' ? 'Active' : 'Inactive' }})</flux:select.option>
                                 @endforeach
@@ -115,6 +123,15 @@
                         </div>
 
                         <flux:textarea wire:model="reason" label="Reason" rows="2" placeholder="e.g. Did not report to site since 1 Dec; police report made." />
+
+                        {{-- Cancel Permit is not always from a police report: staff say when it is --}}
+                        @if ($newSubstatus === \App\Models\Worker::POLICE_REPORT_SUBSTATUS)
+                            <flux:checkbox wire:model.live="fromPoliceReport" label="From a police report" description="Tick when CLAB lodged a police report for these workers. The report is then added to each worker's documents." />
+
+                            @if ($fromPoliceReport)
+                                @include('livewire.labour.partials.police-report', ['hint' => "Kept once, and linked in each worker's documents."])
+                            @endif
+                        @endif
 
                         @error('selected')
                             <flux:text class="expiry-expired">{{ $message }}</flux:text>
@@ -161,6 +178,15 @@
                             <flux:callout variant="danger" icon="circle-exclamation-point" :heading="$message" />
                         @enderror
 
+                        {{-- Cancel Permit is not always from a police report: staff say when it is --}}
+                        <flux:separator variant="subtle" />
+                        <flux:checkbox wire:model.live="fromPoliceReport" label="From a police report" description="Tick when the rows set to Cancel Permit are workers CLAB lodged a police report for. The report is then added to each of their documents." />
+                        <flux:error name="fromPoliceReport" />
+
+                        @if ($fromPoliceReport)
+                            @include('livewire.labour.partials.police-report', ['hint' => 'Kept once, and linked in the documents of each worker the file sets to Cancel Permit.'])
+                        @endif
+
                         <div class="flex justify-end">
                             <flux:button type="submit" variant="primary" icon:trailing="chevron-right" :disabled="! $file">Review changes</flux:button>
                         </div>
@@ -183,6 +209,13 @@
                     <flux:callout.text>{{ count($rows) - $changed }} {{ Str::plural('row', count($rows) - $changed) }} not changed; see the reasons below.</flux:callout.text>
                 @endif
             </flux:callout>
+        @endif
+
+        {{-- Workers set to Cancel Permit get a link to the police report in their documents --}}
+        @if ($this->reportCount && $reportFile)
+            <flux:callout icon="file-text" color="sky"
+                :heading="'Police report '.$reportNo.', '.\Illuminate\Support\Carbon::parse($reportDate)->format('d M Y')"
+                :text="($applied ? 'Added to' : 'Will be added to').' the documents of '.$this->reportCount.' '.Str::plural('worker', $this->reportCount).' set to Cancel Permit. The file is kept once and linked to each of them.'" />
         @endif
 
         <flux:card size="sm" class="table-card">

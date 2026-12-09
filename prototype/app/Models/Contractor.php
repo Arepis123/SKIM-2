@@ -6,9 +6,54 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
+/**
+ * A CLAB contractor. CLAB itself has a record too (CLAB_ID, as in the legacy system): it holds the workers that
+ * contractors return to it, of either type, until a new contractor takes them, both by local transfer. It is not a
+ * contractor: a global scope leaves it out of every query, so it is never listed or counted. Where it belongs (a
+ * worker's employer, a transfer's sending or receiving side) the relation brings it back with includingClab().
+ */
 class Contractor extends Model
 {
     protected $guarded = [];
+
+    public const CLAB_ID = 'CLAB000000';
+
+    /** The global scope leaving CLAB's own record out. */
+    public const NOT_CLAB = 'not_clab';
+
+    protected static function booted(): void
+    {
+        static::addGlobalScope(self::NOT_CLAB, fn (Builder $query) => $query->where(fn (Builder $q) => $q
+            ->where('contractors.clab_id', '!=', self::CLAB_ID)
+            ->orWhereNull('contractors.clab_id')));
+    }
+
+    /** Contractors, and CLAB's own record. */
+    public static function includingClab(): Builder
+    {
+        return static::withoutGlobalScope(self::NOT_CLAB);
+    }
+
+    /** CLAB's own record, made the first time it is needed. */
+    public static function clab(): self
+    {
+        return static::includingClab()->firstOrCreate(['clab_id' => self::CLAB_ID], [
+            'name' => 'CLAB', 'registration_no' => '—', 'ssm_no' => '—', 'cidb_grade' => '—', 'state' => 'Kuala Lumpur',
+            'hq_city' => 'Kuala Lumpur', 'pic_name' => 'CLAB Operation', 'phone' => '—', 'status' => 'active',
+            'membership_status' => 'active', 'registered_at' => '2000-01-01',
+        ]);
+    }
+
+    public function isClab(): bool
+    {
+        return $this->clab_id === self::CLAB_ID;
+    }
+
+    /** CLAB's own record opens like a contractor's (the workers it holds are listed there). */
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query->withoutGlobalScope(self::NOT_CLAB), $value, $field);
+    }
 
     protected function casts(): array
     {
@@ -64,9 +109,8 @@ class Contractor extends Model
     /** Workers whose permit has expired and has not been updated with CLAB. */
     public function workersWithExpiredPermits(): HasMany
     {
-        // Only active, normal workers count: an outsourced worker's permit is CLAB's responsibility,
-        // and a worker who has left no longer needs one.
-        return $this->workerRecords()->where('status', 'active')->where('type', 'normal')->whereDate('permit_expires_at', '<', today())->reorder('permit_expires_at');
+        // Normal and outsourced workers alike: permits are the contractor's to renew. A worker who has left no longer needs one.
+        return $this->workerRecords()->where('status', 'active')->whereDate('permit_expires_at', '<', today())->reorder('permit_expires_at');
     }
 
     /**

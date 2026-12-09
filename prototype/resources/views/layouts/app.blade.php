@@ -103,14 +103,14 @@
                             @if ($account->is(auth()->user()))
                                 <flux:menu.item icon:trailing="check" disabled>
                                     <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                    {{ $account->name }}
+                                    {{ $account->name }}{{ $account->positionLabel() ? ' · '.$account->positionLabel() : '' }}
                                 </flux:menu.item>
                             @else
                                 <form method="POST" action="{{ route('accounts.switch', $account) }}">
                                     @csrf
                                     <flux:menu.item as="button" type="submit">
                                         <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                        {{ $account->name }}
+                                        {{ $account->name }}{{ $account->positionLabel() ? ' · '.$account->positionLabel() : '' }}
                                     </flux:menu.item>
                                 </form>
                             @endif

@@ -5,9 +5,9 @@ namespace App\Livewire;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\PermitRenewal;
-use App\Models\VdrApplication;
+use App\Models\VdrBatch;
 use App\Models\Worker;
-use Illuminate\Support\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
@@ -17,7 +17,7 @@ use Livewire\Component;
 
 /**
  * Management dashboard: CLAB's foreign construction workforce and the three worker operations
- * (VDR entries, permit renewals, local transfers) across Peninsular Malaysia.
+ * (VDR batches of new workers, permit renewals, local transfers) across Peninsular Malaysia.
  */
 #[Layout('layouts.app')]
 #[Title('Dashboard')]
@@ -30,11 +30,11 @@ class Dashboard extends Component
     ];
 
     /**
-     * The three operations: model, how many days an open application may take before it counts
+     * The three operations: model, how many days an open application (a VDR batch) may take before it counts
      * as overdue (placeholder targets until CLAB confirms them), and the dashboard colour.
      */
     public const OPERATIONS = [
-        'vdr' => ['model' => VdrApplication::class, 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'color' => 'teal', 'overdue_after' => 60],
+        'vdr' => ['model' => VdrBatch::class, 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'color' => 'teal', 'overdue_after' => 90],
         'renewal' => ['model' => PermitRenewal::class, 'label' => 'Permit renewal', 'icon' => 'refresh-cw', 'color' => 'blue', 'overdue_after' => 14],
         'transfer' => ['model' => LocalTransfer::class, 'label' => 'Local transfer', 'icon' => 'arrow-left-right', 'color' => 'amber', 'overdue_after' => 10],
     ];
@@ -63,10 +63,23 @@ class Dashboard extends Component
         return [[$from, today()], [$from->copy()->subDays($days), $from->copy()->subDay()]];
     }
 
-    /** Workers whose application finished within [from, to]. */
-    private function completedWorkers(string $model, array $period): int
+    /**
+     * An operation's applications, each with its workers_count. A VDR batch counts its workers from its
+     * workers list, leaving out those who did not turn up on arrival (PTM).
+     */
+    private function applications(string $key): Builder
     {
-        return (int) $model::where('status', 'completed')->whereBetween('completed_at', [$period[0]->toDateString(), $period[1]->toDateString()])->sum('workers_count');
+        return $key === 'vdr'
+            ? VdrBatch::withCount(['workers as workers_count' => fn (Builder $q) => $q->where('is_ptm', false)])
+            : self::OPERATIONS[$key]['model']::query();
+    }
+
+    /** Workers whose application finished within [from, to]. */
+    private function completedWorkers(string $key, array $period): int
+    {
+        return (int) $this->applications($key)->where('status', 'completed')
+            ->whereBetween('completed_at', [$period[0]->toDateString(), $period[1]->toDateString()])
+            ->get()->sum('workers_count');
     }
 
     /** Headline numbers, each compared with the previous period of the same length. */
@@ -84,9 +97,8 @@ class Dashboard extends Component
 
         $stats = [];
         foreach (['vdr' => 'New workers in', 'renewal' => 'Permits renewed', 'transfer' => 'Workers transferred'] as $key => $label) {
-            $model = self::OPERATIONS[$key]['model'];
-            $current = $this->completedWorkers($model, $now);
-            $stats[$key] = ['label' => $label, 'value' => $current, 'change' => $compare($current, $this->completedWorkers($model, $before))];
+            $current = $this->completedWorkers($key, $now);
+            $stats[$key] = ['label' => $label, 'value' => $current, 'change' => $compare($current, $this->completedWorkers($key, $before))];
         }
 
         return [
@@ -107,8 +119,8 @@ class Dashboard extends Component
             $rows[$m->format('Y-m')] = ['month' => $m->toDateString(), 'vdr' => 0, 'renewal' => 0, 'transfer' => 0];
         }
 
-        foreach (self::OPERATIONS as $key => $op) {
-            $op['model']::where('status', 'completed')->whereBetween('completed_at', [$start->toDateString(), $end->toDateString()])
+        foreach (array_keys(self::OPERATIONS) as $key) {
+            $this->applications($key)->where('status', 'completed')->whereBetween('completed_at', [$start->toDateString(), $end->toDateString()])
                 ->get(['completed_at', 'workers_count'])
                 ->each(function ($a) use (&$rows, $key) {
                     $rows[$a->completed_at->format('Y-m')][$key] += $a->workers_count;
@@ -124,9 +136,9 @@ class Dashboard extends Component
     {
         [$now] = $this->periods();
 
-        return collect(self::OPERATIONS)->map(function (array $op) use ($now) {
+        return collect(self::OPERATIONS)->map(function (array $op, string $key) use ($now) {
             $model = $op['model'];
-            $open = $model::open()->get(['status', 'workers_count', 'submitted_at']);
+            $open = $this->applications($key)->open()->get(['status', 'workers_count', 'submitted_at']);
             $done = $model::where('status', 'completed')->whereBetween('completed_at', [$now[0]->toDateString(), $now[1]->toDateString()])->get(['submitted_at', 'completed_at']);
 
             $stages = [];
@@ -158,7 +170,8 @@ class Dashboard extends Component
     public function attention(): array
     {
         $in30 = today()->addDays(30)->toDateString();
-        $own = fn () => Worker::where('status', 'active')->where('type', 'normal');
+        // Normal and outsourced workers alike: permits are the contractor's to renew
+        $own = fn () => Worker::where('status', 'active');
 
         return [
             ['label' => 'Worker permits expired, not updated with CLAB', 'count' => $own()->whereDate('permit_expires_at', '<', today())->count(), 'color' => 'red'],

@@ -4,6 +4,7 @@ use App\Http\Controllers\AccountSwitchController;
 use App\Http\Controllers\LeaveLetterController;
 use App\Http\Controllers\LocalTransferContractController;
 use App\Http\Controllers\SpecialPassLetterController;
+use App\Http\Controllers\VdrBatchLetterController;
 use App\Http\Controllers\WorkerPhotoController;
 use App\Livewire\Auth\Login;
 use App\Livewire\Contractors\ChangeStatus as ContractorChangeStatus;
@@ -26,6 +27,14 @@ use App\Livewire\LocalTransfers\Show as LocalTransferShow;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Profile;
 use App\Livewire\Settings;
+use App\Livewire\Vdr\Batches\Create as VdrBatchCreate;
+use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
+use App\Livewire\Vdr\Batches\Show as VdrBatchShow;
+use App\Livewire\Vdr\Dashboard as VdrDashboard;
+use App\Livewire\Vdr\Quotas\Index as VdrQuotaIndex;
+use App\Livewire\Vdr\Workorders\Create as VdrWorkorderCreate;
+use App\Livewire\Vdr\Workorders\Index as VdrWorkorderIndex;
+use App\Livewire\Vdr\Workorders\Show as VdrWorkorderShow;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -57,6 +66,17 @@ Route::middleware('auth')->group(function () {
         Route::get('/local-transfers/create', LocalTransferCreate::class)->name('local-transfers.create');
         Route::get('/local-transfers/{transfer}', LocalTransferShow::class)->name('local-transfers.show');
         Route::get('/local-transfers/{transfer}/contract', LocalTransferContractController::class)->name('local-transfers.contract');
+
+        Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
+        Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
+        Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
+        Route::get('/vdr/workorders/create', VdrWorkorderCreate::class)->name('vdr.workorders.create');
+        Route::get('/vdr/workorders/{workorder}', VdrWorkorderShow::class)->name('vdr.workorders.show');
+        Route::get('/vdr/workorders/{workorder}/batches/create', VdrBatchCreate::class)->name('vdr.batches.create');
+        Route::get('/vdr/batches/{batch}', VdrBatchShow::class)->name('vdr.batches.show');
+        Route::get('/vdr/batches/{batch}/full-page', VdrBatchFullPage::class)->name('vdr.batches.full-page');
+        Route::get('/vdr/batches/{batch}/letters/lampiran-a.csv', [VdrBatchLetterController::class, 'lampiranAExcel'])->name('vdr.batches.lampiran-a-excel');
+        Route::get('/vdr/batches/{batch}/letters/{letter}', [VdrBatchLetterController::class, 'show'])->name('vdr.batches.letter');
     });
 
     // Staff, and Management view only (found through search): contractor and labour details. Registered after

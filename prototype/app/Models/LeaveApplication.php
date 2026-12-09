@@ -115,7 +115,7 @@ class LeaveApplication extends Model
 
     public function contractor(): BelongsTo
     {
-        return $this->belongsTo(Contractor::class);
+        return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
     public function status(): string

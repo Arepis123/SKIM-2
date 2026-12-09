@@ -143,8 +143,8 @@
                             </flux:table.cell>
                             <flux:table.cell>
                                 <div class="w-52">
-                                    <flux:input wire:model="uploads.{{ $i }}.file_no" size="sm" :disabled="! isset(\App\Models\WorkerDocument::FILE_NO_FIELDS[$rowType])"
-                                        :placeholder="match ($rowType) { 'permit' => 'EP + 18 characters', 'passport' => 'Passport no.', default => 'Not applicable' }" />
+                                    <flux:input wire:model="uploads.{{ $i }}.file_no" size="sm" :disabled="! isset(\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType])"
+                                        :placeholder="\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType] ?? 'Not applicable'" />
                                     <flux:error name="uploads.{{ $i }}.file_no" />
                                 </div>
                             </flux:table.cell>
@@ -152,7 +152,7 @@
                                 <div class="w-56">
                                     @if ($rowType === 'other')
                                         {{-- Suggestions for Others; another document can still be typed --}}
-                                        <flux:autocomplete wire:model="uploads.{{ $i }}.description" size="sm" placeholder="Specify, e.g. Police Report">
+                                        <flux:autocomplete wire:model="uploads.{{ $i }}.description" size="sm" placeholder="Specify, e.g. Visa">
                                             @foreach (\App\Models\WorkerDocument::OTHER_KINDS as $kind)
                                                 <flux:autocomplete.item>{{ $kind }}</flux:autocomplete.item>
                                             @endforeach

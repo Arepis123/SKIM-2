@@ -11,7 +11,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Str;
 
-#[Fillable(['name', 'email', 'role', 'password', 'avatar_path', 'notification_preferences', 'menu_layout'])]
+#[Fillable(['name', 'email', 'role', 'position', 'password', 'avatar_path', 'notification_preferences', 'menu_layout'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
 {
@@ -101,6 +101,25 @@ class User extends Authenticatable
     public function isSuperAdmin(): bool
     {
         return $this->role === self::ROLE_SUPER_ADMIN;
+    }
+
+    /** Staff positions with a step in the VDR approval chain (the CEO's step is Management's). */
+    public const POSITIONS = [
+        'operation' => 'Operation',
+        'operation_assistant' => 'Operation Assistant',
+        'hou_operation' => 'HOU Operation',
+        'finance' => 'Finance',
+    ];
+
+    public function positionLabel(): ?string
+    {
+        return self::POSITIONS[$this->position] ?? null;
+    }
+
+    /** Staff in a position (to notify them of a VDR step waiting for them). */
+    public static function inPosition(string $position)
+    {
+        return static::where('role', self::ROLE_STAFF)->where('position', $position);
     }
 
     /** Management users: each approval request from staff goes to all of them. */
