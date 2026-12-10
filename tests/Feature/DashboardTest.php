@@ -6,6 +6,7 @@ use App\Livewire\Dashboard;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\PermitRenewal;
+use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrWorkorder;
@@ -45,7 +46,7 @@ class DashboardTest extends TestCase
             'person_in_charge' => 'Nurul', 'sender_name' => 'PIC', 'sender_phone' => '012',
         ]);
         foreach (range(1, $workers) as $i) {
-            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter' => 'Agency', 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm]);
+            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter_id' => Recruiter::named('Agency')->id, 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm]);
         }
 
         return $batch;

@@ -68,7 +68,7 @@
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$candidate->type === 'own' ? 'blue' : 'teal'" inset="top bottom">{{ $candidate->typeLabel() }}</flux:badge>
                         </flux:table.cell>
-                        <flux:table.cell>{{ $candidate->recruiter }}</flux:table.cell>
+                        <flux:table.cell>{{ $candidate->recruiter->name }}</flux:table.cell>
                         <flux:table.cell>{{ \App\Models\Worker::WORK_TRADES[$candidate->trade] ?? $candidate->trade ?? '—' }}</flux:table.cell>
                         <flux:table.cell>{{ $candidate->received_at->format('d M Y') }}</flux:table.cell>
                     </flux:table.row>
@@ -85,4 +85,11 @@
             </flux:table.rows>
         </flux:table>
     </flux:checkbox.group>
+
+    @if ($this->candidateCount > $candidates->count())
+        <div class="flex items-center justify-between gap-3 px-4 py-3">
+            <flux:text size="sm">Showing {{ number_format($candidates->count()) }} of {{ number_format($this->candidateCount) }} candidates. Search to find someone sooner.</flux:text>
+            <flux:button size="sm" wire:click="showMoreCandidates">Show {{ min($this::CANDIDATES_PAGE, $this->candidateCount - $candidates->count()) }} more</flux:button>
+        </div>
+    @endif
 @endif

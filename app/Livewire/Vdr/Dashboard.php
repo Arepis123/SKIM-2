@@ -9,7 +9,6 @@ use App\Models\VdrQuota;
 use App\Models\VdrWorkorder;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Carbon;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -36,13 +35,16 @@ class Dashboard extends Component
             $months[$month->format('Y-m')] = ['month' => $month->toDateString(), 'arrived' => 0, 'ptm' => 0];
         }
 
+        // Counted per arrival day in the database: at most two rows a day (came, PTM)
         VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
             ->whereDate('vdr_batches.arrived_at', '>=', $start->toDateString())
-            ->get(['vdr_batches.arrived_at', 'vdr_batch_workers.is_ptm'])
-            ->each(function (VdrBatchWorker $worker) use (&$months): void {
-                $key = Carbon::parse($worker->arrived_at)->format('Y-m');
+            ->selectRaw('vdr_batches.arrived_at as day, vdr_batch_workers.is_ptm as is_ptm, count(*) as workers')
+            ->groupBy('vdr_batches.arrived_at', 'vdr_batch_workers.is_ptm')
+            ->toBase()->get()
+            ->each(function (object $day) use (&$months): void {
+                $key = substr($day->day, 0, 7);
                 if (isset($months[$key])) {
-                    $months[$key][$worker->is_ptm ? 'ptm' : 'arrived']++;
+                    $months[$key][$day->is_ptm ? 'ptm' : 'arrived'] += (int) $day->workers;
                 }
             });
 

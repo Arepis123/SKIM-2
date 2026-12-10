@@ -18,13 +18,21 @@
         <flux:card size="sm">
             <flux:heading>Transfer details</flux:heading>
             <div class="form-grid card-form">
-                <flux:select wire:model.live="fromId" variant="listbox" searchable label="From contractor" placeholder="Choose the contractor workers leave">
+                <flux:select wire:model.live="fromId" variant="combobox" :filter="false" label="From contractor" placeholder="Search the contractor workers leave">
+                    <x-slot name="input">
+                        <flux:select.input wire:model.live.debounce.300ms="fromSearch" />
+                    </x-slot>
+
                     @foreach ($this->fromOptions as $option)
                         <flux:select.option :value="(string) $option->id" wire:key="from-{{ $option->id }}">{{ $option->isClab() ? 'CLAB · workers CLAB holds' : $option->name.' · '.$option->clab_id }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:select wire:model.live="toId" wire:key="to-{{ $fromId ?: 'none' }}" variant="listbox" searchable label="To contractor" description:trailing="Only active contractors can take workers." placeholder="Choose the contractor workers join">
+                <flux:select wire:model.live="toId" wire:key="to-{{ $fromId ?: 'none' }}" variant="combobox" :filter="false" label="To contractor" description:trailing="Only active contractors can take workers." placeholder="Search the contractor workers join">
+                    <x-slot name="input">
+                        <flux:select.input wire:model.live.debounce.300ms="toSearch" />
+                    </x-slot>
+
                     @foreach ($this->toOptions as $option)
                         <flux:select.option :value="(string) $option->id" wire:key="to-{{ $option->id }}">{{ $option->isClab() ? 'CLAB · return the workers' : $option->name.' · '.$option->clab_id }}</flux:select.option>
                     @endforeach

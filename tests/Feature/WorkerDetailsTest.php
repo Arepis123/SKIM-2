@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Livewire\Labour\WorkerDetails;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
+use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -268,13 +269,17 @@ class WorkerDetailsTest extends TestCase
         $page->call('edit', 'skill')->set('form.work_trade', 'TL')->set('form.scc_ref_no', 'SKK/TL/2026/00012')->call('save')->assertHasErrors('form.scc_accredited_at')
             ->set('form.scc_accredited_at', '2026-06-01')->call('save')->assertHasNoErrors();
         $page->call('edit', 'green_card')->set('form.biometric_registered', false)->call('save')->assertHasNoErrors();
-        $page->call('edit', 'employment')->assertSet('form.jtk_submitted', false)
+        $recruiter = Recruiter::named('PT Bina Insan Mandiri', 'Indonesia');
+        $page->call('edit', 'employment')->assertSet('form.jtk_submitted', false)->assertSee('PT Bina Insan Mandiri · Indonesia')
+            ->set('form.recruiter_id', (string) ($recruiter->id + 1))->call('save')->assertHasErrors('form.recruiter_id')
+            ->set('form.recruiter_id', (string) $recruiter->id)
             ->set('form.jtk_submitted', true)->call('save')->assertHasErrors('form.jtk_reference_no')
             ->set('form.jtk_reference_no', 'jtk/60k/2023/01234')->set('form.salary', '1800')->set('form.type', 'outsource')->call('save')->assertHasNoErrors();
 
         $worker->refresh();
-        $this->assertSame(['TL', 'SKK/TL/2026/00012', false, true, 'JTK/60K/2023/01234', '1800.00', 'outsource'],
-            [$worker->work_trade, $worker->scc_ref_no, $worker->biometric_registered, $worker->jtk_submitted, $worker->jtk_reference_no, $worker->salary, $worker->type]);
+        $this->assertSame(['TL', 'SKK/TL/2026/00012', false, true, 'JTK/60K/2023/01234', '1800.00', 'outsource', $recruiter->id],
+            [$worker->work_trade, $worker->scc_ref_no, $worker->biometric_registered, $worker->jtk_submitted, $worker->jtk_reference_no, $worker->salary, $worker->type, $worker->recruiter_id]);
+        $page->set('tab', 'employment')->assertSee('PT Bina Insan Mandiri');
         $page->set('tab', 'skill')->assertSee('TL – Tiler', false)->assertSee('Accredited');
     }
 

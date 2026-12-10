@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
+use App\Models\Recruiter;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
 use Illuminate\Database\Seeder;
@@ -159,7 +160,7 @@ class WorkerProfileSeeder extends Seeder
 
             // Contracts run with the permit; a few were never extended on record.
             'contract_expires_at' => $this->chance(85) ? $w->permit_expires_at : $entered->copy()->addYears(2),
-            'recruiter' => $this->chance(80) ? $this->pick(self::RECRUITERS[$w->nationality] ?? ['—']) : null,
+            'recruiter_id' => $this->chance(80) && isset(self::RECRUITERS[$w->nationality]) ? Recruiter::named($this->pick(self::RECRUITERS[$w->nationality]), $w->nationality)->id : null,
             'person_in_charge' => $this->pick(self::STAFF),
             'jtk_submitted' => $jtk = $this->chance(60),
             'jtk_reference_no' => $jtk ? sprintf('JTK/60K/%s/%05d', $entered->format('Y'), mt_rand(1, 99999)) : null,

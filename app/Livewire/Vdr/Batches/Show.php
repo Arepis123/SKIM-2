@@ -108,7 +108,7 @@ class Show extends Component
     public function startAdding(): void
     {
         abort_unless($this->batch->canChangeWorkers(), 400);
-        $this->reset('biodataIds', 'biodataSearch');
+        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
         $this->resetValidation();
         Flux::modal('batch-add-workers')->show();
     }
@@ -127,7 +127,7 @@ class Show extends Component
         Flux::modal('batch-add-workers')->close();
         $left = $this->batch->workorder->quotaLeft();
         Flux::toast(variant: 'success', text: "Added {$picked->count()} ".str('worker')->plural($picked->count())." to batch {$this->batch->batch_no}. {$left} ".str('place')->plural($left).' left in the quota.');
-        $this->reset('biodataIds', 'biodataSearch');
+        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
     }
 
     public function confirmRemove(int $workerId): void
@@ -420,7 +420,7 @@ class Show extends Component
 
     public function render()
     {
-        $this->batch->load('workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'clabQuota', 'approvalSteps', 'logs', 'documents', 'approvalRequest.requester', 'approvalRequest.decider');
+        $this->batch->load('workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'clabQuota', 'approvalSteps', 'logs', 'documents', 'approvalRequest.requester', 'approvalRequest.decider');
 
         return view('livewire.vdr.batches.show', [
             'removing' => $this->removingId ? $this->batch->workers->firstWhere('id', $this->removingId) : null,

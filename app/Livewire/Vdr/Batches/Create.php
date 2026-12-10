@@ -90,7 +90,7 @@ class Create extends Component
     /** Workers from another country can't be in the batch. */
     public function updatedCountry(): void
     {
-        $this->reset('biodataIds', 'biodataSearch');
+        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
     }
 
     public function updatedIsReplacement(bool $on): void

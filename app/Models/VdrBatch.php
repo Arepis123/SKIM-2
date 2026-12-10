@@ -234,7 +234,7 @@ class VdrBatch extends Model
                 'name' => $candidate->name,
                 'passport_no' => $candidate->passport_no,
                 'nationality' => $candidate->nationality,
-                'recruiter' => $candidate->recruiter,
+                'recruiter_id' => $candidate->recruiter_id,
                 'biodata_type' => $candidate->type,
             ]);
         }

@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -207,6 +208,12 @@ class VdrWorkorder extends Model
         }
 
         return $left;
+    }
+
+    /** The places left in every workorder that has some (quota state 'open'), added up in the database. */
+    public static function openPlacesLeft(): int
+    {
+        return (int) self::quotaState('open')->sum(DB::raw(self::APPROVED_SQL.' - '.self::USED_SQL));
     }
 
     /** Workorders whose quota is in $state (a QUOTA_STATES key). */

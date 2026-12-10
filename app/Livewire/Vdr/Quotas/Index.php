@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Vdr\Quotas;
 
+use App\Livewire\Concerns\SearchesContractors;
 use App\Models\Contractor;
 use App\Models\VdrBiodata;
 use App\Models\VdrLog;
@@ -27,6 +28,7 @@ use Livewire\WithPagination;
 #[Title('Quota')]
 class Index extends Component
 {
+    use SearchesContractors;
     use WithPagination;
 
     private const SORTABLE = ['id' => 'vdr_quotas.id', 'approved_at' => 'vdr_quotas.approved_at', 'expires_at' => 'vdr_quotas.expires_at'];
@@ -62,6 +64,9 @@ class Index extends Component
 
     /** A case-to-case CLAB quota's contractor. */
     public string $contractorId = '';
+
+    /** What is typed in the contractor picker. */
+    public string $contractorSearch = '';
 
     /** A general CLAB quota's source country, or '' for any. */
     public string $country = '';
@@ -179,13 +184,14 @@ class Index extends Component
     #[Computed]
     public function stats(): array
     {
-        $open = VdrQuota::inState('open')->withUsed()->get();
-        $left = fn (string $kind) => $open->where('kind', $kind)->sum(fn (VdrQuota $quota) => $quota->balance());
+        $open = VdrQuota::openByKind();
+        $left = fn (string $kind) => $open[$kind]['places'] ?? 0;
+        $quotas = fn (string $kind) => $open[$kind]['quotas'] ?? 0;
 
         return [
-            'clab' => $left('clab'), 'clabQuotas' => $open->where('kind', 'clab')->count(),
-            'client' => $left('client'), 'clientQuotas' => $open->where('kind', 'client')->count(),
-            'act446' => $left('act446'), 'act446Quotas' => $open->where('kind', 'act446')->count(),
+            'clab' => $left('clab'), 'clabQuotas' => $quotas('clab'),
+            'client' => $left('client'), 'clientQuotas' => $quotas('client'),
+            'act446' => $left('act446'), 'act446Quotas' => $quotas('act446'),
             'expiring' => VdrQuota::inState('expiring')->count(),
         ];
     }
@@ -193,7 +199,7 @@ class Index extends Component
     #[Computed]
     public function contractorOptions()
     {
-        return Contractor::where('status', 'active')->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return $this->contractorOptionsFor(Contractor::where('status', 'active'), $this->contractorSearch, $this->contractorId);
     }
 
     #[Computed]
@@ -204,7 +210,7 @@ class Index extends Component
 
     public function startNew(): void
     {
-        $this->reset('editingId', 'approvalNo', 'remarks', 'type', 'contractorId', 'country', 'approvedCount', 'approvedAt', 'expiresAt');
+        $this->reset('editingId', 'approvalNo', 'remarks', 'type', 'contractorId', 'contractorSearch', 'country', 'approvedCount', 'approvedAt', 'expiresAt');
         $this->resetValidation();
         unset($this->editing);
         Flux::modal('quota-form')->show();

@@ -139,6 +139,30 @@ class LocalTransferTest extends TestCase
             ->set('workerSearch', 'hari')->assertSee('Hari Magar')->assertDontSee('Ram Bahadur Rai');
     }
 
+    public function test_workers_tab_pages_through_every_worker_newest_transfer_first(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $this->transfer($bina, $mega, [$this->worker($bina, 'Worker 01B'), $this->worker($bina, 'Worker 01A')], daysAgo: 1);
+        foreach (range(2, 17) as $day) {
+            $this->transfer($bina, $mega, [$this->worker($bina, sprintf('Worker %02d', $day))], status: $day >= 16 ? 'completed' : 'requested', daysAgo: $day);
+        }
+        $names = fn ($list) => collect($list->instance()->transferWorkers->items())->map(fn ($row) => $row->worker->name)->all();
+
+        $list = Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'workers'])->test(Index::class);
+
+        $this->assertSame(18, $list->instance()->transferWorkers->total());
+        $this->assertSame([
+            'Worker 01A', 'Worker 01B', 'Worker 02', 'Worker 03', 'Worker 04', 'Worker 05', 'Worker 06', 'Worker 07',
+            'Worker 08', 'Worker 09', 'Worker 10', 'Worker 11', 'Worker 12', 'Worker 13', 'Worker 14',
+        ], $names($list));
+        $list->call('nextPage', 'workersPage');
+        $this->assertSame(['Worker 15', 'Worker 16', 'Worker 17'], $names($list));
+        $list->set('workerStatus', 'completed');
+        $this->assertSame(['Worker 16', 'Worker 17'], $names($list));
+        $this->assertSame(2, $list->instance()->transferWorkers->total());
+    }
+
     public function test_activity_tab_shows_what_happened_to_transfers_newest_first(): void
     {
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
@@ -152,6 +176,9 @@ class LocalTransferTest extends TestCase
             ->assertSeeInOrder(['Transferred', '1 worker moved.', 'Approved', 'Quota checked.', 'Datuk Hamid', 'Requested', '1 worker · Project ended.']);
 
         $page->set('event', 'approved')->assertSee('Quota checked.')->assertDontSee('1 worker moved.');
+
+        // A search finds events by the person who acted
+        $page->set('event', '')->set('activitySearch', 'datuk')->assertSee('Quota checked.')->assertDontSee(['1 worker moved.', '1 worker · Project ended.']);
     }
 
     public function test_a_new_transfer_checks_the_contractors_and_workers(): void
@@ -321,6 +348,25 @@ class LocalTransferTest extends TestCase
             'contract_no' => 'OSC-2606-00001', 'contractor_id' => $contractor->id, 'worker_id' => $worker->id, 'period_months' => 12,
             'starts_at' => today()->subMonths($monthsAgo), 'ends_at' => today()->subMonths($monthsAgo)->addYear()->subDay(),
         ]);
+    }
+
+    public function test_the_contractor_pickers_search_as_you_type_and_keep_the_one_chosen(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $this->worker($bina, 'Ram Bahadur Rai');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $cahaya = $this->contractor('Cahaya Timur Bhd.');
+
+        $form = Livewire::actingAs($this->staff())->test(Create::class)->set('fromId', (string) $bina->id)
+            ->set('toSearch', 'cahaya');
+        $this->assertSame([$cahaya->id], $form->instance()->toOptions->pluck('id')->all());
+
+        // Searching again keeps the contractor already chosen in the list, first
+        $form->set('toId', (string) $mega->id)->set('toSearch', 'cahaya');
+        $this->assertSame([$mega->id, $cahaya->id], $form->instance()->toOptions->pluck('id')->all());
+
+        // Only contractors with active workers to move are offered as the sender
+        $this->assertSame([$bina->id], $form->set('fromSearch', 'bhd')->instance()->fromOptions->pluck('id')->all());
     }
 
     public function test_workers_go_back_to_clab_and_on_from_clab_to_a_new_contractor(): void

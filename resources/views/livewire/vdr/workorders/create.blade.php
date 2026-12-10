@@ -17,7 +17,11 @@
         <flux:card size="sm">
             <flux:heading>Workorder</flux:heading>
             <div class="form-grid card-form">
-                <flux:select wire:model.live="contractorId" variant="listbox" searchable label="Contractor" description:trailing="Only active contractors can bring in workers." placeholder="Choose the contractor" class="span-2">
+                <flux:select wire:model.live="contractorId" variant="combobox" :filter="false" label="Contractor" description:trailing="Only active contractors can bring in workers." placeholder="Search name or CLAB ID" class="span-2">
+                    <x-slot name="input">
+                        <flux:select.input wire:model.live.debounce.300ms="contractorSearch" />
+                    </x-slot>
+
                     @foreach ($this->contractorOptions as $option)
                         <flux:select.option :value="(string) $option->id" wire:key="contractor-{{ $option->id }}">{{ $option->name }} · {{ $option->clab_id }}</flux:select.option>
                     @endforeach

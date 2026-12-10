@@ -282,7 +282,7 @@
                                 <flux:table.cell>
                                     <flux:badge size="sm" :color="$worker->biodata_type === 'own' ? 'blue' : 'teal'" inset="top bottom">{{ $worker->biodataTypeLabel() }}</flux:badge>
                                 </flux:table.cell>
-                                <flux:table.cell>{{ $worker->recruiter }}</flux:table.cell>
+                                <flux:table.cell>{{ $worker->recruiter->name }}</flux:table.cell>
                                 <flux:table.cell>{{ $worker->fwcms_ref ?? '—' }}</flux:table.cell>
                                 <flux:table.cell>{{ $worker->quota_approval_no ?? '—' }}</flux:table.cell>
                                 <flux:table.cell>{{ $worker->cv_receipt_no ?? '—' }}</flux:table.cell>

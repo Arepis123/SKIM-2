@@ -396,6 +396,11 @@ class Worker extends Model
         return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
+    public function recruiter(): BelongsTo
+    {
+        return $this->belongsTo(Recruiter::class);
+    }
+
     public function specialPasses(): HasMany
     {
         return $this->hasMany(SpecialPass::class);

@@ -3,6 +3,7 @@
 namespace App\Livewire\Concerns;
 
 use App\Models\LocalTransfer;
+use App\Support\Turnaround;
 use Livewire\Attributes\Computed;
 
 /**
@@ -11,22 +12,29 @@ use Livewire\Attributes\Computed;
  */
 trait LocalTransferFigures
 {
-    /** The stat strip: open transfers, workers moved lately and how long a transfer takes. */
+    /**
+     * The stat strip: open transfers, workers moved lately and how long a transfer takes, counted in the database.
+     *
+     * @return array{requested: array{count: int, workers: int}, approved: array{count: int, workers: int}, overdue: int, moved: int, moved_transfers: int, turnaround: ?int}
+     */
     #[Computed]
     public function stats(): array
     {
-        $open = LocalTransfer::open()->get(['status', 'workers_count', 'submitted_at']);
-        $recent = LocalTransfer::where('status', 'completed')->whereDate('completed_at', '>=', today()->subDays(29))->get(['workers_count']);
-        $turnaround = LocalTransfer::where('status', 'completed')->whereDate('completed_at', '>=', today()->subDays(89))->get(['submitted_at', 'completed_at'])
-            ->avg(fn ($t) => $t->submitted_at->diffInDays($t->completed_at));
+        $open = LocalTransfer::open()->toBase()
+            ->selectRaw('status, count(*) as transfers, sum(workers_count) as workers, sum(case when submitted_at < ? then 1 else 0 end) as overdue',
+                [today()->subDays(LocalTransfer::OVERDUE_AFTER)])
+            ->groupBy('status')->get()->keyBy('status');
+        $recent = LocalTransfer::where('status', 'completed')->whereDate('completed_at', '>=', today()->subDays(29))->toBase()
+            ->selectRaw('count(*) as transfers, sum(workers_count) as workers')->first();
+        $waiting = fn (string $status) => ['count' => (int) ($open[$status]->transfers ?? 0), 'workers' => (int) ($open[$status]->workers ?? 0)];
 
         return [
-            'requested' => $open->where('status', 'requested'),
-            'approved' => $open->where('status', 'approved'),
-            'overdue' => $open->filter(fn ($t) => $t->submitted_at->diffInDays(today()) > LocalTransfer::OVERDUE_AFTER)->count(),
-            'moved' => (int) $recent->sum('workers_count'),
-            'moved_transfers' => $recent->count(),
-            'turnaround' => $turnaround === null ? null : (int) round($turnaround),
+            'requested' => $waiting('requested'),
+            'approved' => $waiting('approved'),
+            'overdue' => (int) $open->sum('overdue'),
+            'moved' => (int) $recent->workers,
+            'moved_transfers' => (int) $recent->transfers,
+            'turnaround' => Turnaround::averageDays(LocalTransfer::where('status', 'completed')->whereDate('completed_at', '>=', today()->subDays(89))),
         ];
     }
 

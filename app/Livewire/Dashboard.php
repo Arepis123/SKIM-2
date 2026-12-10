@@ -6,8 +6,12 @@ use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\PermitRenewal;
 use App\Models\VdrBatch;
+use App\Models\VdrBatchWorker;
 use App\Models\Worker;
-use Illuminate\Database\Eloquent\Builder;
+use App\Support\Turnaround;
+use Carbon\CarbonInterface;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
@@ -64,22 +68,59 @@ class Dashboard extends Component
     }
 
     /**
-     * An operation's applications, each with its workers_count. A VDR batch counts its workers from its
-     * workers list, leaving out those who did not turn up on arrival (PTM).
+     * Workers whose application finished between $from and $to, per day they finished (day => workers), counted in
+     * the database. A VDR batch counts the workers on its list who turned up on arrival (not PTM).
+     *
+     * @return Collection<string, int>
      */
-    private function applications(string $key): Builder
+    private function completedWorkersByDay(string $key, CarbonInterface $from, CarbonInterface $to): Collection
     {
-        return $key === 'vdr'
-            ? VdrBatch::withCount(['workers as workers_count' => fn (Builder $q) => $q->where('is_ptm', false)])
-            : self::OPERATIONS[$key]['model']::query();
+        $between = [$from->toDateString(), $to->toDateString()];
+
+        $query = $key === 'vdr'
+            ? VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
+                ->where('vdr_batch_workers.is_ptm', false)->where('vdr_batches.status', 'completed')
+                ->whereBetween('vdr_batches.completed_at', $between)
+                ->selectRaw('vdr_batches.completed_at as day, count(*) as workers')->groupBy('vdr_batches.completed_at')
+            : self::OPERATIONS[$key]['model']::where('status', 'completed')->whereBetween('completed_at', $between)
+                ->selectRaw('completed_at as day, sum(workers_count) as workers')->groupBy('completed_at');
+
+        return $query->toBase()->pluck('workers', 'day')->map(fn ($workers) => (int) $workers);
     }
 
     /** Workers whose application finished within [from, to]. */
     private function completedWorkers(string $key, array $period): int
     {
-        return (int) $this->applications($key)->where('status', 'completed')
-            ->whereBetween('completed_at', [$period[0]->toDateString(), $period[1]->toDateString()])
-            ->get()->sum('workers_count');
+        return $this->completedWorkersByDay($key, $period[0], $period[1])->sum();
+    }
+
+    /**
+     * An operation's open applications per stage (status), counted in the database: applications, their workers,
+     * how many are past the overdue target and when the oldest was submitted.
+     *
+     * @return Collection<string, object{applications: int, workers: int, overdue: int, oldest: string}>
+     */
+    private function openByStage(string $key): Collection
+    {
+        $model = self::OPERATIONS[$key]['model'];
+        $overdueBefore = today()->subDays(self::OPERATIONS[$key]['overdue_after']);
+        $stages = $model::open()->toBase()
+            ->selectRaw('status, count(*) as applications, min(submitted_at) as oldest, sum(case when submitted_at < ? then 1 else 0 end) as overdue', [$overdueBefore])
+            ->groupBy('status')->get()->keyBy('status');
+
+        // A VDR batch's workers are counted from its list (those who turned up); the other two keep a count.
+        $workers = $key === 'vdr'
+            ? VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
+                ->whereNotIn('vdr_batches.status', VdrBatch::ENDED_STAGES)->where('vdr_batch_workers.is_ptm', false)
+                ->selectRaw('vdr_batches.status, count(*) as workers')->groupBy('vdr_batches.status')->toBase()->pluck('workers', 'status')
+            : $model::open()->selectRaw('status, sum(workers_count) as workers')->groupBy('status')->toBase()->pluck('workers', 'status');
+
+        return $stages->map(fn (object $stage) => (object) [
+            'applications' => (int) $stage->applications,
+            'workers' => (int) ($workers[$stage->status] ?? 0),
+            'overdue' => (int) $stage->overdue,
+            'oldest' => $stage->oldest,
+        ]);
     }
 
     /** Headline numbers, each compared with the previous period of the same length. */
@@ -120,11 +161,9 @@ class Dashboard extends Component
         }
 
         foreach (array_keys(self::OPERATIONS) as $key) {
-            $this->applications($key)->where('status', 'completed')->whereBetween('completed_at', [$start->toDateString(), $end->toDateString()])
-                ->get(['completed_at', 'workers_count'])
-                ->each(function ($a) use (&$rows, $key) {
-                    $rows[$a->completed_at->format('Y-m')][$key] += $a->workers_count;
-                });
+            foreach ($this->completedWorkersByDay($key, $start, $end) as $day => $workers) {
+                $rows[substr($day, 0, 7)][$key] += $workers;
+            }
         }
 
         return array_values($rows);
@@ -138,29 +177,28 @@ class Dashboard extends Component
 
         return collect(self::OPERATIONS)->map(function (array $op, string $key) use ($now) {
             $model = $op['model'];
-            $open = $this->applications($key)->open()->get(['status', 'workers_count', 'submitted_at']);
-            $done = $model::where('status', 'completed')->whereBetween('completed_at', [$now[0]->toDateString(), $now[1]->toDateString()])->get(['submitted_at', 'completed_at']);
+            $open = $this->openByStage($key);
+            $done = $model::where('status', 'completed')->whereBetween('completed_at', [$now[0]->toDateString(), $now[1]->toDateString()]);
 
             $stages = [];
             foreach ($model::openStages() as $stage) {
-                $inStage = $open->where('status', $stage);
                 $stages[] = [
                     'label' => $model::STAGES[$stage]['label'],
-                    'applications' => $inStage->count(),
-                    'workers' => (int) $inStage->sum('workers_count'),
+                    'applications' => $open[$stage]->applications ?? 0,
+                    'workers' => $open[$stage]->workers ?? 0,
                 ];
             }
 
-            $ages = $open->map(fn ($a) => (int) $a->submitted_at->diffInDays(today()));
+            $oldest = $open->pluck('oldest')->filter()->min();
 
             return [
                 ...$op,
-                'open' => $open->count(),
-                'open_workers' => (int) $open->sum('workers_count'),
+                'open' => $open->sum('applications'),
+                'open_workers' => $open->sum('workers'),
                 'stages' => $stages,
-                'overdue' => $ages->filter(fn ($age) => $age > $op['overdue_after'])->count(),
-                'oldest' => $ages->max(),
-                'turnaround' => $done->isEmpty() ? null : (int) round($done->avg(fn ($a) => $a->submitted_at->diffInDays($a->completed_at))),
+                'overdue' => $open->sum('overdue'),
+                'oldest' => $oldest ? (int) Carbon::parse($oldest)->startOfDay()->diffInDays(today()) : null,
+                'turnaround' => Turnaround::averageDays($done),
             ];
         })->all();
     }
@@ -221,12 +259,12 @@ class Dashboard extends Component
         ])->all();
     }
 
-    /** Registered contractors (active or suspended) with the most active workers. */
+    /** Registered contractors (active or suspended) with the most active workers, counted once per contractor. */
     #[Computed]
     public function topContractors()
     {
-        return Contractor::whereIn('status', ['active', 'suspended'])->withCount(['workerRecords as active_workers' => fn ($q) => $q->where('status', 'active')])
-            ->orderByDesc('active_workers')->orderBy('name')->limit(5)->get();
+        return Contractor::whereIn('contractors.status', ['active', 'suspended'])->withActiveWorkerCount()
+            ->orderByDesc('active_workers')->orderBy('contractors.name')->orderBy('contractors.id')->limit(5)->get();
     }
 
     public function greeting(): string

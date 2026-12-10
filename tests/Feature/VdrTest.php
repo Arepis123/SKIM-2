@@ -15,6 +15,7 @@ use App\Livewire\Vdr\Workorders\Show as WorkorderShow;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
+use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrBiodata;
@@ -74,14 +75,14 @@ class VdrTest extends TestCase
         return $workorder;
     }
 
-    private function biodata(string $name, string $type = 'clab', ?Contractor $contractor = null, string $country = 'Indonesia'): VdrBiodata
+    private function biodata(string $name, string $type = 'clab', ?Contractor $contractor = null, string $country = 'Indonesia', string $recruiter = 'PT Cahaya Karya Nusantara'): VdrBiodata
     {
         static $n = 0;
         $n++;
 
         return VdrBiodata::create([
             'reference_no' => sprintf('BIO-26-%05d', $n), 'type' => $type, 'contractor_id' => $contractor?->id, 'name' => $name,
-            'passport_no' => sprintf('C%07d', $n), 'nationality' => $country, 'recruiter' => 'PT Cahaya Karya Nusantara', 'received_at' => today()->subWeek(),
+            'passport_no' => sprintf('C%07d', $n), 'nationality' => $country, 'recruiter_id' => Recruiter::named($recruiter, $country)->id, 'received_at' => today()->subWeek(),
         ]);
     }
 
@@ -232,7 +233,7 @@ class VdrTest extends TestCase
         $other = $this->contractor('Tiang Utama Bhd.');
         $workorder = $this->workorder($contractor);
         $own = $this->biodata('Agus Alwi', 'own', $contractor);
-        $clab = $this->biodata('Budi Santoso');
+        $clab = $this->biodata('Budi Santoso', recruiter: 'PT Mitra Tenaga Sejahtera');
         $othersOwn = $this->biodata('Dedi Riyadi', 'own', $other);
         $nepali = $this->biodata('Hari Thapa', country: 'Nepal');
         $taken = $this->biodata('Joko Susilo');
@@ -243,6 +244,10 @@ class VdrTest extends TestCase
             ->assertSee(['Agus Alwi', 'Budi Santoso'])
             ->assertDontSee(['Dedi Riyadi', 'Hari Thapa', 'Joko Susilo']);
 
+        // Candidates can be found by their recruiter's name
+        $page->set('biodataSearch', 'Mitra Tenaga')->assertSee(['Budi Santoso', 'PT Mitra Tenaga Sejahtera'])->assertDontSee('Agus Alwi')
+            ->set('biodataSearch', '');
+
         foreach ([$othersOwn, $nepali, $taken] as $candidate) {
             $page->set('biodataIds', [(string) $candidate->id])->call('submit')->assertHasErrors(['biodataIds.0' => 'in']);
         }
@@ -251,6 +256,23 @@ class VdrTest extends TestCase
         // Another country: the choice starts again
         $page->set('biodataIds', [(string) $own->id, (string) $clab->id])->set('country', 'Nepal')
             ->assertSet('biodataIds', [])->assertSee('Hari Thapa')->assertDontSee('Agus Alwi');
+    }
+
+    public function test_a_country_with_many_candidates_lists_fifty_at_a_time(): void
+    {
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'));
+        foreach (range(1, 51) as $i) {
+            $this->biodata(sprintf('Candidate %02d', $i));
+        }
+
+        $page = Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
+            ->set('country', 'Indonesia')
+            ->assertSee(['Candidate 01', 'Candidate 50', 'Showing 50 of 51 candidates.'])->assertDontSee('Candidate 51')
+            ->call('showMoreCandidates')
+            ->assertSee('Candidate 51')->assertDontSee('Showing 50 of 51');
+
+        // A new search starts from the top again
+        $page->set('biodataSearch', 'Candidate')->assertSet('candidatesShown', 50)->assertDontSee('Candidate 51');
     }
 
     public function test_a_replacement_batch_needs_its_date_and_reason(): void
@@ -699,7 +721,7 @@ class VdrTest extends TestCase
         $this->assertSame(
             ['male', '1990-05-01', 'Medan', 'Pematang Siantar', '2033-06-13', 'Jl. Melati No. 7, RT.04/RW.017, Medan', 'Sri Alwi', 'Wife', 'GW', '1700.00', 'PT Cahaya Karya Nusantara'],
             [$worker->gender, $worker->date_of_birth->toDateString(), $worker->place_of_birth, $worker->passport_issue_place, $worker->passport_expires_at->toDateString(), $worker->home_address,
-                $worker->next_of_kin_name, $worker->next_of_kin_relationship, $worker->work_trade, $worker->salary, $worker->recruiter]);
+                $worker->next_of_kin_name, $worker->next_of_kin_relationship, $worker->work_trade, $worker->salary, $worker->recruiter?->name]);
         $this->assertSame(
             ['clab', 'Indonesia', 'KDN/21001/QB2610000', 'BPA/FWCMS/RDAW1000000001', '26CV0000001', today()->addMonths(3)->toDateString(), today()->subDays(12)->toDateString()],
             [$worker->biodata_type, $worker->source_country, $worker->quota_approval_no, $worker->fwcms_ref, $worker->cv_receipt_no, $worker->cv_expires_at->toDateString(), $worker->cv_fee_paid_at->toDateString()]);
@@ -759,13 +781,13 @@ class VdrTest extends TestCase
         $batch = $this->batch($workorder, [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso')], 'approved');
         $this->actingAs($this->staff());
 
-        $this->get(route('vdr.batches.letter', [$batch, 'lampiran-a']))->assertOk()->assertSeeInOrder(['Lampiran A', 'Mmiit Resources', 'Agus Alwi', 'Budi Santoso']);
+        $this->get(route('vdr.batches.letter', [$batch, 'lampiran-a']))->assertOk()->assertSeeInOrder(['Lampiran A', 'Mmiit Resources', 'Agus Alwi', 'PT Cahaya Karya Nusantara', 'Budi Santoso']);
         $this->get(route('vdr.batches.letter', [$batch, 'insurance']))->assertNotFound();
         $this->get(route('vdr.batches.letter', [$batch, 'handover']))->assertNotFound();
         $this->get(route('vdr.batches.letter', [$batch, 'unknown']))->assertNotFound();
 
         $csv = $this->get(route('vdr.batches.lampiran-a-excel', $batch))->assertOk()->assertDownload("lampiran-a-batch-{$batch->batch_no}.csv")->streamedContent();
-        $this->assertStringContainsString('"Agus Alwi",'.$batch->workers[0]->passport_no.',Indonesia', $csv);
+        $this->assertStringContainsString('"Agus Alwi",'.$batch->workers[0]->passport_no.',Indonesia,M,,,"PT Cahaya Karya Nusantara",CLAB,', $csv);
 
         // Handed over: the workers who came are handed over; the one who did not turn up is named as not handed over
         $batch->update(['status' => 'handed_over', 'visa_approved_at' => today()->subMonth(), 'arrived_at' => today()->subWeeks(2), 'handed_over_at' => today()->subWeek()]);
@@ -811,6 +833,20 @@ class VdrTest extends TestCase
         $this->get(route('vdr.quotas.index', ['state' => 'used_up']))->assertOk()->assertSee('No quotas found');
 
         $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('vdr.quotas.index'))->assertForbidden();
+    }
+
+    public function test_the_quota_page_adds_up_the_places_left_in_valid_quotas_of_each_kind(): void
+    {
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 5);
+        $workorder->act446Quota()->create(['approval_no' => 'JTKSM/446/26/01234', 'approved_count' => 4, 'approved_at' => today()->subMonth(), 'expires_at' => today()->addMonths(6)]);
+        $clab = $this->clabQuota(10);
+        $this->clabQuota(3);
+        $this->clabQuota(7, ['expires_at' => today()->subDay()]);
+        $this->batch($workorder, [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso')], 'submitted', ['clab_quota_id' => $clab->id]);
+
+        $stats = Livewire::actingAs($this->staff())->test(QuotaIndex::class)->instance()->stats;
+
+        $this->assertSame(['clab' => 11, 'clabQuotas' => 2, 'client' => 3, 'clientQuotas' => 1, 'act446' => 2, 'act446Quotas' => 1, 'expiring' => 0], $stats);
     }
 
     public function test_staff_add_clab_quotas_and_correct_any_quota_but_never_below_the_places_used(): void

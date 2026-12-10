@@ -30,6 +30,11 @@ class VdrBatchWorker extends Model
         return $this->belongsTo(VdrBiodata::class, 'vdr_biodata_id');
     }
 
+    public function recruiter(): BelongsTo
+    {
+        return $this->belongsTo(Recruiter::class);
+    }
+
     /** The worker in Labour they became at handover. */
     public function labourWorker(): BelongsTo
     {
@@ -60,7 +65,7 @@ class VdrBatchWorker extends Model
             'next_of_kin_relationship' => $biodata?->next_of_kin_relationship,
             'salary' => $biodata?->salary,
             'work_trade' => $biodata?->trade,
-            'recruiter' => $this->recruiter,
+            'recruiter_id' => $this->recruiter_id,
             'biodata_type' => $this->biodata_type,
             'source_country' => $this->batch->country,
             'quota_approval_no' => $this->quota_approval_no,

@@ -5,10 +5,12 @@ namespace App\Livewire\Labour;
 use App\Livewire\Concerns\ViewOnlyForManagement;
 use App\Models\Contractor;
 use App\Models\RecentView;
+use App\Models\Recruiter;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
 use Carbon\CarbonInterface;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -48,7 +50,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
         'bank' => ['title' => 'Bank and contributions', 'fields' => ['bank_name', 'bank_account_no', 'bank_draft_no', 'socso_no', 'kwsp_no']],
         'skill' => ['title' => 'Trade and skill', 'fields' => ['work_trade', 'scc_accredited_at', 'scc_ref_no']],
         'green_card' => ['title' => 'CIDB Green Card', 'fields' => ['green_card_no', 'green_card_expires_at', 'biometric_registered']],
-        'employment' => ['title' => 'Current employment', 'fields' => ['type', 'contract_expires_at', 'salary', 'recruiter', 'person_in_charge', 'jtk_submitted', 'jtk_reference_no']],
+        'employment' => ['title' => 'Current employment', 'fields' => ['type', 'contract_expires_at', 'salary', 'recruiter_id', 'person_in_charge', 'jtk_submitted', 'jtk_reference_no']],
     ];
 
     /** Field labels, shared by the edit modal and its validation messages. */
@@ -63,7 +65,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
         'bank_name' => 'Bank', 'bank_account_no' => 'Account no.', 'bank_draft_no' => 'Bank draft no.', 'socso_no' => 'SOCSO no.', 'kwsp_no' => 'KWSP no.',
         'work_trade' => 'Work trade', 'scc_accredited_at' => 'Date accredited', 'scc_ref_no' => 'Certificate ref. no.',
         'green_card_no' => 'Card no.', 'green_card_expires_at' => 'Expiry', 'biometric_registered' => 'Biometric registered',
-        'type' => 'Worker type', 'contract_expires_at' => 'Contract expiry', 'salary' => 'Salary (RM)', 'recruiter' => 'Recruiter',
+        'type' => 'Worker type', 'contract_expires_at' => 'Contract expiry', 'salary' => 'Salary (RM)', 'recruiter_id' => 'Recruiter',
         'person_in_charge' => 'Person in charge (CLAB)', 'jtk_submitted' => 'Submitted to JTK', 'jtk_reference_no' => 'JTK reference no.',
     ];
 
@@ -189,7 +191,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
                 'form.type' => ['required', Rule::in(array_keys(Worker::TYPES))],
                 'form.contract_expires_at' => $date,
                 'form.salary' => ['nullable', 'numeric', 'min:0', 'max:99999'],
-                'form.recruiter' => $text, 'form.person_in_charge' => $text,
+                'form.recruiter_id' => ['nullable', Rule::exists('recruiters', 'id')], 'form.person_in_charge' => $text,
                 'form.jtk_submitted' => ['boolean'],
                 'form.jtk_reference_no' => ['nullable', 'string', 'max:40', 'required_if:form.jtk_submitted,true'],
             ],
@@ -530,6 +532,12 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
         return $this->worker->leaveApplications()->get();
     }
 
+    /** Recruiters to choose from when editing the employment terms, by name. */
+    public function recruiterOptions(): Collection
+    {
+        return Recruiter::orderBy('name')->get();
+    }
+
     /** "Valid", "Expiring" or "Expired", with its tone, for a stat in the strip. */
     public static function validity($date): array
     {
@@ -544,7 +552,7 @@ class WorkerDetails extends Component implements ViewOnlyForManagement
 
     public function render()
     {
-        $this->worker->load('employments.contractor', 'employments.localTransfer', 'contracts.contractor', 'contracts.localTransfer', 'contracts.batch', 'vdrBatchWorker.batch.workorder', 'statusChanges', 'leaveApplications', 'documents', 'photo');
+        $this->worker->load('employments.contractor', 'employments.localTransfer', 'contracts.contractor', 'contracts.localTransfer', 'contracts.batch', 'vdrBatchWorker.batch.workorder', 'recruiter', 'statusChanges', 'leaveApplications', 'documents', 'photo');
 
         return view('livewire.labour.worker-details')->title($this->worker->name);
     }

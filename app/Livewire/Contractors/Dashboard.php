@@ -83,8 +83,8 @@ class Dashboard extends Component
     #[Computed]
     public function largestRows(): array
     {
-        return Contractor::withCount(['workerRecords as active_workers' => fn ($q) => $q->where('status', 'active')])
-            ->orderByDesc('active_workers')->orderBy('name')->limit(7)->get()
+        return Contractor::withActiveWorkerCount()
+            ->orderByDesc('active_workers')->orderBy('contractors.name')->orderBy('contractors.id')->limit(7)->get()
             ->map(fn (Contractor $contractor): array => [
                 'label' => $contractor->name,
                 'count' => (int) $contractor->active_workers,
