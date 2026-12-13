@@ -68,7 +68,7 @@
 
         <div>
             <flux:text>Recruiter</flux:text>
-            <flux:heading>{{ $worker->recruiter ?? '—' }}</flux:heading>
+            <flux:heading>{{ $worker->recruiter?->name ?? '—' }}</flux:heading>
         </div>
 
         <div>

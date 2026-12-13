@@ -34,6 +34,11 @@ class VdrBiodata extends Model
         return $this->belongsTo(Contractor::class);
     }
 
+    public function recruiter(): BelongsTo
+    {
+        return $this->belongsTo(Recruiter::class);
+    }
+
     /** The batch worker made from this biodata, once applied for. */
     public function batchWorker(): HasOne
     {

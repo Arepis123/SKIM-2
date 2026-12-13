@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -436,5 +437,60 @@ class LocalTransfer extends Model
         };
 
         return $at->format('Y-m-d H:i:s').$event['step'];
+    }
+
+    /**
+     * Every transfer's events as rows (transfer_id, type, day, time, step), built in the database so a page of the
+     * activity can be read without loading every transfer. Sorting by day, time and step, newest first, gives the
+     * order of eventSortKey(). Only $event's rows when it is an EVENTS key; a search matches the reference, either
+     * contractor, the person and the event's note. Each kind of event joins only the tables it reads: the latest
+     * approval request for the request and the decision, the contractors and people only to search them.
+     */
+    public static function eventRows(string $event = '', string $term = ''): QueryBuilder
+    {
+        $latestRequests = ApprovalRequest::where('subject_type', 'local_transfer')
+            ->selectRaw('subject_id, max(id) as id')->groupBy('subject_id')->toBase();
+        $searching = $term !== '';
+
+        $branch = function (string $type, string $day, string $time, int $step, array $searchable, bool $fromRequest = false) use ($latestRequests, $term, $searching): QueryBuilder {
+            $query = DB::table('local_transfers as t')
+                ->when($fromRequest, fn (QueryBuilder $q) => $q
+                    ->leftJoinSub($latestRequests, 'latest', 'latest.subject_id', '=', 't.id')
+                    ->leftJoin('approval_requests as ar', 'ar.id', '=', 'latest.id'))
+                ->selectRaw("t.id as transfer_id, {$type} as type, date({$day}) as day, {$time} as time, {$step} as step");
+
+            if ($searching) {
+                $query->join('contractors as fc', 'fc.id', '=', 't.from_contractor_id')
+                    ->join('contractors as tc', 'tc.id', '=', 't.to_contractor_id')
+                    ->where(fn (QueryBuilder $q) => collect(['t.reference_no', 'fc.name', 'tc.name', ...$searchable])
+                        ->each(fn (string $column) => $q->orWhere($column, 'like', "%{$term}%")));
+            }
+
+            return $query;
+        };
+
+        $branches = [
+            'requested' => fn () => $branch("'requested'", 'coalesce(ar.requested_at, t.submitted_at)',
+                "case when ar.id is null then time('00:00:00') else time(ar.requested_at) end", 1, ['requester.name', 't.reason'], fromRequest: true)
+                ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as requester', 'requester.id', '=', 'ar.requested_by')),
+            'decided' => fn () => $branch('ar.status', 'ar.decided_at', 'time(ar.decided_at)', 2, ['decider.name', 'ar.decision_note'], fromRequest: true)
+                ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as decider', 'decider.id', '=', 'ar.decided_by'))
+                ->whereIn('ar.status', isset(self::EVENTS[$event]) && in_array($event, ['approved', 'rejected'], true) ? [$event] : ['approved', 'rejected']),
+            'contract' => fn () => $branch("'contract'", 't.contract_generated_at', 'time(t.contract_generated_at)', 3, ['t.contract_generated_by', 't.contract_no'])
+                ->whereNotNull('t.contract_generated_at'),
+            'transferred' => fn () => $branch("'transferred'", 't.completed_at', "time('23:59:59')", 4, ['t.completed_by'])
+                ->where('t.status', 'completed'),
+            'cancelled' => fn () => $branch("'cancelled'", 't.cancelled_at', 'time(t.cancelled_at)', 4, ['t.cancelled_by', 't.cancel_reason'])
+                ->where('t.status', 'cancelled'),
+        ];
+
+        $wanted = match (true) {
+            ! isset(self::EVENTS[$event]) => array_keys($branches),
+            in_array($event, ['approved', 'rejected'], true) => ['decided'],
+            default => [$event],
+        };
+
+        return collect($wanted)->map(fn (string $key) => $branches[$key]())
+            ->reduce(fn (?QueryBuilder $union, QueryBuilder $query) => $union ? $union->unionAll($query) : $query);
     }
 }

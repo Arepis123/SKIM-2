@@ -90,6 +90,22 @@ class VdrQuota extends Model
         };
     }
 
+    /**
+     * Valid quotas with places left (state 'open') of each kind: how many, and their places left added up in the
+     * database.
+     *
+     * @return array<string, array{quotas: int, places: int}>
+     */
+    public static function openByKind(): array
+    {
+        return static::inState('open')->toBase()
+            ->selectRaw('vdr_quotas.kind, count(*) as quotas, sum(vdr_quotas.approved_count - '.self::USED_SQL.') as places')
+            ->groupBy('vdr_quotas.kind')
+            ->get()
+            ->mapWithKeys(fn (object $row) => [$row->kind => ['quotas' => (int) $row->quotas, 'places' => (int) $row->places]])
+            ->all();
+    }
+
     /** With the number of places used, as used_count (see used()). */
     public function scopeWithUsed(Builder $query): Builder
     {

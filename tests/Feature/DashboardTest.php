@@ -6,6 +6,7 @@ use App\Livewire\Dashboard;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\PermitRenewal;
+use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrWorkorder;
@@ -35,6 +36,17 @@ class DashboardTest extends TestCase
         return User::factory()->create(['name' => 'Siti Management', 'role' => User::ROLE_MANAGEMENT]);
     }
 
+    /** A completed PLKS renewal: $renewed permits renewed by JIM, of $renewed + $notRenewed workers. */
+    private function completedRenewal(Contractor $contractor, int $renewed, int $submittedDaysAgo, int $completedDaysAgo, int $notRenewed = 0): PermitRenewal
+    {
+        return PermitRenewal::create([
+            'workorder_no' => PermitRenewal::nextWorkorderNo(today()), 'contractor_id' => $contractor->id, 'branch' => 'KL', 'status' => 'completed',
+            'submitted_at' => today()->subDays($submittedDaysAgo), 'completed_at' => today()->subDays($completedDaysAgo),
+            'person_in_charge' => 'Nurul', 'created_by' => 'Nurul', 'sender_name' => 'PIC', 'sender_phone' => '012',
+            'workers_count' => $renewed + $notRenewed, 'renewed_count' => $renewed,
+        ]);
+    }
+
     /** A VDR batch of $workers workers ($ptm of them did not turn up), registered $daysAgo days ago. */
     private function vdrBatch(Contractor $contractor, string $status, int $workers, int $ptm, int $daysAgo, ?int $completedDaysAgo = null): VdrBatch
     {
@@ -45,7 +57,7 @@ class DashboardTest extends TestCase
             'person_in_charge' => 'Nurul', 'sender_name' => 'PIC', 'sender_phone' => '012',
         ]);
         foreach (range(1, $workers) as $i) {
-            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter' => 'Agency', 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm]);
+            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter_id' => Recruiter::named('Agency')->id, 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm]);
         }
 
         return $batch;
@@ -63,7 +75,8 @@ class DashboardTest extends TestCase
         // A finished VDR batch counts the workers who came, not the one who did not turn up (PTM)
         $this->vdrBatch($a, 'completed', workers: 5, ptm: 1, daysAgo: 50, completedDaysAgo: 5);
         $this->vdrBatch($a, 'visa_approved', workers: 3, ptm: 0, daysAgo: 100);
-        PermitRenewal::create(['contractor_id' => $b->id, 'reference_no' => 'REN-1', 'workers_count' => 7, 'status' => 'completed', 'submitted_at' => today()->subDays(15), 'completed_at' => today()->subDays(3)]);
+        // A renewal counts the permits JIM renewed, not the worker JIM did not renew
+        $this->completedRenewal($b, renewed: 7, submittedDaysAgo: 15, completedDaysAgo: 3, notRenewed: 1);
         LocalTransfer::create(['from_contractor_id' => $a->id, 'to_contractor_id' => $b->id, 'reference_no' => 'LT-1', 'workers_count' => 2, 'status' => 'requested', 'submitted_at' => today()->subDay()]);
 
         $this->actingAs($this->management())->get(route('dashboard'))
@@ -84,8 +97,8 @@ class DashboardTest extends TestCase
     public function test_period_changes_the_headline_numbers_and_compares_with_the_previous_period(): void
     {
         $c = $this->contractor();
-        PermitRenewal::create(['contractor_id' => $c->id, 'reference_no' => 'REN-1', 'workers_count' => 10, 'status' => 'completed', 'submitted_at' => today()->subDays(20), 'completed_at' => today()->subDays(10)]);
-        PermitRenewal::create(['contractor_id' => $c->id, 'reference_no' => 'REN-2', 'workers_count' => 8, 'status' => 'completed', 'submitted_at' => today()->subDays(50), 'completed_at' => today()->subDays(40)]);
+        $this->completedRenewal($c, renewed: 10, submittedDaysAgo: 20, completedDaysAgo: 10);
+        $this->completedRenewal($c, renewed: 8, submittedDaysAgo: 50, completedDaysAgo: 40);
 
         $page = Livewire::actingAs($this->management())->test(Dashboard::class);
         $this->assertSame(10, $page->instance()->headline['renewal']['value']);

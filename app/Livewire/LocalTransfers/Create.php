@@ -2,6 +2,7 @@
 
 namespace App\Livewire\LocalTransfers;
 
+use App\Livewire\Concerns\SearchesContractors;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
@@ -26,9 +27,16 @@ use Livewire\Component;
 #[Title('New local transfer')]
 class Create extends Component
 {
+    use SearchesContractors;
+
     public string $fromId = '';
 
     public string $toId = '';
+
+    /** What is typed in the From and To pickers. */
+    public string $fromSearch = '';
+
+    public string $toSearch = '';
 
     /** "normal" or "outsource" (Worker::TYPES): which of the sending contractor's workers can be picked. */
     public string $workerType = '';
@@ -79,16 +87,18 @@ class Create extends Component
     #[Computed]
     public function fromOptions(): Collection
     {
-        return Contractor::includingClab()->whereHas('workerRecords', fn ($q) => $q->where('status', 'active'))
-            ->orderByRaw('clab_id = ? desc', [Contractor::CLAB_ID])->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return $this->contractorOptionsFor(
+            Contractor::includingClab()->whereIn('contractors.id', Worker::where('status', 'active')->select('contractor_id')),
+            $this->fromSearch, $this->fromId);
     }
 
     /** Only an active contractor can take workers. CLAB, first, takes workers back. */
     #[Computed]
     public function toOptions(): Collection
     {
-        return Contractor::includingClab()->where('status', 'active')->when($this->fromId, fn ($q) => $q->whereKeyNot((int) $this->fromId))
-            ->orderByRaw('clab_id = ? desc', [Contractor::CLAB_ID])->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return $this->contractorOptionsFor(
+            Contractor::includingClab()->where('status', 'active')->when($this->fromId, fn ($q) => $q->whereKeyNot((int) $this->fromId)),
+            $this->toSearch, $this->toId);
     }
 
     #[Computed]

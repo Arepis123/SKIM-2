@@ -44,7 +44,11 @@ class Menu
                     ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index'],
                 ]],
                 ['key' => 'g1g3', 'label' => 'G1G3', 'icon' => 'id-card', 'can' => 'staff'],
-                ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'refresh-cw', 'can' => 'staff'],
+                ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'repeat-2', 'can' => 'staff', 'children' => [
+                    ['key' => 'renewal-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'renewals.dashboard'],
+                    ['key' => 'plks-renewals', 'label' => 'PLKS renewal', 'icon' => 'repeat-2', 'route' => 'renewals.index',
+                        'current' => ['renewals.index', 'renewals.create', 'renewals.show']],
+                ]],
                 ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => 'staff'],
             ],
         ],

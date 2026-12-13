@@ -33,7 +33,7 @@
                     <td>{{ $worker->biodata?->gender ?? '—' }}</td>
                     <td>{{ $worker->biodata?->date_of_birth?->format('d M Y') ?? '—' }}</td>
                     <td>{{ $worker->biodata?->trade ?? '—' }}</td>
-                    <td>{{ $worker->recruiter }}</td>
+                    <td>{{ $worker->recruiter->name }}</td>
                     <td>{{ $worker->fwcms_ref ?? '—' }}</td>
                 </tr>
             @endforeach

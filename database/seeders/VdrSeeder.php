@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
+use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrApprovalStep;
 use App\Models\VdrBatch;
@@ -623,7 +624,7 @@ class VdrSeeder extends Seeder
                 'name' => $candidate->name,
                 'passport_no' => $candidate->passport_no,
                 'nationality' => $candidate->nationality,
-                'recruiter' => $candidate->recruiter,
+                'recruiter_id' => $candidate->recruiter_id,
                 'biodata_type' => $candidate->type,
                 'fwcms_ref' => $rank >= 2 ? sprintf('BPA/FWCMS/RDAW%010d', mt_rand(1000000000, 1999999999)) : null,
                 'cv_receipt_no' => $rank >= 3 ? sprintf('%s%07dG', $batch['at']->format('y'), mt_rand(1000000, 9999999)) : null,
@@ -1062,7 +1063,7 @@ class VdrSeeder extends Seeder
             'home_address' => WorkerProfileSeeder::homeAddress($country),
             'next_of_kin_name' => $this->pick(WorkerProfileSeeder::KIN[$country]).' '.Str::afterLast($name, ' '),
             'next_of_kin_relationship' => $this->pick(WorkerProfileSeeder::RELATIONSHIPS),
-            'recruiter' => $this->pick(self::RECRUITERS[$country]),
+            'recruiter_id' => Recruiter::named($this->pick(self::RECRUITERS[$country]), $country)->id,
             'trade' => $this->chance(55) ? 'GW' : $this->pick(array_keys(Worker::WORK_TRADES)),
             'salary' => $this->pick([1700, 1700, 1800, 1900, 2000]),
             'received_at' => $receivedAt,

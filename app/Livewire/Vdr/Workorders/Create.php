@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Vdr\Workorders;
 
+use App\Livewire\Concerns\SearchesContractors;
 use App\Models\Contractor;
 use App\Models\VdrLog;
 use App\Models\VdrWorkorder;
@@ -24,7 +25,12 @@ use Livewire\Component;
 #[Title('New workorder')]
 class Create extends Component
 {
+    use SearchesContractors;
+
     public string $contractorId = '';
+
+    /** What is typed in the contractor picker. */
+    public string $contractorSearch = '';
 
     /** "normal" or "outsource" (Worker::TYPES). */
     public string $workerType = '';
@@ -62,7 +68,7 @@ class Create extends Component
     #[Computed]
     public function contractorOptions(): Collection
     {
-        return Contractor::where('status', 'active')->orderBy('name')->get(['id', 'name', 'clab_id']);
+        return $this->contractorOptionsFor(Contractor::where('status', 'active'), $this->contractorSearch, $this->contractorId);
     }
 
     #[Computed]

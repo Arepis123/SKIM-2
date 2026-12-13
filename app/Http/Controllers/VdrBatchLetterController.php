@@ -18,7 +18,7 @@ class VdrBatchLetterController extends Controller
         abort_unless(isset(VdrBatch::LETTERS[$letter]) && $batch->hasLetter($letter), 404);
 
         return view('letters.vdr-'.$letter, [
-            'batch' => $batch->load('workorder.contractor', 'workorder.quota', 'workers.biodata', 'workers.labourWorker', 'clabQuota'),
+            'batch' => $batch->load('workorder.contractor', 'workorder.quota', 'workers.biodata', 'workers.recruiter', 'workers.labourWorker', 'clabQuota'),
             'letter' => VdrBatch::LETTERS[$letter],
         ]);
     }
@@ -27,7 +27,7 @@ class VdrBatchLetterController extends Controller
     public function lampiranAExcel(VdrBatch $batch): StreamedResponse
     {
         abort_unless($batch->hasLetter('lampiran-a'), 404);
-        $batch->load('workorder.contractor', 'workers.biodata');
+        $batch->load('workorder.contractor', 'workers.biodata', 'workers.recruiter');
 
         return response()->streamDownload(function () use ($batch) {
             $out = fopen('php://output', 'w');
@@ -35,7 +35,7 @@ class VdrBatchLetterController extends Controller
             foreach ($batch->workers as $i => $worker) {
                 fputcsv($out, [
                     $i + 1, $worker->name, $worker->passport_no, $worker->nationality, $worker->biodata?->gender,
-                    $worker->biodata?->date_of_birth?->format('d/m/Y'), $worker->biodata?->trade, $worker->recruiter,
+                    $worker->biodata?->date_of_birth?->format('d/m/Y'), $worker->biodata?->trade, $worker->recruiter->name,
                     $worker->biodataTypeLabel(), $worker->fwcms_ref, $worker->quota_approval_no,
                 ]);
             }

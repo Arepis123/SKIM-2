@@ -217,9 +217,13 @@
                     </flux:select>
 
                     @if ($type === 'case_to_case')
-                        <flux:select wire:model="contractorId" variant="listbox" searchable label="Contractor" placeholder="Choose a contractor">
+                        <flux:select wire:model="contractorId" variant="combobox" :filter="false" label="Contractor" placeholder="Search name or CLAB ID">
+                            <x-slot name="input">
+                                <flux:select.input wire:model.live.debounce.300ms="contractorSearch" />
+                            </x-slot>
+
                             @foreach ($this->contractorOptions as $option)
-                                <flux:select.option :value="$option->id">{{ $option->name }} · {{ $option->clab_id }}</flux:select.option>
+                                <flux:select.option :value="(string) $option->id" wire:key="quota-contractor-{{ $option->id }}">{{ $option->name }} · {{ $option->clab_id }}</flux:select.option>
                             @endforeach
                         </flux:select>
                     @else

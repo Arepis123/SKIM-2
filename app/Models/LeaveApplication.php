@@ -132,6 +132,24 @@ class LeaveApplication extends Model
         };
     }
 
+    /**
+     * How many applications show each status (see status()), worked out in the database.
+     *
+     * @return array<string, int>
+     */
+    public static function countsByShownStatus(): array
+    {
+        $shown = "case when status <> 'approved' then status when returned_at is not null then 'returned'"
+            ." when return_by < ? then 'overdue' when leave_from <= ? then 'on_leave' else 'approved' end";
+
+        return static::query()->toBase()
+            ->selectRaw($shown.' as shown, count(*) as total', [today(), today()])
+            ->groupBy('shown')
+            ->pluck('total', 'shown')
+            ->map(fn ($total) => (int) $total)
+            ->all();
+    }
+
     public function statusLabel(): string
     {
         return self::STATUSES[$this->status()]['label'];

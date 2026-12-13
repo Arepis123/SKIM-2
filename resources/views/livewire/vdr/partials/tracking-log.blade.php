@@ -1,4 +1,4 @@
-{{-- Tracking log (KeepsVdrLog): what happened, and notes to follow up. Needs $logs (newest first) and $what ("workorder" or "batch"). --}}
+{{-- Tracking log (KeepsVdrLog, KeepsRenewalLog): what happened, and notes to follow up. Needs $logs (newest first) and $what ("workorder", "batch" or "renewal"). --}}
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
@@ -55,7 +55,7 @@
     </flux:table>
 </flux:card>
 
-<flux:modal name="vdr-log-new" class="save-view-modal">
+<flux:modal name="tracking-log-new" class="save-view-modal">
     <form wire:submit="addLog" class="modal-form">
         <div>
             <flux:heading size="lg">New log</flux:heading>
@@ -73,7 +73,7 @@
     </form>
 </flux:modal>
 
-<flux:modal name="vdr-log-complete" class="save-view-modal">
+<flux:modal name="tracking-log-complete" class="save-view-modal">
     <form wire:submit="completeLog" class="modal-form">
         <div>
             <flux:heading size="lg">Mark done</flux:heading>

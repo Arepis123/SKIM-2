@@ -336,6 +336,59 @@ class LabourTest extends TestCase
         $this->assertSame(['Leaves In Two Weeks', 'Leaves Today'], $shown());
     }
 
+    public function test_leave_status_filter_counts_each_application_under_the_status_it_shows(): void
+    {
+        $worker = $this->worker($this->contractor(), 'Ram');
+        $this->leave($worker, ['status' => 'pending']);
+        $this->leave($worker, ['leave_from' => today()->addDay()]);
+        $this->leave($worker, ['leave_from' => today()]);
+        $this->leave($worker, ['leave_from' => today()->subDays(5), 'return_by' => today()]);
+        $this->leave($worker, ['leave_from' => today()->subDays(20), 'return_by' => today()->subDay()]);
+        $this->leave($worker, ['leave_from' => today()->subDays(20), 'return_by' => today()->subDays(2), 'returned_at' => today()->subDays(3)]);
+        $this->leave($worker, ['status' => 'rejected']);
+        $this->leave($worker, ['status' => 'cancelled']);
+
+        $counts = Livewire::actingAs($this->staff())->test(LeaveApplications::class)->instance()->statusCounts;
+
+        ksort($counts);
+        $this->assertSame(['approved' => 1, 'cancelled' => 1, 'on_leave' => 2, 'overdue' => 1, 'pending' => 1, 'rejected' => 1, 'returned' => 1], $counts);
+    }
+
+    public function test_leave_worker_picker_lists_active_workers_first_then_the_others(): void
+    {
+        $c = $this->contractor();
+        $this->worker($c, 'Zainal');
+        $this->worker($c, 'Aaron', ['status' => 'inactive', 'substatus' => 'Runaway']);
+        $this->worker($c, 'Budi');
+
+        $options = Livewire::actingAs($this->staff())->test(LeaveApplications::class)->instance()->workerOptions;
+
+        $this->assertSame(['Budi', 'Zainal', 'Aaron'], $options->pluck('name')->all());
+    }
+
+    public function test_worker_list_exports_every_matching_worker_in_the_order_shown(): void
+    {
+        $alpha = $this->contractor(['name' => 'Alpha Bina']);
+        $bravo = $this->contractor(['name' => 'Bravo Bina']);
+        $this->worker($alpha, 'Zul Worker');
+        $this->worker($bravo, 'Ali Worker');
+        $this->worker($alpha, 'Mei Worker');
+        $list = new Workers;
+        $list->sortBy = 'contractor';
+        $list->sortDirection = 'desc';
+
+        ob_start();
+        $list->export()->sendContent();
+        $csv = ob_get_clean();
+
+        $rows = array_map(fn (string $line) => array_slice(str_getcsv($line, escape: ''), 2, 3), array_slice(array_filter(explode("\n", $csv)), 1));
+        $this->assertSame([
+            ['Ali Worker', $bravo->clab_id, 'Bravo Bina'],
+            ['Mei Worker', $alpha->clab_id, 'Alpha Bina'],
+            ['Zul Worker', $alpha->clab_id, 'Alpha Bina'],
+        ], $rows);
+    }
+
     public function test_worker_list_filters_by_how_soon_the_passport_expires(): void
     {
         $c = $this->contractor();

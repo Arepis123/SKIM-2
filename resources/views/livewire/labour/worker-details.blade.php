@@ -240,7 +240,11 @@
                                 </flux:select>
                                 <flux:date-picker wire:model="form.contract_expires_at" :label="$labels['contract_expires_at']" selectable-header clearable />
                                 <flux:input wire:model="form.salary" type="number" step="0.01" min="0" :label="$labels['salary']" />
-                                <flux:input wire:model="form.recruiter" :label="$labels['recruiter']" />
+                                <flux:select wire:model="form.recruiter_id" variant="listbox" searchable :label="$labels['recruiter_id']" placeholder="Choose a recruiter" clearable>
+                                    @foreach ($this->recruiterOptions() as $recruiter)
+                                        <flux:select.option :value="(string) $recruiter->id" wire:key="recruiter-{{ $recruiter->id }}">{{ $recruiter->optionLabel() }}</flux:select.option>
+                                    @endforeach
+                                </flux:select>
                                 <flux:input wire:model="form.person_in_charge" :label="$labels['person_in_charge']" />
                                 <div></div>
                                 <flux:switch wire:model.live="form.jtk_submitted" :label="$labels['jtk_submitted']" align="left" />

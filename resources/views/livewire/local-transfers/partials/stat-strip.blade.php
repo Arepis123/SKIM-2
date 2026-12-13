@@ -4,12 +4,12 @@
     $count = fn (int $n, string $word) => number_format($n).' '.str($word)->plural($n);
 @endphp
 <flux:card class="stat-strip">
-    <x-stat label="Waiting for approval" icon="clock" color="amber" :value="$stats['requested']->count()" :href="route('local-transfers.index', ['status' => 'requested'])">
-        {{ $count((int) $stats['requested']->sum('workers_count'), 'worker') }}
+    <x-stat label="Waiting for approval" icon="clock" color="amber" :value="$stats['requested']['count']" :href="route('local-transfers.index', ['status' => 'requested'])">
+        {{ $count($stats['requested']['workers'], 'worker') }}
     </x-stat>
 
-    <x-stat label="Waiting for handover" icon="clipboard-check" color="teal" :value="$stats['approved']->count()" :href="route('local-transfers.index', ['status' => 'approved'])">
-        {{ $count((int) $stats['approved']->sum('workers_count'), 'worker') }}
+    <x-stat label="Waiting for handover" icon="clipboard-check" color="teal" :value="$stats['approved']['count']" :href="route('local-transfers.index', ['status' => 'approved'])">
+        {{ $count($stats['approved']['workers'], 'worker') }}
     </x-stat>
 
     <x-stat label="Workers transferred" icon="arrow-left-right" color="blue" :value="number_format($stats['moved'])" :href="route('local-transfers.index', ['status' => 'completed', 'sortBy' => 'completed_at'])">

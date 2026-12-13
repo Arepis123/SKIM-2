@@ -4,6 +4,8 @@ namespace App\Livewire\Labour;
 
 use App\Models\Contractor;
 use App\Models\Worker;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -31,6 +33,9 @@ class Workers extends Component
     private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
 
     private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
+
+    /** Workers loaded at a time while writing the CSV export. */
+    private const EXPORT_CHUNK = 500;
 
     #[Url(except: '')]
     public string $search = '';
@@ -140,17 +145,18 @@ class Workers extends Component
         ]);
     }
 
-    /** Searched, filtered and sorted workers (no paging), with their contractor. */
-    private function query()
+    /**
+     * Searched, filtered and sorted workers (no paging), joined to their contractor. It selects nothing: callers
+     * take the ids, because sorting tens of thousands of whole rows (by contractor name, say) is slow.
+     */
+    private function query(): Builder
     {
         $column = self::SORTABLE[$this->sortBy] ?? 'workers.name';
         $direction = $this->sortDirection === 'desc' ? 'desc' : 'asc';
         $term = '%'.trim($this->search).'%';
 
         return Worker::query()
-            ->select('workers.*')
             ->join('contractors', 'contractors.id', '=', 'workers.contractor_id')
-            ->with('contractor')
             ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('workers.name', 'like', $term)
                 ->orWhere('workers.passport_no', 'like', $term)
@@ -171,10 +177,14 @@ class Workers extends Component
             ->orderBy('workers.name');
     }
 
+    /** One page of workers: the page's ids are found first, then only those workers are loaded. */
     #[Computed]
-    public function workers()
+    public function workers(): LengthAwarePaginator
     {
-        return $this->query()->paginate(10);
+        $page = $this->query()->paginate(10, ['workers.id']);
+        $workers = Worker::with('contractor')->findMany($page->pluck('id'))->keyBy('id');
+
+        return $page->through(fn (Worker $row) => $workers[$row->id]);
     }
 
     #[Computed]
@@ -189,21 +199,28 @@ class Workers extends Component
         return Worker::query()->distinct()->orderBy('nationality')->pluck('nationality')->all();
     }
 
-    /** Download every matching worker (all pages) as CSV, in the current sort order. */
+    /**
+     * Download every matching worker (all pages) as CSV, in the current sort order. The workers are loaded a chunk
+     * at a time as the file is written: every worker on record at once would not fit in memory.
+     */
     public function export(): StreamedResponse
     {
-        $workers = $this->query()->get();
+        $ids = $this->query()->pluck('workers.id');
 
-        return response()->streamDownload(function () use ($workers) {
+        return response()->streamDownload(function () use ($ids) {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, ['Passport no.', 'Permit no.', 'Worker', 'CLAB ID', 'Contractor', 'Nationality', 'Type', 'Status', 'Substatus', 'Date entry', 'Permit expires', 'Passport expiry'], escape: '');
-            foreach ($workers as $w) {
-                fputcsv($out, [
-                    $w->passport_no, $w->permit_no, $w->name, $w->contractor->clab_id, $w->contractor->name, $w->nationality, $w->typeLabel(),
-                    $w->statusLabel(), $w->substatusLabel(), $w->entered_at?->format('Y-m-d'),
-                    $w->permit_expires_at?->format('Y-m-d'), $w->passport_expires_at?->format('Y-m-d'),
-                ], escape: '');
+            foreach ($ids->chunk(self::EXPORT_CHUNK) as $chunk) {
+                $workers = Worker::with('contractor')->findMany($chunk)->keyBy('id');
+                foreach ($chunk as $id) {
+                    $w = $workers[$id];
+                    fputcsv($out, [
+                        $w->passport_no, $w->permit_no, $w->name, $w->contractor->clab_id, $w->contractor->name, $w->nationality, $w->typeLabel(),
+                        $w->statusLabel(), $w->substatusLabel(), $w->entered_at?->format('Y-m-d'),
+                        $w->permit_expires_at?->format('Y-m-d'), $w->passport_expires_at?->format('Y-m-d'),
+                    ], escape: '');
+                }
             }
             fclose($out);
         }, 'workers-'.today()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv']);

@@ -1,0 +1,183 @@
+<?php
+
+namespace App\Livewire\Renewals;
+
+use App\Models\Contractor;
+use App\Models\PermitRenewal;
+use App\Models\Worker;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Title;
+use Livewire\Component;
+
+/**
+ * Renewal > Dashboard: PLKS renewal on one screen. Normal workers due for counter renewal (permit expired, or fewer
+ * than PermitRenewal::COUNTER_WITHIN_DAYS days left, and not in a renewal yet), renewals at each stage and those to
+ * follow up, and the contractors with the most workers due: each links to the list, already filtered, or starts a
+ * renewal. As the legacy renewal dashboard had: how long this year's renewals took (TURNAROUND), and applications
+ * received each month, from e-CLAB and at the counter, and Special Pass ones.
+ */
+#[Layout('layouts.app')]
+#[Title('Renewal dashboard')]
+class Dashboard extends Component
+{
+    /** How long a renewal received this year took, from the date submitted (closed ones are left out). */
+    public const TURNAROUND = [
+        'within_15' => ['label' => 'Completed within 15 days', 'color' => 'green'],
+        'within_30' => ['label' => 'Completed in 16 to 30 days', 'color' => 'teal'],
+        'over_30' => ['label' => 'Completed after 30 days', 'color' => 'amber'],
+        'open' => ['label' => 'Not completed, 30 days or less', 'color' => 'sky'],
+        'open_over_30' => ['label' => 'Not completed, over 30 days', 'color' => 'red'],
+    ];
+
+    /** Active Normal workers due for counter renewal and not in a renewal being worked on. */
+    private function dueWorkers(): Builder
+    {
+        return Worker::query()
+            ->where('workers.status', 'active')->where('workers.type', 'normal')
+            ->whereNotNull('workers.permit_expires_at')
+            ->whereDate('workers.permit_expires_at', '<=', PermitRenewal::counterWindowEnd()->toDateString())
+            ->whereNotIn('workers.id', PermitRenewal::workerIdsInOpenRenewals());
+    }
+
+    /** @return array{due: int, expired: int, in_approval: int, with_jim: int, to_finish: int, to_collect: int, renewed: int} */
+    #[Computed]
+    public function stats(): array
+    {
+        $due = $this->dueWorkers()
+            ->selectRaw('count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired', [today()->toDateString()])
+            ->toBase()->first();
+        $stages = PermitRenewal::inProgress()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+
+        return [
+            'due' => (int) $due->due,
+            'expired' => (int) $due->expired,
+            'in_approval' => (int) ($stages['in_approval'] ?? 0),
+            'with_jim' => (int) ($stages['submitted'] ?? 0),
+            'to_finish' => (int) ($stages['jim_received'] ?? 0) + (int) ($stages['tp_received'] ?? 0) + (int) ($stages['contractor_told'] ?? 0),
+            'to_collect' => (int) ($stages['contractor_told'] ?? 0),
+            'renewed' => (int) PermitRenewal::where('status', 'completed')->whereDate('completed_at', '>=', today()->startOfMonth()->toDateString())->sum('renewed_count'),
+        ];
+    }
+
+    /** @return list<array{label: string, count: int, url: string, badge: string}> renewals still being worked on, at each stage */
+    #[Computed]
+    public function stageRows(): array
+    {
+        $counts = PermitRenewal::inProgress()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+
+        return collect(PermitRenewal::openStages())->map(fn (string $stage): array => [
+            'label' => PermitRenewal::STAGES[$stage]['label'],
+            'count' => (int) ($counts[$stage] ?? 0),
+            'url' => route('renewals.index', ['stage' => $stage]),
+            'badge' => PermitRenewal::STAGES[$stage]['color'],
+        ])->all();
+    }
+
+    /** @return list<array{label: string, count: int, url: string}> renewals to follow up (PermitRenewal::FOLLOW_UPS) */
+    #[Computed]
+    public function followUpRows(): array
+    {
+        return collect(PermitRenewal::FOLLOW_UPS)->map(fn (string $label, string $key): array => [
+            'label' => $label,
+            'count' => PermitRenewal::followUp($key)->count(),
+            'url' => route('renewals.index', ['followUp' => $key]),
+        ])->values()->all();
+    }
+
+    /** @return list<array{label: string, count: int, badge: string}> renewals received this year by how long they took (TURNAROUND) */
+    #[Computed]
+    public function turnaroundRows(): array
+    {
+        $counts = array_fill_keys(array_keys(self::TURNAROUND), 0);
+
+        // Counted per pair of dates in the database: a few hundred rows a year
+        PermitRenewal::query()
+            ->whereDate('submitted_at', '>=', today()->startOfYear()->toDateString())
+            ->where('status', '!=', 'closed')
+            ->selectRaw('submitted_at, completed_at, count(*) as total')
+            ->groupBy('submitted_at', 'completed_at')
+            ->toBase()->get()
+            ->each(function (object $row) use (&$counts): void {
+                $days = (int) Carbon::parse($row->submitted_at)->diffInDays($row->completed_at ? Carbon::parse($row->completed_at) : today());
+                $key = match (true) {
+                    ! $row->completed_at => $days > 30 ? 'open_over_30' : 'open',
+                    $days <= 15 => 'within_15',
+                    $days <= 30 => 'within_30',
+                    default => 'over_30',
+                };
+                $counts[$key] += (int) $row->total;
+            });
+
+        return collect(self::TURNAROUND)->map(fn (array $meta, string $key): array => [
+            'label' => $meta['label'],
+            'count' => $counts[$key],
+            'badge' => $meta['color'],
+        ])->values()->all();
+    }
+
+    /**
+     * Applications received each month, the last 12 months: from e-CLAB and at the counter, and the Special Pass ones
+     * with their workers.
+     *
+     * @return list<array{month: string, eclab: int, counter: int, special_pass: int, special_pass_workers: int}>
+     */
+    #[Computed]
+    public function monthlyApplications(): array
+    {
+        $start = today()->startOfMonth()->subMonths(11);
+        $months = [];
+        for ($month = $start->copy(); $month->lte(today()); $month->addMonth()) {
+            $months[$month->format('Y-m')] = ['month' => $month->toDateString(), 'eclab' => 0, 'counter' => 0, 'special_pass' => 0, 'special_pass_workers' => 0];
+        }
+
+        // Counted per day received in the database
+        PermitRenewal::query()
+            ->whereDate('submitted_at', '>=', $start->toDateString())
+            ->selectRaw("submitted_at as day, count(eclab_no) as eclab, count(*) - count(eclab_no) as counter,
+                sum(case when workorder_type = 'special_pass' then 1 else 0 end) as special_pass,
+                sum(case when workorder_type = 'special_pass' then workers_count else 0 end) as special_pass_workers")
+            ->groupBy('submitted_at')
+            ->toBase()->get()
+            ->each(function (object $day) use (&$months): void {
+                $key = substr((string) $day->day, 0, 7);
+                if (isset($months[$key])) {
+                    foreach (['eclab', 'counter', 'special_pass', 'special_pass_workers'] as $field) {
+                        $months[$key][$field] += (int) $day->{$field};
+                    }
+                }
+            });
+
+        return array_values($months);
+    }
+
+    /** @return Collection<int, object{contractor: Contractor, due: int, expired: int, earliest: string}> the contractors with the most workers due */
+    #[Computed]
+    public function dueContractors(): Collection
+    {
+        $rows = $this->dueWorkers()
+            ->selectRaw('workers.contractor_id, count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired, min(workers.permit_expires_at) as earliest', [today()->toDateString()])
+            ->groupBy('workers.contractor_id')
+            ->orderByDesc('due')->orderBy('earliest')
+            ->limit(8)
+            ->toBase()->get();
+        $contractors = Contractor::whereKey($rows->pluck('contractor_id'))->get(['id', 'name', 'clab_id'])->keyBy('id');
+
+        return $rows->filter(fn (object $row) => $contractors->has($row->contractor_id))
+            ->map(fn (object $row) => (object) [
+                'contractor' => $contractors[$row->contractor_id],
+                'due' => (int) $row->due,
+                'expired' => (int) $row->expired,
+                'earliest' => $row->earliest,
+            ])->values();
+    }
+
+    public function render(): View
+    {
+        return view('livewire.renewals.dashboard');
+    }
+}

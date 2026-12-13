@@ -296,4 +296,17 @@ class Contractor extends Model
             ->whereBetween('contractors.membership_expires_at', $window)
             ->orWhereBetween('contractors.cidb_expires_at', $window));
     }
+
+    /**
+     * Adds active_workers, each contractor's number of active workers, for ranking contractors by size. The workers
+     * are counted once for every contractor and joined, not counted again for each of thousands of contractors.
+     */
+    public function scopeWithActiveWorkerCount(Builder $query): Builder
+    {
+        $activeWorkers = Worker::where('status', 'active')->selectRaw('contractor_id, count(*) as total')->groupBy('contractor_id');
+
+        return $query->leftJoinSub($activeWorkers, 'active', 'active.contractor_id', '=', 'contractors.id')
+            ->select('contractors.*')
+            ->selectRaw('coalesce(active.total, 0) as active_workers');
+    }
 }

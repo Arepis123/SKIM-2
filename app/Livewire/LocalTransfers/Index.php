@@ -9,6 +9,7 @@ use App\Models\LocalTransferWorker;
 use App\Models\Worker;
 use Flux\Flux;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -36,6 +37,9 @@ class Index extends Component
     ];
 
     /** Filters on each tab, and the paginator each one resets. */
+    /** Rows on a page of the Workers tab. */
+    private const WORKERS_PER_PAGE = 15;
+
     private const FILTERS = [
         'page' => ['search', 'status', 'workerType', 'overdue', 'dueBack'],
         'workersPage' => ['workerSearch', 'workerStatus'],
@@ -186,8 +190,10 @@ class Index extends Component
 
         return LocalTransfer::query()
             ->select('local_transfers.*')
-            ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
-            ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
+            // Joined only to search or sort by the contractors: counting every transfer is quicker without them.
+            ->when(trim($this->search) !== '' || str_contains($column, '_contractors.'), fn ($q) => $q
+                ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
+                ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id'))
             ->with('fromContractor', 'toContractor', 'workers')
             ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('local_transfers.reference_no', 'like', $term)
@@ -207,29 +213,45 @@ class Index extends Component
     // ----- Workers tab -----
 
     #[Computed]
-    public function transferWorkers()
+    public function transferWorkers(): LengthAwarePaginator
     {
-        $term = '%'.trim($this->workerSearch).'%';
+        $search = trim($this->workerSearch);
+        $term = '%'.$search.'%';
+        $status = isset(LocalTransfer::STAGES[$this->workerStatus]) ? $this->workerStatus : null;
+        $total = null;
 
-        return LocalTransferWorker::query()
+        $rows = LocalTransferWorker::query()
             ->select('local_transfer_worker.*')
             ->join('workers', 'workers.id', '=', 'local_transfer_worker.worker_id')
             ->join('local_transfers', 'local_transfers.id', '=', 'local_transfer_worker.local_transfer_id')
-            ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
-            ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
             ->with('worker', 'transfer.fromContractor', 'transfer.toContractor')
-            ->when(trim($this->workerSearch) !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('workers.name', 'like', $term)
-                ->orWhere('workers.passport_no', 'like', $term)
-                ->orWhere('workers.permit_no', 'like', $term)
-                ->orWhere('local_transfers.reference_no', 'like', $term)
-                ->orWhere('from_contractors.name', 'like', $term)
-                ->orWhere('to_contractors.name', 'like', $term)))
-            ->when(isset(LocalTransfer::STAGES[$this->workerStatus]), fn ($q) => $q->where('local_transfers.status', $this->workerStatus))
+            ->when($search !== '', fn ($q) => $q
+                ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
+                ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
+                ->where(fn ($q) => $q
+                    ->where('workers.name', 'like', $term)
+                    ->orWhere('workers.passport_no', 'like', $term)
+                    ->orWhere('workers.permit_no', 'like', $term)
+                    ->orWhere('local_transfers.reference_no', 'like', $term)
+                    ->orWhere('from_contractors.name', 'like', $term)
+                    ->orWhere('to_contractors.name', 'like', $term)))
+            ->when($status, fn ($q) => $q->where('local_transfers.status', $status))
             ->orderByDesc('local_transfers.submitted_at')
             ->orderByDesc('local_transfers.id')
-            ->orderBy('workers.name')
-            ->paginate(15, pageName: 'workersPage');
+            ->orderBy('workers.name');
+
+        if ($search === '') {
+            // Every worker of every transfer is listed, newest transfer first, so page N comes from the newest
+            // N × 15 transfers at most: only their workers are sorted, and the total is counted without the workers.
+            $newest = LocalTransfer::has('workers')->when($status, fn ($q) => $q->where('status', $status))
+                ->orderByDesc('submitted_at')->orderByDesc('id')->limit($this->getPage('workersPage') * self::WORKERS_PER_PAGE)->select('id');
+            $rows->joinSub($newest, 'newest', 'newest.id', '=', 'local_transfer_worker.local_transfer_id');
+            $total = LocalTransferWorker::join('local_transfers', 'local_transfers.id', '=', 'local_transfer_worker.local_transfer_id')
+                ->when($status, fn ($q) => $q->where('local_transfers.status', $status))
+                ->count();
+        }
+
+        return $rows->paginate(self::WORKERS_PER_PAGE, pageName: 'workersPage', total: $total);
     }
 
     // ----- Activity tab -----
@@ -238,20 +260,17 @@ class Index extends Component
     #[Computed]
     public function activity(): LengthAwarePaginator
     {
-        $term = mb_strtolower(trim($this->activitySearch));
-
-        $events = LocalTransfer::with('fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')->get()
-            ->flatMap(fn (LocalTransfer $t) => $t->activity())
-            ->when(isset(LocalTransfer::EVENTS[$this->event]), fn ($events) => $events->where('type', $this->event))
-            ->when($term !== '', fn ($events) => $events->filter(fn ($e) => str_contains(mb_strtolower(implode(' ', [
-                $e['transfer']->reference_no, $e['transfer']->fromContractor->name, $e['transfer']->toContractor->name, $e['by'], $e['text'],
-            ])), $term)))
-            ->sortByDesc(fn ($e) => LocalTransfer::eventSortKey($e))
-            ->values();
-
+        // The events are sorted and paged in the database; only the transfers on this page are loaded.
+        $rows = DB::query()->fromSub(LocalTransfer::eventRows($this->event, trim($this->activitySearch)), 'events');
         $page = $this->getPage('activityPage');
+        $onPage = (clone $rows)->orderByDesc('day')->orderByDesc('time')->orderByDesc('step')->orderBy('transfer_id')
+            ->forPage($page, 20)->get();
 
-        return new LengthAwarePaginator($events->forPage($page, 20)->values(), $events->count(), 20, $page, ['pageName' => 'activityPage']);
+        $transfers = LocalTransfer::with('fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')
+            ->findMany($onPage->pluck('transfer_id'))->keyBy('id');
+        $events = $onPage->map(fn (object $row) => collect($transfers[$row->transfer_id]->activity())->firstWhere('type', $row->type));
+
+        return new LengthAwarePaginator($events, $rows->count(), 20, $page, ['pageName' => 'activityPage']);
     }
 
     /** How many events of each kind (for the event filter): every transfer was requested once. */

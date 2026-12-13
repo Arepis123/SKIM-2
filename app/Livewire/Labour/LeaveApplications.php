@@ -39,6 +39,9 @@ class LeaveApplications extends Component
 
     private const FILTERS = ['search', 'status', 'reason', 'upcoming'];
 
+    /** Workers listed in the worker picker. */
+    private const WORKER_OPTIONS = 20;
+
     #[Url(except: '')]
     public string $search = '';
 
@@ -196,7 +199,7 @@ class LeaveApplications extends Component
     #[Computed]
     public function statusCounts(): array
     {
-        return LeaveApplication::all()->countBy(fn ($a) => $a->status())->all();
+        return LeaveApplication::countsByShownStatus();
     }
 
     // ----- New application -----
@@ -253,18 +256,25 @@ class LeaveApplications extends Component
         }
     }
 
-    /** Workers matching the search in the worker picker (active workers first). */
+    /**
+     * Workers matching the search in the worker picker, active workers first. Active and other workers are
+     * fetched separately, each in name order, so neither query has to sort every worker on record.
+     */
     #[Computed]
     public function workerOptions()
     {
         $term = '%'.trim($this->workerQuery).'%';
-
-        return Worker::with('contractor')
+        $matching = fn () => Worker::with('contractor')
             ->when(trim($this->workerQuery) !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', $term)->orWhere('passport_no', 'like', $term)->orWhere('permit_no', 'like', $term)))
-            ->orderByRaw("status = 'active' desc")
-            ->orderBy('name')
-            ->limit(20)
-            ->get()
+            ->orderBy('name');
+
+        $options = $matching()->where('status', 'active')->limit(self::WORKER_OPTIONS)->get();
+
+        if ($options->count() < self::WORKER_OPTIONS) {
+            $options = $options->concat($matching()->where('status', '!=', 'active')->limit(self::WORKER_OPTIONS - $options->count())->get());
+        }
+
+        return $options
             ->when($this->workerId && ! trim($this->workerQuery), fn ($list) => $list->prepend(Worker::with('contractor')->find($this->workerId))->unique('id'));
     }
 

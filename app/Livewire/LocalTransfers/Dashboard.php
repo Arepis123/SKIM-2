@@ -32,12 +32,14 @@ class Dashboard extends Component
             $months[$month->format('Y-m')] = ['month' => $month->toDateString(), 'workers' => 0, 'normal' => 0, 'outsource' => 0];
         }
 
+        // Summed per day and worker type in the database: at most a row per day for each type
         LocalTransfer::where('status', 'completed')->where('completed_at', '>=', $start)
-            ->get(['completed_at', 'worker_type', 'workers_count'])
-            ->each(function (LocalTransfer $transfer) use (&$months): void {
-                $row = &$months[$transfer->completed_at->format('Y-m')];
-                $row['workers'] += $transfer->workers_count;
-                $row[$transfer->worker_type === 'outsource' ? 'outsource' : 'normal'] += $transfer->workers_count;
+            ->selectRaw('completed_at, worker_type, sum(workers_count) as workers')->groupBy('completed_at', 'worker_type')
+            ->toBase()->get()
+            ->each(function (object $day) use (&$months): void {
+                $row = &$months[substr($day->completed_at, 0, 7)];
+                $row['workers'] += (int) $day->workers;
+                $row[$day->worker_type === 'outsource' ? 'outsource' : 'normal'] += (int) $day->workers;
             });
 
         return array_values($months);

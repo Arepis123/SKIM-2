@@ -37,7 +37,7 @@
             With {{ number_format($headline['contractors']) }} active {{ Str::plural('contractor', $headline['contractors']) }}
         </x-stat>
 
-        @foreach (['vdr' => ['id-card-lanyard', 'teal'], 'renewal' => ['refresh-cw', 'violet'], 'transfer' => ['arrow-left-right', 'amber']] as $key => [$icon, $color])
+        @foreach (['vdr' => ['id-card-lanyard', 'teal'], 'renewal' => ['repeat-2', 'violet'], 'transfer' => ['arrow-left-right', 'amber']] as $key => [$icon, $color])
             @php $stat = $headline[$key]; @endphp
             <x-stat :label="$stat['label']" :icon="$icon" :color="$color" :value="number_format($stat['value'])">
                 {{ $this->changeText($stat['change']) ?? $range }}

@@ -21,12 +21,11 @@ trait VdrFigures
     #[Computed]
     public function stats(): array
     {
-        $open = VdrWorkorder::quotaState('open')->with('quota', 'act446Quota')->withCount('workers')->get();
         $monthStart = today()->startOfMonth()->toDateString();
 
         return [
-            'placesLeft' => $open->sum(fn (VdrWorkorder $workorder) => $workorder->quotaLeft()),
-            'openWorkorders' => $open->count(),
+            'placesLeft' => VdrWorkorder::openPlacesLeft(),
+            'openWorkorders' => VdrWorkorder::quotaState('open')->count(),
             'appliedThisMonth' => VdrBatchWorker::whereHas('batch', fn ($q) => $q->whereDate('submitted_at', '>=', $monthStart))->count(),
             'batchesThisMonth' => VdrBatch::whereDate('submitted_at', '>=', $monthStart)->count(),
             'inProgress' => VdrBatch::inProgress()->count(),

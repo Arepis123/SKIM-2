@@ -26,6 +26,10 @@ use App\Livewire\LocalTransfers\Index as LocalTransferIndex;
 use App\Livewire\LocalTransfers\Show as LocalTransferShow;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Profile;
+use App\Livewire\Renewals\Create as RenewalCreate;
+use App\Livewire\Renewals\Dashboard as RenewalDashboard;
+use App\Livewire\Renewals\Index as RenewalIndex;
+use App\Livewire\Renewals\Show as RenewalShow;
 use App\Livewire\Settings;
 use App\Livewire\Vdr\Batches\Create as VdrBatchCreate;
 use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
@@ -77,6 +81,11 @@ Route::middleware('auth')->group(function () {
         Route::get('/vdr/batches/{batch}/full-page', VdrBatchFullPage::class)->name('vdr.batches.full-page');
         Route::get('/vdr/batches/{batch}/letters/lampiran-a.csv', [VdrBatchLetterController::class, 'lampiranAExcel'])->name('vdr.batches.lampiran-a-excel');
         Route::get('/vdr/batches/{batch}/letters/{letter}', [VdrBatchLetterController::class, 'show'])->name('vdr.batches.letter');
+
+        Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
+        Route::get('/renewals', RenewalIndex::class)->name('renewals.index');
+        Route::get('/renewals/create', RenewalCreate::class)->name('renewals.create');
+        Route::get('/renewals/{renewal}', RenewalShow::class)->name('renewals.show');
     });
 
     // Staff, and Management view only (found through search): contractor and labour details. Registered after

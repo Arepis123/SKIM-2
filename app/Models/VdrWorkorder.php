@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -131,10 +132,14 @@ class VdrWorkorder extends Model
         return $this->hasManyThrough(VdrBatchWorker::class, VdrBatch::class);
     }
 
-    /** "100142/05/26": the running number, then the month and year it was submitted. */
+    /**
+     * "100142/05/26": the running number, then the month and year it was submitted. VDR workorders and PLKS renewals
+     * share the one sequence, as all workorders did in legacy.
+     */
     public static function nextWorkorderNo(CarbonInterface $submittedAt): string
     {
-        $last = static::query()->pluck('workorder_no')->map(fn (string $no) => (int) Str::before($no, '/'))->max() ?? 0;
+        $last = static::query()->pluck('workorder_no')->merge(PermitRenewal::query()->pluck('workorder_no'))
+            ->map(fn (string $no) => (int) Str::before($no, '/'))->max() ?? 0;
 
         return max($last + 1, self::FIRST_NO).'/'.$submittedAt->format('m/y');
     }
@@ -207,6 +212,12 @@ class VdrWorkorder extends Model
         }
 
         return $left;
+    }
+
+    /** The places left in every workorder that has some (quota state 'open'), added up in the database. */
+    public static function openPlacesLeft(): int
+    {
+        return (int) self::quotaState('open')->sum(DB::raw(self::APPROVED_SQL.' - '.self::USED_SQL));
     }
 
     /** Workorders whose quota is in $state (a QUOTA_STATES key). */

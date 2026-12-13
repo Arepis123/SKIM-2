@@ -31,7 +31,7 @@
     @endif
 
     {{-- Tabs. The Contractors badge flags work waiting on staff: approved transfers waiting for handover. --}}
-    @php $toHandOver = $this->stats['approved']->count(); @endphp
+    @php $toHandOver = $this->stats['approved']['count']; @endphp
     <flux:tab.group class="detail-tabs">
         <flux:tabs wire:model.live="tab" scrollable>
             <flux:tab name="contractors">

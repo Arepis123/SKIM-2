@@ -25,7 +25,7 @@ class Home extends Component
         ['icon' => 'arrow-left-right', 'label' => 'Local Transfer', 'description' => 'Transfer workers between contractors.', 'route' => 'local-transfers.index'],
         ['icon' => 'id-card-lanyard', 'label' => 'VDR', 'description' => 'Visa with reference applications.'],
         ['icon' => 'id-card', 'label' => 'G1G3', 'description' => 'G1G3 worker applications.'],
-        ['icon' => 'refresh-cw', 'label' => 'Renewal', 'description' => 'Permit and pass renewals.'],
+        ['icon' => 'repeat-2', 'label' => 'Renewal', 'description' => 'Permit and pass renewals.'],
     ];
 
     /** Box menu: the group opened (Contractor, Labour), by its key in App\Support\Menu. */
