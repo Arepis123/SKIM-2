@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasApprovalChain;
 use App\Notifications\VdrBatchNotice;
 use App\Support\OutsourceContract;
 use Carbon\CarbonInterface;
@@ -13,8 +14,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Notifications\DatabaseNotification;
+use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
 
 /**
  * A VDR batch: one application for a group of workers from one country, under a workorder's quota.
@@ -25,8 +26,8 @@ use Illuminate\Support\Facades\Notification;
  * Once approved it is submitted to FWCMS under one of CLAB's quotas (each worker uses a place in it too), the
  * Calling Visa is approved, the workers arrive (or do not: PTM), are handed over to the contractor (becoming
  * workers in Labour) and get their work permits (PLKS). Until the workers arrive, staff can close the batch.
- * Batch numbers run across all workorders. A replacement batch replaces workers who did not turn up, and
- * uses quota places like any other batch.
+ * The approval chain is HasApprovalChain's. Batch numbers run across all workorders. A replacement batch
+ * replaces workers who did not turn up, and uses quota places like any other batch.
  *
  * Outsource (the workorder's worker type): the workers who came go to the contractor on CLAB's contract (usually a year)
  * (OutsourceContract), as in an outsource local transfer. Staff generate it once the workers arrive and print it for
@@ -35,6 +36,8 @@ use Illuminate\Support\Facades\Notification;
  */
 class VdrBatch extends Model
 {
+    use HasApprovalChain;
+
     protected $guarded = [];
 
     /** The first batch's running number. */
@@ -162,16 +165,6 @@ class VdrBatch extends Model
         return max((static::max('batch_no') ?? 0) + 1, self::FIRST_NO);
     }
 
-    /** Batches whose waiting step $user can do: their position's, or any step but the CEO's for Super Admin. */
-    public function scopeWaitingFor(Builder $query, User $user): Builder
-    {
-        $steps = collect(self::APPROVAL_STEPS)
-            ->filter(fn (array $step) => $step['position'] !== null && ($user->isSuperAdmin() || $step['position'] === $user->position))
-            ->keys()->all();
-
-        return $query->where('status', 'in_approval')->whereIn('approval_step', $steps);
-    }
-
     public function scopeInProgress(Builder $query): Builder
     {
         return $query->whereNotIn('status', self::ENDED_STAGES);
@@ -187,31 +180,6 @@ class VdrBatch extends Model
     public static function openStages(): array
     {
         return array_values(array_diff(array_keys(self::STAGES), self::ENDED_STAGES));
-    }
-
-    /** In approval, the step waiting: "Waiting for HOU Operation". */
-    public function stageLabel(): string
-    {
-        if ($this->isInApproval() && isset(self::APPROVAL_STEPS[$this->approval_step])) {
-            return 'Waiting for '.self::APPROVAL_STEPS[$this->approval_step]['holder'];
-        }
-
-        return self::STAGES[$this->status]['label'] ?? ucfirst($this->status);
-    }
-
-    public function stageColor(): string
-    {
-        return self::STAGES[$this->status]['color'] ?? 'zinc';
-    }
-
-    public function isDraft(): bool
-    {
-        return $this->status === 'draft';
-    }
-
-    public function isInApproval(): bool
-    {
-        return $this->status === 'in_approval';
     }
 
     /** Workers can be added or taken out only while the batch is a draft. */
@@ -520,7 +488,7 @@ class VdrBatch extends Model
         };
     }
 
-    // ----- Approval chain -----
+    // ----- Approval chain (HasApprovalChain) -----
 
     /** Why the draft can't be sent for approval, or null. */
     public function sendProblem(): ?string
@@ -535,87 +503,6 @@ class VdrBatch extends Model
         };
     }
 
-    /** From draft to the first step: the workers' quota places are now used for good. */
-    public function sendForApproval(User $by): void
-    {
-        abort_if((bool) $this->sendProblem(), 400);
-
-        DB::transaction(function () use ($by) {
-            $this->update(['status' => 'in_approval', 'approval_step' => 'received', 'approval_round' => $this->approval_round + 1]);
-            VdrLog::event($this, $this->approval_round > 1 ? "Sent for approval again (round {$this->approval_round})." : 'Sent for approval.', $by->name);
-        });
-
-        $this->notifyStepHolders($by);
-    }
-
-    /** Whether $user can do the waiting step here: their position's step, or any for Super Admin. The CEO's step is decided in Notifications. */
-    public function canActOnStep(User $user): bool
-    {
-        $position = self::APPROVAL_STEPS[$this->approval_step]['position'] ?? null;
-
-        return $this->isInApproval() && $position !== null && ($user->isSuperAdmin() || $user->position === $position);
-    }
-
-    /** The waiting step is done: on to the next. After Finance, the CEO's approval is asked from Management. */
-    public function completeStep(User $by, ?string $comment = null): void
-    {
-        abort_unless($this->canActOnStep($by), 403);
-        $step = $this->approval_step;
-        $comment = trim((string) $comment) ?: null;
-
-        DB::transaction(function () use ($by, $comment, $step) {
-            $this->recordStep($step, 'done', $by, $comment);
-            $this->update(['approval_step' => $this->stepAfter($step)]);
-            VdrLog::event($this, self::APPROVAL_STEPS[$step]['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
-        });
-
-        $this->closeNotices();
-        if ($this->approval_step === 'ceo_approved') {
-            ApprovalRequest::submit($this, $by);
-        } else {
-            $this->notifyStepHolders($by);
-        }
-    }
-
-    /** Sent back to Operation from the waiting step: a draft again, to put right and send again. */
-    public function returnToOperation(User $by, string $reason): void
-    {
-        abort_unless($this->canActOnStep($by), 403);
-        $this->sendBack($this->approval_step, $by, $reason);
-    }
-
-    /** Management decided the CEO's step (called by ApprovalRequest). Rejected: back to Operation. */
-    public function ceoDecided(User $by, string $status, ?string $note): void
-    {
-        if ($status !== 'approved') {
-            $this->sendBack('ceo_approved', $by, (string) $note);
-
-            return;
-        }
-
-        $this->recordStep('ceo_approved', 'done', $by, $note);
-        $this->update(['status' => 'approved', 'approval_step' => null]);
-        VdrLog::event($this, 'Approved by CEO.'.($note ? ' '.$note : ''), $by->name);
-        $this->closeNotices();
-        $this->notifyPosition('operation', "Batch {$this->batch_no} approved by the CEO", $this->summaryLine().' Next: submit it to FWCMS.', 'green');
-    }
-
-    /**
-     * The steps of the current round, by step key.
-     *
-     * @return Collection<string, VdrApprovalStep>
-     */
-    public function roundSteps(): Collection
-    {
-        return $this->approvalSteps->where('round', $this->approval_round)->keyBy('step');
-    }
-
-    /** The last time a step sent the batch back to Operation. */
-    public function lastReturn(): ?VdrApprovalStep
-    {
-        return $this->approvalSteps->where('outcome', 'returned')->last();
-    }
-
     /** "3 workers from Indonesia for Mmiit Resources (workorder 100142/05/26)." */
     public function summaryLine(): string
     {
@@ -624,57 +511,28 @@ class VdrBatch extends Model
         return $count.' '.str('worker')->plural($count).' from '.$this->country.' for '.$this->workorder->contractor->name.' (workorder '.$this->workorder->workorder_no.').';
     }
 
-    private function sendBack(string $step, User $by, string $reason): void
+    public function approvalName(): string
     {
-        $reason = trim($reason);
-
-        DB::transaction(function () use ($step, $by, $reason) {
-            $this->recordStep($step, 'returned', $by, $reason);
-            $this->update(['status' => 'draft', 'approval_step' => null]);
-            VdrLog::event($this, 'Returned to Operation at “'.self::APPROVAL_STEPS[$step]['label'].'”: '.$reason, $by->name);
-        });
-
-        $this->closeNotices();
-        $this->notifyPosition('operation', "Batch {$this->batch_no} returned to Operation",
-            'Returned by '.$by->name.' at “'.self::APPROVAL_STEPS[$step]['label'].'”: '.$reason, 'red', $by);
+        return "Batch {$this->batch_no}";
     }
 
-    private function recordStep(string $step, string $outcome, User $by, ?string $comment): void
+    protected function approvedNext(): string
     {
-        $this->approvalSteps()->create([
-            'round' => $this->approval_round, 'step' => $step, 'outcome' => $outcome,
-            'user_id' => $by->id, 'by_name' => $by->name, 'comment' => trim((string) $comment) ?: null, 'acted_at' => now(),
-        ]);
+        return 'Next: submit it to FWCMS.';
     }
 
-    private function stepAfter(string $step): ?string
+    protected function logEvent(string $remarks, string $by): void
     {
-        $keys = array_keys(self::APPROVAL_STEPS);
-
-        return $keys[array_search($step, $keys, true) + 1] ?? null;
+        VdrLog::event($this, $remarks, $by);
     }
 
-    /** Tell the staff whose step is waiting now. */
-    private function notifyStepHolders(User $by): void
+    protected function approvalNotice(string $title, string $text, string $color): Notification
     {
-        $step = self::APPROVAL_STEPS[$this->approval_step];
-        $this->notifyPosition($step['position'], "Batch {$this->batch_no} is waiting for you: {$step['label']}",
-            $this->summaryLine().' Sent on by '.$by->name.'.', 'amber', $by);
+        return new VdrBatchNotice($this, $title, $text, $color);
     }
 
-    private function notifyPosition(string $position, string $title, string $text, string $color, ?User $except = null): void
+    protected function noticesAboutThis(): Builder
     {
-        $users = User::inPosition($position)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
-        Notification::send($users, new VdrBatchNotice($this, $title, $text, $color));
-    }
-
-    /** Once someone acts, the notices about the step that was waiting are done with. */
-    private function closeNotices(): void
-    {
-        DatabaseNotification::query()
-            ->where('type', VdrBatchNotice::class)
-            ->whereNull('read_at')
-            ->where('data->vdr_batch_id', $this->id)
-            ->update(['read_at' => now()]);
+        return DatabaseNotification::query()->where('type', VdrBatchNotice::class)->where('data->vdr_batch_id', $this->id);
     }
 }

@@ -1,0 +1,216 @@
+<?php
+
+namespace App\Models\Concerns;
+
+use App\Models\ApprovalRequest;
+use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Notifications\Notification;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification as Notifier;
+
+/**
+ * CLAB's approval chain for an application (a VDR batch, a PLKS renewal): the class's APPROVAL_STEPS, in order.
+ * Each staff position does its step on the application's page; the CEO's step (position null, always last) is an
+ * ApprovalRequest that Management decide in Notifications. Any step can send the application back to Operation,
+ * which makes it a draft again; sending it again starts a new round from the first step.
+ *
+ * The model has STAGES (with draft, in_approval and approved), status, approval_step and approval_round, an
+ * approvalSteps() relation (oldest first, with round, step, outcome, by_name, comment and acted_at) and an
+ * approvalRequest() relation, and says below what is particular to it.
+ */
+trait HasApprovalChain
+{
+    /** Why the draft can't be sent for approval, or null. */
+    abstract public function sendProblem(): ?string;
+
+    /** What the application is called in notices: "Batch 569". */
+    abstract public function approvalName(): string;
+
+    /** One line about what is being approved, in notices. */
+    abstract public function summaryLine(): string;
+
+    /** What Operation do once the CEO approves, in the notice: "Next: submit it to FWCMS." */
+    abstract protected function approvedNext(): string;
+
+    /** Record an event in the application's tracking log. */
+    abstract protected function logEvent(string $remarks, string $by): void;
+
+    /** A notice to staff about the application (kind "task"). */
+    abstract protected function approvalNotice(string $title, string $text, string $color): Notification;
+
+    /**
+     * The notices sent about this application, to mark them read once someone acts.
+     *
+     * @return Builder<Model>
+     */
+    abstract protected function noticesAboutThis(): Builder;
+
+    /** Applications whose waiting step $user can do: their position's, or any step but the CEO's for Super Admin. */
+    public function scopeWaitingFor(Builder $query, User $user): Builder
+    {
+        $steps = collect(static::APPROVAL_STEPS)
+            ->filter(fn (array $step) => $step['position'] !== null && ($user->isSuperAdmin() || $step['position'] === $user->position))
+            ->keys()->all();
+
+        return $query->where($query->qualifyColumn('status'), 'in_approval')->whereIn($query->qualifyColumn('approval_step'), $steps);
+    }
+
+    /** In approval, the step waiting: "Waiting for HOU Operation". */
+    public function stageLabel(): string
+    {
+        if ($this->isInApproval() && isset(static::APPROVAL_STEPS[$this->approval_step])) {
+            return 'Waiting for '.static::APPROVAL_STEPS[$this->approval_step]['holder'];
+        }
+
+        return static::STAGES[$this->status]['label'] ?? ucfirst($this->status);
+    }
+
+    public function stageColor(): string
+    {
+        return static::STAGES[$this->status]['color'] ?? 'zinc';
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === 'draft';
+    }
+
+    public function isInApproval(): bool
+    {
+        return $this->status === 'in_approval';
+    }
+
+    /** From draft to the first step. */
+    public function sendForApproval(User $by): void
+    {
+        abort_if((bool) $this->sendProblem(), 400);
+
+        DB::transaction(function () use ($by) {
+            $this->update(['status' => 'in_approval', 'approval_step' => array_key_first(static::APPROVAL_STEPS), 'approval_round' => $this->approval_round + 1]);
+            $this->logEvent($this->approval_round > 1 ? "Sent for approval again (round {$this->approval_round})." : 'Sent for approval.', $by->name);
+        });
+
+        $this->notifyStepHolders($by);
+    }
+
+    /** Whether $user can do the waiting step here: their position's step, or any for Super Admin. The CEO's step is decided in Notifications. */
+    public function canActOnStep(User $user): bool
+    {
+        $position = static::APPROVAL_STEPS[$this->approval_step]['position'] ?? null;
+
+        return $this->isInApproval() && $position !== null && ($user->isSuperAdmin() || $user->position === $position);
+    }
+
+    /** The waiting step is done: on to the next. Before the CEO's step, the approval is asked from Management. */
+    public function completeStep(User $by, ?string $comment = null): void
+    {
+        abort_unless($this->canActOnStep($by), 403);
+        $step = $this->approval_step;
+        $comment = trim((string) $comment) ?: null;
+
+        DB::transaction(function () use ($by, $comment, $step) {
+            $this->recordStep($step, 'done', $by, $comment);
+            $this->update(['approval_step' => $this->stepAfter($step)]);
+            $this->logEvent(static::APPROVAL_STEPS[$step]['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
+        });
+
+        $this->closeNotices();
+        if ($this->approval_step === 'ceo_approved') {
+            ApprovalRequest::submit($this, $by);
+        } else {
+            $this->notifyStepHolders($by);
+        }
+    }
+
+    /** Sent back to Operation from the waiting step: a draft again, to put right and send again. */
+    public function returnToOperation(User $by, string $reason): void
+    {
+        abort_unless($this->canActOnStep($by), 403);
+        $this->sendBack($this->approval_step, $by, $reason);
+    }
+
+    /** Management decided the CEO's step (called by ApprovalRequest). Rejected: back to Operation. */
+    public function ceoDecided(User $by, string $status, ?string $note): void
+    {
+        if ($status !== 'approved') {
+            $this->sendBack('ceo_approved', $by, (string) $note);
+
+            return;
+        }
+
+        $this->recordStep('ceo_approved', 'done', $by, $note);
+        $this->update(['status' => 'approved', 'approval_step' => null]);
+        $this->logEvent('Approved by CEO.'.($note ? ' '.$note : ''), $by->name);
+        $this->closeNotices();
+        $this->notifyPosition('operation', "{$this->approvalName()} approved by the CEO", $this->summaryLine().' '.$this->approvedNext(), 'green');
+    }
+
+    /**
+     * The steps of the current round, by step key.
+     *
+     * @return Collection<string, Model>
+     */
+    public function roundSteps(): Collection
+    {
+        return $this->approvalSteps->where('round', $this->approval_round)->keyBy('step');
+    }
+
+    /** The last time a step sent the application back to Operation. */
+    public function lastReturn(): ?Model
+    {
+        return $this->approvalSteps->where('outcome', 'returned')->last();
+    }
+
+    private function sendBack(string $step, User $by, string $reason): void
+    {
+        $reason = trim($reason);
+
+        DB::transaction(function () use ($step, $by, $reason) {
+            $this->recordStep($step, 'returned', $by, $reason);
+            $this->update(['status' => 'draft', 'approval_step' => null]);
+            $this->logEvent('Returned to Operation at “'.static::APPROVAL_STEPS[$step]['label'].'”: '.$reason, $by->name);
+        });
+
+        $this->closeNotices();
+        $this->notifyPosition('operation', "{$this->approvalName()} returned to Operation",
+            'Returned by '.$by->name.' at “'.static::APPROVAL_STEPS[$step]['label'].'”: '.$reason, 'red', $by);
+    }
+
+    private function recordStep(string $step, string $outcome, User $by, ?string $comment): void
+    {
+        $this->approvalSteps()->create([
+            'round' => $this->approval_round, 'step' => $step, 'outcome' => $outcome,
+            'user_id' => $by->id, 'by_name' => $by->name, 'comment' => trim((string) $comment) ?: null, 'acted_at' => now(),
+        ]);
+    }
+
+    private function stepAfter(string $step): ?string
+    {
+        $keys = array_keys(static::APPROVAL_STEPS);
+
+        return $keys[array_search($step, $keys, true) + 1] ?? null;
+    }
+
+    /** Tell the staff whose step is waiting now. */
+    private function notifyStepHolders(User $by): void
+    {
+        $step = static::APPROVAL_STEPS[$this->approval_step];
+        $this->notifyPosition($step['position'], "{$this->approvalName()} is waiting for you: {$step['label']}",
+            $this->summaryLine().' Sent on by '.$by->name.'.', 'amber', $by);
+    }
+
+    private function notifyPosition(string $position, string $title, string $text, string $color, ?User $except = null): void
+    {
+        $users = User::inPosition($position)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
+        Notifier::send($users, $this->approvalNotice($title, $text, $color));
+    }
+
+    /** Once someone acts, the notices about the step that was waiting are done with. */
+    private function closeNotices(): void
+    {
+        $this->noticesAboutThis()->whereNull('read_at')->update(['read_at' => now()]);
+    }
+}

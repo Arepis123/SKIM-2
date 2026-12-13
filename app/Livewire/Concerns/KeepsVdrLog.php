@@ -29,7 +29,7 @@ trait KeepsVdrLog
     {
         $this->reset('logRemarks');
         $this->resetValidation();
-        Flux::modal('vdr-log-new')->show();
+        Flux::modal('tracking-log-new')->show();
     }
 
     public function addLog(): void
@@ -46,7 +46,7 @@ trait KeepsVdrLog
             'remarks' => trim($this->logRemarks),
         ]);
 
-        Flux::modal('vdr-log-new')->close();
+        Flux::modal('tracking-log-new')->close();
         Flux::toast(variant: 'success', text: 'Added to the tracking log.');
         $this->reset('logRemarks');
     }
@@ -59,7 +59,7 @@ trait KeepsVdrLog
         $this->logAction = '';
         $this->logCompletedAt = today()->toDateString();
         $this->resetValidation();
-        Flux::modal('vdr-log-complete')->show();
+        Flux::modal('tracking-log-complete')->show();
     }
 
     /** Mark a note done: what was done about it, by whom (whoever marks it) and when. */
@@ -77,7 +77,7 @@ trait KeepsVdrLog
 
         $log->update(['action' => trim($this->logAction), 'action_by' => auth()->user()->name, 'completed_at' => $this->logCompletedAt]);
 
-        Flux::modal('vdr-log-complete')->close();
+        Flux::modal('tracking-log-complete')->close();
         Flux::toast(variant: 'success', text: 'Marked done in the tracking log.');
         $this->reset('completingLogId', 'logAction', 'logCompletedAt');
     }

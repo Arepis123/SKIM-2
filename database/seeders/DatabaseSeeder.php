@@ -36,6 +36,6 @@ class DatabaseSeeder extends Seeder
             ]);
         }
 
-        $this->call([ContractorSeeder::class, AddressSeeder::class, CidbSeeder::class, DirectorSeeder::class, ContractorRecordsSeeder::class, OperationsSeeder::class, WorkerProfileSeeder::class, LabourSeeder::class, LocalTransferSeeder::class, NotificationSeeder::class, VdrSeeder::class, ClabReturnSeeder::class, WorkerContractSeeder::class]);
+        $this->call([ContractorSeeder::class, AddressSeeder::class, CidbSeeder::class, DirectorSeeder::class, ContractorRecordsSeeder::class, OperationsSeeder::class, WorkerProfileSeeder::class, LabourSeeder::class, LocalTransferSeeder::class, NotificationSeeder::class, VdrSeeder::class, ClabReturnSeeder::class, WorkerContractSeeder::class, RenewalSeeder::class]);
     }
 }

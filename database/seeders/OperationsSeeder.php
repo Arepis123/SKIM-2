@@ -4,40 +4,27 @@ namespace Database\Seeders;
 
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
-use App\Models\PermitRenewal;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 
 /**
- * 12 months of permit renewal and local transfer applications for the Management dashboard (VDR's
- * batches come from VdrSeeder). Older applications are finished; recent ones are spread across the
- * in-progress stages.
+ * 12 months of local transfer applications for the Management dashboard (VDR's batches come from
+ * VdrSeeder, PLKS renewals from RenewalSeeder). Older applications are finished; recent ones are
+ * spread across the in-progress stages.
  */
 class OperationsSeeder extends Seeder
 {
-    /** Running number per prefix and month, e.g. REN-2612-00007. */
+    /** Running number per prefix and month, e.g. LT-2612-00007. */
     private array $sequence = [];
 
     public function run(): void
     {
-        $contractors = Contractor::whereIn('status', ['active', 'suspended'])->pluck('id')->all();
         $active = Contractor::where('status', 'active')->pluck('id')->all();
         $start = today()->subMonths(12)->startOfMonth();
 
         for ($month = $start->copy(); $month->lte(today()); $month->addMonth()) {
             // Gentle growth over the year, so the trend lines have a shape.
             $growth = 1 + $start->diffInMonths($month) / 24;
-
-            foreach (range(1, (int) (mt_rand(24, 38) * $growth)) as $_) {
-                $at = $this->dayIn($month);
-                [$status, $done] = $this->progress($at, [5, 21], ['submitted' => 3, 'processing' => 21]);
-                PermitRenewal::create([
-                    'contractor_id' => $contractors[array_rand($contractors)],
-                    'reference_no' => $this->reference('REN', $at),
-                    'workers_count' => mt_rand(1, 40),
-                    'status' => $status, 'submitted_at' => $at, 'completed_at' => $done,
-                ]);
-            }
 
             foreach (range(1, (int) (mt_rand(6, 12) * $growth)) as $_) {
                 $at = $this->dayIn($month);

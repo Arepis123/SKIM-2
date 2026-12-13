@@ -132,10 +132,14 @@ class VdrWorkorder extends Model
         return $this->hasManyThrough(VdrBatchWorker::class, VdrBatch::class);
     }
 
-    /** "100142/05/26": the running number, then the month and year it was submitted. */
+    /**
+     * "100142/05/26": the running number, then the month and year it was submitted. VDR workorders and PLKS renewals
+     * share the one sequence, as all workorders did in legacy.
+     */
     public static function nextWorkorderNo(CarbonInterface $submittedAt): string
     {
-        $last = static::query()->pluck('workorder_no')->map(fn (string $no) => (int) Str::before($no, '/'))->max() ?? 0;
+        $last = static::query()->pluck('workorder_no')->merge(PermitRenewal::query()->pluck('workorder_no'))
+            ->map(fn (string $no) => (int) Str::before($no, '/'))->max() ?? 0;
 
         return max($last + 1, self::FIRST_NO).'/'.$submittedAt->format('m/y');
     }

@@ -259,6 +259,80 @@
             </flux:table.rows>
         </flux:table>
         @break
+
+    @case('permit_renewal')
+        <div>
+            <div>
+                <flux:text>Contractor</flux:text>
+                <flux:heading>{{ $subject->contractor->name }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Workorder no.</flux:text>
+                <flux:heading>{{ $subject->workorder_no }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Workorder type</flux:text>
+                <flux:heading>{{ $subject->workorderTypeLabel() }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>eCLAB no.</flux:text>
+                <flux:heading>{{ $subject->eclab_no ?? '— (counter)' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Date submitted</flux:text>
+                <flux:heading>{{ $subject->submitted_at->format('d M Y') }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>{{ $subject->receiptLabel() }}</flux:text>
+                <flux:heading>{{ $subject->receipt_no ?? '—' }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Renewal status</flux:text>
+                <flux:badge size="sm" :color="$subject->stageColor()">{{ $subject->stageLabel() }}</flux:badge>
+            </div>
+        </div>
+
+        {{-- Who did the steps before the CEO's, in this round --}}
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Approval so far</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Step</flux:table.column>
+                <flux:table.column>By</flux:table.column>
+                <flux:table.column>Date</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->roundSteps() as $step)
+                    <flux:table.row :key="'rs-'.$step->id">
+                        <flux:table.cell variant="strong">{{ $step->stepLabel() }}{{ $step->isReturned() ? ' (returned)' : '' }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->by_name }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->acted_at->format('d M Y') }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Workers ({{ $subject->workers->count() }})</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Worker</flux:table.column>
+                <flux:table.column>Passport no.</flux:table.column>
+                <flux:table.column>Last permit date</flux:table.column>
+                <flux:table.column>New permit date</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->workers as $worker)
+                    <flux:table.row :key="'rw-'.$worker->id">
+                        <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->new_passport_no ?? $worker->passport_no }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->permit_expires_at?->format('d M Y') ?? '—' }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->new_permit_expires_at->format('d M Y') }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+        @break
 @endswitch
 
 @if ($problem)
@@ -296,7 +370,7 @@
     @if (auth()->user()->can('staff') && $request->recordUrl())
         <div class="flyout-actions">
             <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$request->recordUrl()" wire:navigate>
-                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', 'vdr_batch' => 'Open VDR batch', default => 'Open record' } }}
+                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', 'vdr_batch' => 'Open VDR batch', 'permit_renewal' => 'Open PLKS renewal', default => 'Open record' } }}
             </flux:button>
         </div>
     @endif

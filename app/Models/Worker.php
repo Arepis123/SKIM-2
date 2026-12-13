@@ -119,7 +119,9 @@ class Worker extends Model
      * Normal: the contractor pays the worker's salary directly.
      * Outsource: the worker is on CLAB's contract with the contractor (WorkerContract, usually a year), and the contractor
      * pays the salary through CLAB's e-Salary system: it reports hours, overtime and deductions each month, pays CLAB,
-     * and CLAB pays the worker. For both, permits and passports are the contractor's to renew; CLAB only reminds.
+     * and CLAB pays the worker. A Normal worker's permit is renewed online by the contractor, or at CLAB's counter once
+     * it has expired or has fewer than 10 days left (PermitRenewal); an Outsource worker's is renewed another way. Passports
+     * are the contractor's to renew; CLAB only reminds.
      */
     public const TYPES = [
         'normal' => 'Normal',

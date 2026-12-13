@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Livewire\Hooks\EnforceViewOnly;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
+use App\Models\PermitRenewal;
 use App\Models\SpecialPassApplication;
 use App\Models\User;
 use App\Models\VdrBatch;
@@ -37,6 +38,7 @@ class AppServiceProvider extends ServiceProvider
             'special_pass' => SpecialPassApplication::class,
             'local_transfer' => LocalTransfer::class,
             'vdr_batch' => VdrBatch::class,
+            'permit_renewal' => PermitRenewal::class,
         ]);
 
         // Dashboard: Management (who see nothing else) and Super Admin.

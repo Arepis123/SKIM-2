@@ -35,11 +35,12 @@ class Dashboard extends Component
 
     /**
      * The three operations: model, how many days an open application (a VDR batch) may take before it counts
-     * as overdue (placeholder targets until CLAB confirms them), and the dashboard colour.
+     * as overdue (placeholder targets until CLAB confirms them; a counter renewal took 44 days at the median in
+     * legacy), and the dashboard colour.
      */
     public const OPERATIONS = [
         'vdr' => ['model' => VdrBatch::class, 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'color' => 'teal', 'overdue_after' => 90],
-        'renewal' => ['model' => PermitRenewal::class, 'label' => 'Permit renewal', 'icon' => 'refresh-cw', 'color' => 'blue', 'overdue_after' => 14],
+        'renewal' => ['model' => PermitRenewal::class, 'label' => 'Permit renewal', 'icon' => 'repeat-2', 'color' => 'blue', 'overdue_after' => 45],
         'transfer' => ['model' => LocalTransfer::class, 'label' => 'Local transfer', 'icon' => 'arrow-left-right', 'color' => 'amber', 'overdue_after' => 10],
     ];
 
@@ -69,7 +70,8 @@ class Dashboard extends Component
 
     /**
      * Workers whose application finished between $from and $to, per day they finished (day => workers), counted in
-     * the database. A VDR batch counts the workers on its list who turned up on arrival (not PTM).
+     * the database. A VDR batch counts the workers on its list who turned up on arrival (not PTM); a permit renewal,
+     * the permits JIM renewed.
      *
      * @return Collection<string, int>
      */
@@ -83,7 +85,7 @@ class Dashboard extends Component
                 ->whereBetween('vdr_batches.completed_at', $between)
                 ->selectRaw('vdr_batches.completed_at as day, count(*) as workers')->groupBy('vdr_batches.completed_at')
             : self::OPERATIONS[$key]['model']::where('status', 'completed')->whereBetween('completed_at', $between)
-                ->selectRaw('completed_at as day, sum(workers_count) as workers')->groupBy('completed_at');
+                ->selectRaw('completed_at as day, sum('.($key === 'renewal' ? 'renewed_count' : 'workers_count').') as workers')->groupBy('completed_at');
 
         return $query->toBase()->pluck('workers', 'day')->map(fn ($workers) => (int) $workers);
     }
