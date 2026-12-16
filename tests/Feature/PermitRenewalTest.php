@@ -359,6 +359,9 @@ class PermitRenewalTest extends TestCase
             ->assertSet('lastPermitDate', today()->subDays(3)->toDateString())
             ->set('newPassportNo', 'mp900001')->set('newPermitDate', today()->subDays(5)->toDateString())
             ->call('saveWorker')->assertHasErrors(['newPassportExpiry', 'newPermitDate'])
+            // Cleared with the date picker's x, which sends null along with the save, as the browser does
+            ->update(calls: [['method' => 'saveWorker', 'params' => [], 'path' => '']], updates: ['newPassportExpiry' => null])
+            ->assertHasErrors(['newPassportExpiry' => 'Pick the new passport\'s expiry date.'])
             ->set('newPassportExpiry', today()->addYears(5)->toDateString())->set('newPermitDate', today()->addYear()->toDateString())
             ->call('saveWorker')->assertHasNoErrors();
         $this->assertSame('MP900001', $renewal->workers()->find($first)->new_passport_no);

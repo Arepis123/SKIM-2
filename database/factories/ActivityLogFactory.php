@@ -23,6 +23,7 @@ class ActivityLogFactory extends Factory
             'user_id' => User::factory(),
             'user_name' => fn (array $attributes) => User::find($attributes['user_id'])?->name ?? ActivityLog::SKIM,
             'action' => 'updated',
+            'module' => 'labour',
             'subject_type' => (new Worker)->getMorphClass(),
             'subject_id' => fake()->numberBetween(1, 500),
             'subject_name' => fake()->name().' ('.fake()->bothify('?#######').')',
@@ -38,11 +39,11 @@ class ActivityLogFactory extends Factory
         return $this->state(fn (array $attributes) => ['user_id' => null, 'user_name' => ActivityLog::SKIM, 'ip_address' => null]);
     }
 
-    /** A list exported to a file. */
-    public function exported(string $description = 'Workers list (CSV)'): static
+    /** A list exported to a file, from $module. */
+    public function exported(string $description = 'Workers list (CSV)', string $module = 'labour'): static
     {
         return $this->state(fn (array $attributes) => [
-            'action' => 'exported', 'subject_type' => null, 'subject_id' => null, 'subject_name' => null, 'fields' => null, 'description' => $description,
+            'action' => 'exported', 'module' => $module, 'subject_type' => null, 'subject_id' => null, 'subject_name' => null, 'fields' => null, 'description' => $description,
         ]);
     }
 }

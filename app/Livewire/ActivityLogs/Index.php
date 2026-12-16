@@ -19,8 +19,9 @@ use Livewire\WithPagination;
 
 /**
  * Super Admin > Activity Logs: who added, changed or deleted what in SKIM, with each field before and after, and every
- * export and document download, newest first. Filtered by who (a user, or SKIM on its own), what was done, the kind
- * of record and the days, or searched by the record's name or number. Each user's page links here for theirs.
+ * export and document download, newest first. Filtered by who (a user, or SKIM on its own), the module, what was done,
+ * the kind of record (of that module, once one is picked) and the days, or searched by the record's name or number.
+ * Each user's page links here for theirs.
  * Kept ActivityLog::KEEP_YEARS.
  */
 #[Layout('layouts.app')]
@@ -33,7 +34,7 @@ class Index extends Component
     /** The "who" filter's value for what SKIM did by itself. */
     public const BY_SKIM = 'skim';
 
-    private const FILTERS = ['search', 'user', 'action', 'type', 'range'];
+    private const FILTERS = ['search', 'user', 'module', 'action', 'type', 'range'];
 
     /** The record's name or number, the user's name, or what was exported or downloaded. */
     #[Url(except: '')]
@@ -43,6 +44,10 @@ class Index extends Component
     #[Url(except: '')]
     public string $user = '';
 
+    /** An ActivityLog::MODULE_LABELS key. */
+    #[Url(except: '')]
+    public string $module = '';
+
     /** An ActivityLog::ACTIONS key. */
     #[Url(except: '')]
     public string $action = '';
@@ -51,9 +56,9 @@ class Index extends Component
     #[Url(except: '')]
     public string $type = '';
 
-    /** @var array{start?: ?string, end?: ?string} The days, from the date picker. */
-    #[Url(except: [])]
-    public array $range = [];
+    /** @var array{start?: ?string, end?: ?string}|null The days, from the date picker: null once it is cleared. */
+    #[Url(except: null)]
+    public ?array $range = null;
 
     /** The entry whose changes are shown in the side panel. */
     public ?int $viewingId = null;
@@ -62,6 +67,11 @@ class Index extends Component
     {
         if (in_array(str($property)->before('.')->toString(), self::FILTERS, true)) {
             $this->resetPage();
+        }
+
+        // Another module has other kinds of record
+        if ($property === 'module') {
+            $this->reset('type');
         }
     }
 
@@ -81,6 +91,7 @@ class Index extends Component
         return ActivityLog::query()
             ->when($this->user === self::BY_SKIM, fn ($q) => $q->whereNull('user_id')->where('user_name', ActivityLog::SKIM))
             ->when(ctype_digit($this->user), fn ($q) => $q->where('user_id', (int) $this->user))
+            ->when(isset(ActivityLog::MODULE_LABELS[$this->module]), fn ($q) => $q->where('module', $this->module))
             ->when(isset(ActivityLog::ACTIONS[$this->action]), fn ($q) => $q->where('action', $this->action))
             ->when($this->type !== '', fn ($q) => $q->where('subject_type', $this->type))
             ->when($from, fn ($q) => $q->where('occurred_at', '>=', $from))
@@ -119,11 +130,13 @@ class Index extends Component
         return User::orderBy('name')->get(['id', 'name']);
     }
 
-    /** @return array<string, string> the kinds of record in the log, by label */
+    /** @return array<string, string> the kinds of record in the log, of the module picked if one, by label */
     #[Computed]
     public function types(): array
     {
-        return ActivityLog::query()->whereNotNull('subject_type')->distinct()->pluck('subject_type')
+        return ActivityLog::query()->whereNotNull('subject_type')
+            ->when(isset(ActivityLog::MODULE_LABELS[$this->module]), fn ($q) => $q->where('module', $this->module))
+            ->distinct()->pluck('subject_type')
             ->mapWithKeys(fn (string $type) => [$type => ActivityLog::typeLabel($type)])
             ->sort()
             ->all();
@@ -146,7 +159,7 @@ class Index extends Component
 
     public function hasFilters(): bool
     {
-        return $this->search !== '' || $this->user !== '' || $this->action !== '' || $this->type !== '' || array_filter($this->range) !== [];
+        return $this->search !== '' || $this->user !== '' || $this->module !== '' || $this->action !== '' || $this->type !== '' || filled($this->range['start'] ?? null) || filled($this->range['end'] ?? null);
     }
 
     public function clearFilters(): void

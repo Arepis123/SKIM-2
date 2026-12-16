@@ -215,7 +215,7 @@ class Workers extends Component
     public function export(): StreamedResponse
     {
         $ids = $this->query()->pluck('workers.id');
-        ActivityLog::recordDownload('exported', "Workers list: {$ids->count()} ".str('worker')->plural($ids->count()).' (CSV)');
+        ActivityLog::recordDownload('exported', "Workers list: {$ids->count()} ".str('worker')->plural($ids->count()).' (CSV)', module: 'labour');
 
         return response()->streamDownload(function () use ($ids) {
             $out = fopen('php://output', 'w');

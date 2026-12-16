@@ -9,14 +9,17 @@ use Illuminate\Database\Eloquent\MassPrunable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * Who did what in SKIM (Super Admin > Activity Logs, and each user's page): every add, change and delete of a record,
  * with what changed (App\Listeners\RecordModelActivity), and every export and document download (recordDownload).
  * Done by a user, by SKIM itself (a nightly job, or what SKIM does on its own during a request: asSkim), or by
- * someone not signed in (setting a password from the emailed link). Kept KEEP_YEARS, then pruned each night.
+ * someone not signed in. Each entry has its module (MODULES), for the Activity Logs' module filter. Kept KEEP_YEARS,
+ * then pruned each night. Writing to the log never stops what is being done: a failure is reported, not thrown.
  */
 class ActivityLog extends Model
 {
@@ -44,10 +47,64 @@ class ActivityLog extends Model
     ];
 
     /**
-     * Not logged: the log itself, sign-ins and trusted browsers (kept on their own), and each user's recently viewed
-     * records and Home boxes.
+     * Not logged: the log itself, sign-ins and trusted browsers (kept on their own), notifications (messages, not
+     * records), and each user's recently viewed records and Home boxes.
      */
-    public const UNLOGGED_MODELS = [self::class, SignIn::class, TrustedBrowser::class, RecentView::class, HomeBox::class];
+    public const UNLOGGED_MODELS = [
+        self::class, SignIn::class, TrustedBrowser::class, DatabaseNotification::class, RecentView::class, HomeBox::class,
+    ];
+
+    /** The modules of the module filter, in menu order: SKIM's modules, then Super Admin's Configuration and Users. */
+    public const MODULE_LABELS = [
+        'contractor' => 'Contractor',
+        'labour' => 'Labour',
+        'local-transfer' => 'Local Transfer',
+        'vdr' => 'VDR',
+        'renewal' => 'Renewal',
+        'configuration' => 'Configuration',
+        'users' => 'Users',
+    ];
+
+    /**
+     * Each kind of record's module (a MODULE_LABELS key). An approval request or a done mark is in its subject's
+     * module (moduleOf).
+     */
+    private const MODULES = [
+        Contractor::class => 'contractor',
+        ContractorDocument::class => 'contractor',
+        Director::class => 'contractor',
+        MembershipReminder::class => 'contractor',
+        MembershipRenewal::class => 'contractor',
+        SpecialPass::class => 'contractor',
+        SpecialPassApplication::class => 'contractor',
+        StatusChange::class => 'contractor',
+        Worker::class => 'labour',
+        WorkerContract::class => 'labour',
+        WorkerDocument::class => 'labour',
+        WorkerEmployment::class => 'labour',
+        WorkerStatusChange::class => 'labour',
+        LeaveApplication::class => 'labour',
+        PoliceReport::class => 'labour',
+        LocalTransfer::class => 'local-transfer',
+        LocalTransferWorker::class => 'local-transfer',
+        VdrWorkorder::class => 'vdr',
+        VdrBatch::class => 'vdr',
+        VdrBatchWorker::class => 'vdr',
+        VdrApprovalStep::class => 'vdr',
+        VdrBiodata::class => 'vdr',
+        VdrDocument::class => 'vdr',
+        VdrLog::class => 'vdr',
+        VdrQuota::class => 'vdr',
+        PermitRenewal::class => 'renewal',
+        PermitRenewalWorker::class => 'renewal',
+        PermitRenewalApprovalStep::class => 'renewal',
+        PermitRenewalLog::class => 'renewal',
+        ListOption::class => 'configuration',
+        ClabSystem::class => 'configuration',
+        Recruiter::class => 'configuration',
+        Setting::class => 'configuration',
+        User::class => 'users',
+    ];
 
     /** Left out of what changed: bookkeeping, and each user's own preferences. */
     public const UNLOGGED_FIELDS = ['id', 'created_at', 'updated_at', 'remember_token', 'last_signed_in_at', 'menu_layout', 'notification_preferences'];
@@ -129,8 +186,9 @@ class ActivityLog extends Model
 
         self::write([
             'action' => $action,
+            'module' => self::moduleOf($model),
             'subject_type' => $model->getMorphClass(),
-            'subject_id' => $model->getKey(),
+            'subject_id' => self::idOf($model),
             'subject_name' => self::nameOf($model),
             'fields' => $changes,
         ]);
@@ -138,8 +196,9 @@ class ActivityLog extends Model
 
     /**
      * An export ('exported') or a document downloaded ('downloaded'): what it was, and the record it came from if one.
+     * Its module is the record's, or $module (a MODULE_LABELS key) for a list exported on its own.
      */
-    public static function recordDownload(string $action, string $description, ?Model $subject = null): void
+    public static function recordDownload(string $action, string $description, ?Model $subject = null, ?string $module = null): void
     {
         if (self::$paused) {
             return;
@@ -147,11 +206,24 @@ class ActivityLog extends Model
 
         self::write([
             'action' => $action,
+            'module' => $module ?? ($subject ? self::moduleOf($subject) : null),
             'subject_type' => $subject?->getMorphClass(),
-            'subject_id' => $subject?->getKey(),
+            'subject_id' => $subject ? self::idOf($subject) : null,
             'subject_name' => $subject ? self::nameOf($subject) : null,
             'description' => Str::limit($description, 250),
         ]);
+    }
+
+    /** The module a record is in: by its kind, or for one about another record (an approval request), that record's. */
+    public static function moduleOf(Model $model): ?string
+    {
+        return self::MODULES[$model::class] ?? self::moduleOfType($model->getAttribute('subject_type'));
+    }
+
+    /** The module of a kind of record, as stored (subject_type: a class or its morph alias). */
+    public static function moduleOfType(?string $subjectType): ?string
+    {
+        return $subjectType ? self::MODULES[Relation::getMorphedModel($subjectType) ?? $subjectType] ?? null : null;
     }
 
     /** @param  array<string, mixed>  $attributes */
@@ -159,12 +231,25 @@ class ActivityLog extends Model
     {
         $user = self::$bySkim ? null : auth()->user();
 
-        static::create($attributes + [
-            'user_id' => $user?->id,
-            'user_name' => $user?->name ?? (self::$bySkim || app()->runningInConsole() ? self::SKIM : self::NOT_SIGNED_IN),
-            'ip_address' => app()->runningInConsole() ? null : request()->ip(),
-            'occurred_at' => now(),
-        ]);
+        try {
+            static::create($attributes + [
+                'user_id' => $user?->id,
+                'user_name' => $user?->name ?? (self::$bySkim || app()->runningInConsole() ? self::SKIM : self::NOT_SIGNED_IN),
+                'ip_address' => app()->runningInConsole() ? null : request()->ip(),
+                'occurred_at' => now(),
+            ]);
+        } catch (Throwable $e) {
+            // What was being done goes ahead: a missing log entry is reported, a refused save would be worse
+            report($e);
+        }
+    }
+
+    /** The record's id, kept to find it again; a record whose id isn't a number keeps only its name. */
+    private static function idOf(Model $model): ?int
+    {
+        $key = $model->getKey();
+
+        return is_int($key) || (is_string($key) && ctype_digit($key)) ? (int) $key : null;
     }
 
     /**

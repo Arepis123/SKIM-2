@@ -307,6 +307,11 @@ class UsersTest extends TestCase
 
         $form = Livewire::actingAs($admin)->test(Form::class, ['user' => $auditor]);
         $form->set('accessUntil', today()->subDay()->toDateString())->call('submit')->assertHasErrors(['accessUntil' => 'Pick today or a later day.']);
+        // Cleared with the date picker's x, which sends null along with the save, as the browser does: no end
+        $form->set('accessUntil', today()->toDateString())->call('submit')
+            ->update(calls: [['method' => 'submit', 'params' => [], 'path' => '']], updates: ['accessUntil' => null])->assertHasNoErrors();
+        $this->assertNull($auditor->fresh()->access_until);
+
         $form->set('accessUntil', today()->toDateString())->call('submit')->assertHasNoErrors();
         $this->assertTrue($auditor->fresh()->access_until->isToday());
         Livewire::actingAs($admin)->test(Index::class)->assertSee('Until '.today()->format('d M Y'));

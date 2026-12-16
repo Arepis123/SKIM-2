@@ -45,6 +45,8 @@ class ActivityLogSeeder extends Seeder
         foreach ($entries as [$who, $action, $what, $when]) {
             ActivityLog::factory()->create($who + [
                 'action' => $action,
+                'module' => ActivityLog::moduleOfType($who['subject_type'] ?? null)
+                    ?? (is_string($what) && str_starts_with($what, 'Workers list') ? 'labour' : 'users'),
                 'subject_type' => $who['subject_type'] ?? null,
                 'subject_id' => $who['subject_id'] ?? null,
                 'subject_name' => $who['subject_name'] ?? null,

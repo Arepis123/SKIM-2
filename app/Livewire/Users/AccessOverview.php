@@ -86,7 +86,7 @@ class AccessOverview extends Component
     public function export(): StreamedResponse
     {
         $users = $this->users;
-        ActivityLog::recordDownload('exported', "Access overview: {$users->count()} ".str('user')->plural($users->count()).' (CSV)');
+        ActivityLog::recordDownload('exported', "Access overview: {$users->count()} ".str('user')->plural($users->count()).' (CSV)', module: 'users');
 
         return response()->streamDownload(function () use ($users) {
             $out = fopen('php://output', 'w');

@@ -54,8 +54,11 @@ class Form extends Component
     /** A User::POSITIONS key, or '' for none: staff with VDR or Renewal only. */
     public string $position = '';
 
-    /** The last day they may sign in (Y-m-d), or '' for no end: the day after, the account deactivates itself. */
-    public string $accessUntil = '';
+    /**
+     * The last day they may sign in (Y-m-d), or null for no end, as the date picker's clear button sends: the day
+     * after, the account deactivates itself.
+     */
+    public ?string $accessUntil = null;
 
     /** A colleague's id, picked to copy their access (updatedCopyFrom): emptied again once copied. */
     public string $copyFrom = '';
@@ -78,7 +81,7 @@ class Form extends Component
         $this->modules = $user->modules ?? [];
         $this->viewOnly = $user->view_only_modules ?? [];
         $this->position = (string) $user->position;
-        $this->accessUntil = (string) $user->access_until?->toDateString();
+        $this->accessUntil = $user->access_until?->toDateString();
     }
 
     /**
@@ -229,11 +232,11 @@ class Form extends Component
             $this->role = $user->role;
             $this->modules = $user->modules ?? [];
             $this->viewOnly = $user->view_only_modules ?? [];
-            $this->accessUntil = (string) $user->access_until?->toDateString();
+            $this->accessUntil = $user->access_until?->toDateString();
         }
 
         // A date already set may have passed (they are deactivated); a new one can't be in the past.
-        $newEnd = $this->accessUntil !== '' && $this->accessUntil !== (string) $user->access_until?->toDateString();
+        $newEnd = filled($this->accessUntil) && $this->accessUntil !== $user->access_until?->toDateString();
 
         // Staff need a module; Management may have the Dashboard alone.
         $staff = $this->role === User::ROLE_STAFF;

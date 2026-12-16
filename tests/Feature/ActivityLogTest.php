@@ -8,12 +8,18 @@ use App\Livewire\Contractors\Show as ContractorShow;
 use App\Livewire\Users\AccessOverview;
 use App\Livewire\Users\Form;
 use App\Models\ActivityLog;
+use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\User;
 use App\Models\Worker;
+use App\Notifications\SystemAlert;
 use App\Support\Menu;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Notifications\DatabaseNotification;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -139,6 +145,54 @@ class ActivityLogTest extends TestCase
         );
     }
 
+    public function test_each_entry_has_its_module_and_the_log_is_filtered_by_it(): void
+    {
+        $admin = $this->superAdmin();
+        $this->actingAs($admin);
+        $contractor = $this->contractor();
+        $staff = $this->staff(['name' => 'Nur Aisyah']);
+        ApprovalRequest::create(['subject_type' => 'leave', 'subject_id' => 1, 'requested_by' => $staff->id, 'requested_at' => now()]);
+        Livewire::test(AccessOverview::class)->call('export');
+
+        $this->assertSame(
+            [[$contractor->getMorphClass(), 'contractor'], [$staff->getMorphClass(), 'users'], [(new ApprovalRequest)->getMorphClass(), 'labour'], [null, 'users']],
+            ActivityLog::where('user_id', $admin->id)->orderBy('id')->get()->map(fn (ActivityLog $log) => [$log->subject_type, $log->module])->all(),
+        );
+
+        $page = Livewire::test(Index::class)->set('module', 'users');
+        $listed = fn () => $page->instance()->logs->map(fn (ActivityLog $log) => $log->subject_name ?? $log->description)->all();
+        $this->assertEqualsCanonicalizing([$admin->name, 'Nur Aisyah', 'Access overview: 2 users (CSV)'], $listed());
+
+        // Another module: its entries, and only its kinds of record to pick from
+        $page->set('type', $staff->getMorphClass())->set('module', 'contractor')->assertSet('type', '');
+        $this->assertSame(['Bina Jaya Sdn. Bhd. (CLAB000001)'], $listed());
+        $this->assertSame([$contractor->getMorphClass() => 'Contractor'], $page->instance()->types);
+    }
+
+    public function test_notifications_sent_and_read_are_not_logged(): void
+    {
+        $user = $this->staff();
+        $this->actingAs($user);
+
+        $user->notify(new SystemAlert('check', 'A check', 'Only a check.'));
+        $user->unreadNotifications->markAsRead();
+
+        $this->assertSame(0, ActivityLog::where('subject_type', (new DatabaseNotification)->getMorphClass())->count());
+        $this->assertNotNull($user->notifications()->sole()->read_at);
+    }
+
+    public function test_a_log_entry_that_cannot_be_written_never_stops_the_change(): void
+    {
+        Exceptions::fake();
+        $contractor = $this->contractor();
+        Schema::drop('activity_logs');
+
+        $contractor->update(['status' => 'suspended']);
+
+        $this->assertSame('suspended', $contractor->fresh()->status);
+        Exceptions::assertReported(QueryException::class);
+    }
+
     public function test_only_super_admin_see_the_activity_logs(): void
     {
         $admin = $this->superAdmin();
@@ -170,6 +224,7 @@ class ActivityLogTest extends TestCase
             ->set('type', (new Worker)->getMorphClass())->assertSee(['Worker One', 'Worker Two'])->assertDontSee('Workers list')
             ->call('clearFilters')
             ->set('range', ['start' => now()->subDays(2)->toDateString(), 'end' => now()->subDay()->toDateString()])->assertSee('Worker Two')->assertDontSee(['Worker One', 'Workers list'])
+            ->set('range', null)->assertSee(['Worker One', 'Worker Two', 'Workers list']) // cleared with the picker's x
             ->call('clearFilters')
             ->set('search', 'one')->assertSee('Worker One')->assertDontSee(['Worker Two', 'Workers list']);
     }

@@ -14,12 +14,18 @@
 
     <div class="filter-area">
         <div class="list-filters activity-filters">
-            <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search record, user or file..." clearable class="list-search" />
+            <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search records..." clearable class="list-search" />
 
             <flux:select wire:model.live="user" variant="listbox" searchable placeholder="Anyone" class="list-status" clearable>
                 <flux:select.option :value="\App\Livewire\ActivityLogs\Index::BY_SKIM">{{ \App\Models\ActivityLog::SKIM }}</flux:select.option>
                 @foreach ($this->users as $person)
                     <flux:select.option :value="(string) $person->id" wire:key="who-{{ $person->id }}">{{ $person->name }}</flux:select.option>
+                @endforeach
+            </flux:select>
+
+            <flux:select wire:model.live="module" variant="listbox" placeholder="Any module" class="list-status" clearable>
+                @foreach (\App\Models\ActivityLog::MODULE_LABELS as $key => $label)
+                    <flux:select.option :value="$key">{{ $label }}</flux:select.option>
                 @endforeach
             </flux:select>
 

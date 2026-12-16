@@ -52,7 +52,8 @@ class Show extends Component implements ViewOnlyInModule
 
     public string $newPassportNo = '';
 
-    public string $newPassportExpiry = '';
+    /** Y-m-d, or null once cleared with the date picker's clear button. */
+    public ?string $newPassportExpiry = null;
 
     /** The last permit date, as in the passport (when SKIM had none, or it was wrong). */
     public string $lastPermitDate = '';
@@ -197,7 +198,7 @@ class Show extends Component implements ViewOnlyInModule
 
         $this->workerId = $worker->id;
         $this->newPassportNo = (string) $worker->new_passport_no;
-        $this->newPassportExpiry = (string) $worker->new_passport_expires_at?->toDateString();
+        $this->newPassportExpiry = $worker->new_passport_expires_at?->toDateString();
         $this->lastPermitDate = (string) $worker->permit_expires_at?->toDateString();
         $this->newPermitDate = $worker->new_permit_expires_at->toDateString();
         $this->resetValidation();
