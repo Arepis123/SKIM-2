@@ -3,7 +3,6 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\SearchesContractors;
-use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\Worker;
@@ -16,8 +15,8 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * New local transfer: some of one contractor's workers move to another contractor. It goes to Management
- * for approval; staff do the handover once approved. Staff choose the worker type first: Normal (the
+ * New local transfer: some of one contractor's workers move to another contractor. HOU Operation verify it, then
+ * the CEO approves it; staff do the handover once approved. Staff choose the worker type first: Normal (the
  * contractor's own workers, for good) or Outsource (on CLAB's contract, usually a year; see LocalTransfer).
  * CLAB (Contractor::CLAB_ID) is listed first on both sides: a transfer to CLAB returns workers, one from CLAB
  * places workers it holds.
@@ -187,6 +186,8 @@ class Create extends Component
                 'worker_type' => $this->workerType,
                 'reason' => trim($this->reason),
                 'status' => 'requested',
+                'requested_by_id' => auth()->id(),
+                'approval_step' => 'hou_verified',
                 'submitted_at' => today(),
             ]);
             $transfer->workers()->attach(array_map('intval', $this->workerIds));
@@ -194,8 +195,8 @@ class Create extends Component
             return $transfer;
         });
 
-        ApprovalRequest::submit($transfer, auth()->user());
-        session()->flash('toast', "Local transfer {$transfer->reference_no} sent to Management for approval.");
+        $transfer->sendToHou(auth()->user());
+        session()->flash('toast', "Local transfer {$transfer->reference_no} sent to HOU Operation to verify. The CEO approves it next.");
 
         return $this->redirect(route('local-transfers.index'), navigate: true);
     }

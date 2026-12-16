@@ -15,7 +15,7 @@ use Livewire\Component;
  * ⌘K search in the header, on every page. Finds records as well as menus, by what CLAB staff search most
  * (7 Dec 2026): passport no., then company name, then CLAB ID; also permit no., worker name, SSM no. and
  * reference nos. An exact number comes first, so Enter opens it. With nothing typed: recently viewed,
- * actions and menus. Management find contractors and labours too (view only), and approval requests.
+ * actions and menus, from the modules the user opens. Management find approval requests too.
  */
 class GlobalSearch extends Component
 {
@@ -35,29 +35,45 @@ class GlobalSearch extends Component
     public function groups(): array
     {
         $q = trim($this->query);
-        $staff = auth()->user()->can('staff');
 
         if ($q === '') {
             return array_values(array_filter([
                 $this->recent(),
-                $staff ? $this->group('actions', 'Actions', $this->actions('')) : null,
+                $this->group('actions', 'Actions', $this->actions('')),
                 $this->group('menus', 'Menus', $this->menus('')),
             ], fn ($g) => $g && $g['items']));
         }
 
         $records = mb_strlen($q) >= self::MIN_LENGTH
-            ? [$this->labours($q), $this->contractors($q), $staff ? $this->applications($q) : $this->approvalRequests($q)]
+            ? [
+                $this->opens('labour') ? $this->labours($q) : null,
+                $this->opens('contractor') ? $this->contractors($q) : null,
+                $this->applications($q),
+                auth()->user()->isManagement() ? $this->approvalRequests($q) : null,
+            ]
             : [];
 
         $groups = array_filter([
             ...$records,
-            $staff ? $this->group('actions', 'Actions', [...$this->recordActions($records), ...$this->actions($q)]) : null,
+            $this->group('actions', 'Actions', [...$this->recordActions($records), ...$this->actions($q)]),
             $this->group('menus', 'Menus', $this->menus($q)),
         ], fn ($g) => $g && $g['items']);
 
         usort($groups, fn ($a, $b) => [$a['rank'], self::ORDER[$a['key']]] <=> [$b['rank'], self::ORDER[$b['key']]]);
 
         return $groups;
+    }
+
+    /** Whether the user opens a module (Super Admin > Users): its records and pages. */
+    private function opens(string $module): bool
+    {
+        return auth()->user()->canOpen($module);
+    }
+
+    /** Whether the user may add and change in a module (not view only there): its actions. */
+    private function edits(string $module): bool
+    {
+        return auth()->user()->canEdit($module);
     }
 
     // ----- Records -----
@@ -74,7 +90,7 @@ class GlobalSearch extends Component
             ->orderBy('name')->limit(self::PER_GROUP)->get();
 
         return $this->group('labours', 'Labours', $workers->map(fn (Worker $w) => $this->workerItem($w, $Q))->all(), $query->count(),
-            auth()->user()->can('staff') ? route('labour.workers', ['search' => $q]) : null);
+            route('labour.workers', ['search' => $q]));
     }
 
     private function contractors(string $q): ?array
@@ -88,10 +104,10 @@ class GlobalSearch extends Component
             ->orderBy('name')->limit(self::PER_GROUP)->get();
 
         return $this->group('contractors', 'Contractors', $contractors->map(fn (Contractor $c) => $this->contractorItem($c, $Q))->all(), $query->count(),
-            auth()->user()->can('staff') ? route('contractors.index', ['search' => $q]) : null);
+            route('contractors.index', ['search' => $q]));
     }
 
-    /** Staff: leave, special pass and local transfer by reference no. (only when the search has a digit). */
+    /** Leave, special pass and local transfer by reference no. (only when the search has a digit), from the modules they open. */
     private function applications(string $q): ?array
     {
         if (! preg_match('/\d/', $q)) {
@@ -102,31 +118,35 @@ class GlobalSearch extends Component
         $like = '%'.$q.'%';
         $rank = fn (string $ref) => $ref === $Q ? 0 : (str_starts_with($ref, $Q) ? 1 : 2);
 
+        $leave = $this->opens('labour');
+        $specialPass = $this->opens('contractor');
+        $transfer = $this->opens('local-transfer');
+
         $items = [
-            ...LeaveApplication::with('worker:id,name')->where('reference_no', 'like', $like)->latest('applied_at')->limit(self::PER_GROUP)->get()
+            ...! $leave ? [] : LeaveApplication::with('worker:id,name')->where('reference_no', 'like', $like)->latest('applied_at')->limit(self::PER_GROUP)->get()
                 ->map(fn ($l) => ['key' => 'leave-'.$l->id, 'icon' => 'calendar', 'title' => $l->reference_no,
                     'meta' => 'Leave · '.$l->worker->name.' · '.$l->leave_from->format('d M Y').' – '.$l->return_by->format('d M Y'),
                     'badge' => [$l->statusLabel(), $l->statusColor()], 'url' => route('labour.leave', ['view' => $l->id]), 'rank' => $rank($l->reference_no)]),
-            ...SpecialPassApplication::with('contractor:id,name')->where('reference_no', 'like', $like)->latest('applied_at')->limit(self::PER_GROUP)->get()
+            ...! $specialPass ? [] : SpecialPassApplication::with('contractor:id,name')->where('reference_no', 'like', $like)->latest('applied_at')->limit(self::PER_GROUP)->get()
                 ->map(fn ($a) => ['key' => 'spa-'.$a->id, 'icon' => 'id-card', 'title' => $a->reference_no,
                     'meta' => 'Special pass · '.$a->contractor->name.' · '.$a->reason,
                     'badge' => [$a->statusLabel(), $a->statusColor()],
                     'url' => route('contractors.show', ['contractor' => $a->contractor_id, 'tab' => 'special-pass', 'application' => $a->id]), 'rank' => $rank($a->reference_no)]),
-            ...LocalTransfer::with('fromContractor:id,name', 'toContractor:id,name')->where('reference_no', 'like', $like)->latest('submitted_at')->limit(self::PER_GROUP)->get()
-                ->map(fn ($t) => ['key' => 'lt-'.$t->id, 'icon' => 'arrow-left-right', 'title' => $t->reference_no,
+            ...! $transfer ? [] : LocalTransfer::with('fromContractor:id,name', 'toContractor:id,name')->where('reference_no', 'like', $like)->latest('submitted_at')->limit(self::PER_GROUP)->get()
+                ->map(fn ($t) => ['key' => 'lt-'.$t->id, 'icon' => 'handshake', 'title' => $t->reference_no,
                     'meta' => 'Local transfer · '.$t->fromContractor->name.' → '.$t->toContractor->name,
                     'badge' => [$t->stageLabel(), $t->stageColor()],
                     'url' => route('local-transfers.show', $t), 'rank' => $rank($t->reference_no)]),
         ];
 
-        $total = LeaveApplication::where('reference_no', 'like', $like)->count()
-            + SpecialPassApplication::where('reference_no', 'like', $like)->count()
-            + LocalTransfer::where('reference_no', 'like', $like)->count();
+        $total = ($leave ? LeaveApplication::where('reference_no', 'like', $like)->count() : 0)
+            + ($specialPass ? SpecialPassApplication::where('reference_no', 'like', $like)->count() : 0)
+            + ($transfer ? LocalTransfer::where('reference_no', 'like', $like)->count() : 0);
 
         return $this->group('applications', 'Applications', collect($items)->sortBy('rank')->take(self::PER_GROUP)->values()->all(), $total);
     }
 
-    /** Management: requests for approval, by reference no., worker, contractor or staff name. */
+    /** Management, who see every request for approval: by reference no., worker, contractor or staff name. */
     private function approvalRequests(string $q): ?array
     {
         $Q = mb_strtoupper($q);
@@ -149,8 +169,10 @@ class GlobalSearch extends Component
     private function recent(): ?array
     {
         $items = RecentView::latestFor(auth()->user())
+            ->filter(fn ($record) => $this->opens($record instanceof Worker ? 'labour' : 'contractor'))
             ->map(fn ($record) => $record instanceof Worker ? $this->workerItem($record) : $this->contractorItem($record))
             ->map(fn ($item) => ['key' => 'recent-'.$item['key']] + $item)
+            ->values()
             ->all();
 
         return $this->group('recent', 'Recently viewed', $items);
@@ -211,12 +233,14 @@ class GlobalSearch extends Component
         $top = fn (string $key) => collect($groups)->filter()->firstWhere('key', $key)['items'][0] ?? null;
         $actions = [];
 
-        if (($worker = $top('labours')) && $worker['rank'] <= 1) {
-            $actions[] = ['key' => 'apply-'.$worker['id'], 'icon' => 'calendar', 'title' => "Apply for leave for {$worker['title']}", 'url' => route('labour.leave', ['apply' => $worker['id']]), 'rank' => 1];
+        if (($worker = $top('labours')) && $worker['rank'] <= 1 && $this->edits('labour')) {
+            $actions[] = ['key' => 'apply-'.$worker['id'], 'icon' => 'calendar', 'title' => "Apply for leave for {$worker['title']}", 'url' => route('labour.leave.create', ['worker' => $worker['id']]), 'rank' => 1];
             $actions[] = ['key' => 'worker-status-'.$worker['id'], 'icon' => 'refresh-cw', 'title' => "Change status of {$worker['title']}", 'url' => route('labour.change-status', ['worker' => $worker['id']]), 'rank' => 1];
-            $actions[] = ['key' => 'transfer-'.$worker['id'], 'icon' => 'arrow-left-right', 'title' => "Transfer {$worker['title']} to another contractor", 'url' => route('local-transfers.create', ['worker' => $worker['id']]), 'rank' => 1];
         }
-        if (($contractor = $top('contractors')) && $contractor['rank'] === 0) {
+        if ($worker && $worker['rank'] <= 1 && $this->edits('local-transfer')) {
+            $actions[] = ['key' => 'transfer-'.$worker['id'], 'icon' => 'handshake', 'title' => "Transfer {$worker['title']} to another contractor", 'url' => route('local-transfers.create', ['worker' => $worker['id']]), 'rank' => 1];
+        }
+        if (($contractor = $top('contractors')) && $contractor['rank'] === 0 && $this->edits('contractor')) {
             $actions[] = ['key' => 'contractor-status-'.$contractor['id'], 'icon' => 'refresh-cw', 'title' => "Change status of {$contractor['title']}", 'url' => route('contractors.change-status', ['contractor' => $contractor['id']]), 'rank' => 1];
             $actions[] = ['key' => 'special-pass-'.$contractor['id'], 'icon' => 'id-card', 'title' => "New special pass application for {$contractor['title']}", 'url' => route('contractors.special-passes.create', $contractor['id']), 'rank' => 1];
         }
@@ -226,33 +250,32 @@ class GlobalSearch extends Component
 
     private function actions(string $q): array
     {
-        return $this->matching([
-            ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave', ['apply' => 'new'])],
-            ['key' => 'new-transfer', 'icon' => 'arrow-left-right', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')],
-            ['key' => 'new-workorder', 'icon' => 'id-card-lanyard', 'title' => 'New VDR workorder', 'words' => 'new workers quota visa', 'url' => route('vdr.workorders.create')],
-        ], $q);
+        return $this->matching(array_filter([
+            $this->edits('labour') ? ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave.create')] : null,
+            $this->edits('local-transfer') ? ['key' => 'new-transfer', 'icon' => 'handshake', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')] : null,
+            $this->edits('vdr') ? ['key' => 'new-workorder', 'icon' => 'id-card-lanyard', 'title' => 'New VDR workorder', 'words' => 'new workers quota visa', 'url' => route('vdr.workorders.create')] : null,
+        ]), $q);
     }
 
     private function menus(string $q): array
     {
         $user = auth()->user();
-        $staff = $user->can('staff');
 
         return $this->matching(array_filter([
-            $staff ? ['key' => 'home', 'icon' => 'house', 'title' => 'Home', 'url' => route('home')] : null,
+            ['key' => 'home', 'icon' => 'house', 'title' => 'Home', 'url' => route('home')],
             $user->can('management') ? ['key' => 'dashboard', 'icon' => 'chart-column', 'title' => 'Dashboard', 'words' => 'statistics', 'url' => route('dashboard')] : null,
-            $staff ? ['key' => 'contractor-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Contractor', 'words' => 'statistics summary', 'url' => route('contractors.dashboard')] : null,
-            $staff ? ['key' => 'contractors', 'icon' => 'building', 'title' => 'All contractors', 'meta' => 'Contractor', 'words' => 'company kontraktor syarikat', 'url' => route('contractors.index')] : null,
-            $staff ? ['key' => 'contractor-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Contractor', 'words' => 'blacklist suspend', 'url' => route('contractors.change-status')] : null,
-            $staff ? ['key' => 'labour-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Labour', 'words' => 'statistics summary workers', 'url' => route('labour.dashboard')] : null,
-            $staff ? ['key' => 'labours', 'icon' => 'users', 'title' => 'All labours', 'meta' => 'Labour', 'words' => 'workers pekerja', 'url' => route('labour.workers')] : null,
-            $staff ? ['key' => 'labour-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Labour', 'words' => 'workers runaway pekerja', 'url' => route('labour.change-status')] : null,
-            $staff ? ['key' => 'leave', 'icon' => 'calendar', 'title' => 'Leave application', 'meta' => 'Labour', 'words' => 'cuti', 'url' => route('labour.leave')] : null,
-            $staff ? ['key' => 'local-transfer-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Local Transfer', 'words' => 'statistics summary', 'url' => route('local-transfers.dashboard')] : null,
-            $staff ? ['key' => 'local-transfers', 'icon' => 'arrow-left-right', 'title' => 'All local transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
-            $staff ? ['key' => 'vdr-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'VDR', 'words' => 'statistics summary new workers', 'url' => route('vdr.dashboard')] : null,
-            $staff ? ['key' => 'vdr-workorders', 'icon' => 'id-card-lanyard', 'title' => 'All VDRs', 'meta' => 'VDR', 'words' => 'workorders new workers visa batch pekerja baru', 'url' => route('vdr.workorders.index')] : null,
-            $staff ? ['key' => 'vdr-quotas', 'icon' => 'ticket', 'title' => 'Quota', 'meta' => 'VDR', 'words' => 'kuota kdn 446 clab client approval balance', 'url' => route('vdr.quotas.index')] : null,
+            $this->opens('contractor') ? ['key' => 'contractor-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Contractor', 'words' => 'statistics summary', 'url' => route('contractors.dashboard')] : null,
+            $this->opens('contractor') ? ['key' => 'contractors', 'icon' => 'building', 'title' => 'All contractors', 'meta' => 'Contractor', 'words' => 'company kontraktor syarikat', 'url' => route('contractors.index')] : null,
+            $this->opens('contractor') ? ['key' => 'contractor-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Contractor', 'words' => 'blacklist suspend', 'url' => route('contractors.change-status')] : null,
+            $this->opens('labour') ? ['key' => 'labour-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Labour', 'words' => 'statistics summary workers', 'url' => route('labour.dashboard')] : null,
+            $this->opens('labour') ? ['key' => 'labours', 'icon' => 'users', 'title' => 'All labours', 'meta' => 'Labour', 'words' => 'workers pekerja', 'url' => route('labour.workers')] : null,
+            $this->opens('labour') ? ['key' => 'labour-status', 'icon' => 'refresh-cw', 'title' => 'Change Status', 'meta' => 'Labour', 'words' => 'workers runaway pekerja', 'url' => route('labour.change-status')] : null,
+            $this->opens('labour') ? ['key' => 'leave', 'icon' => 'calendar', 'title' => 'Leave application', 'meta' => 'Labour', 'words' => 'cuti', 'url' => route('labour.leave')] : null,
+            $this->opens('local-transfer') ? ['key' => 'local-transfer-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Local Transfer', 'words' => 'statistics summary', 'url' => route('local-transfers.dashboard')] : null,
+            $this->opens('local-transfer') ? ['key' => 'local-transfers', 'icon' => 'handshake', 'title' => 'All local transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
+            $this->opens('vdr') ? ['key' => 'vdr-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'VDR', 'words' => 'statistics summary new workers', 'url' => route('vdr.dashboard')] : null,
+            $this->opens('vdr') ? ['key' => 'vdr-workorders', 'icon' => 'id-card-lanyard', 'title' => 'All VDRs', 'meta' => 'VDR', 'words' => 'workorders new workers visa batch pekerja baru', 'url' => route('vdr.workorders.index')] : null,
+            $this->opens('vdr') ? ['key' => 'vdr-quotas', 'icon' => 'ticket', 'title' => 'Quota', 'meta' => 'VDR', 'words' => 'kuota kdn 446 clab client approval balance', 'url' => route('vdr.quotas.index')] : null,
             ['key' => 'approvals', 'icon' => 'clipboard-check', 'title' => $user->can('management') ? 'Approval requests' : 'My requests', 'meta' => 'Notifications', 'words' => 'approve approval', 'url' => route('notifications', ['tab' => 'approvals'])],
             ['key' => 'notifications', 'icon' => 'bell', 'title' => 'Notifications', 'words' => 'alerts messages', 'url' => route('notifications', ['tab' => 'notifications'])],
             ['key' => 'settings', 'icon' => 'settings', 'title' => 'Settings', 'url' => route('settings')],

@@ -14,8 +14,9 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Notification;
 
 /**
- * A request from staff for Management's approval. Every Management user is notified; the first to approve
- * or reject decides (confirmed by CLAB, 7 Dec 2026). The staff member who asked is then notified and carries
+ * A request from staff for the CEO's approval. Only users ranked CEO (User::isCeo) decide it, and each of them is
+ * notified; the first to approve or reject decides. Management and Super Admin see every request too. The staff
+ * member who asked is then notified and carries
  * on with the next step: print the Immigration letter, upload the signed letter, or hand over the transferred workers.
  */
 class ApprovalRequest extends Model
@@ -24,11 +25,11 @@ class ApprovalRequest extends Model
 
     /** What staff send for approval, keyed by the subject's morph alias (see AppServiceProvider). */
     public const TYPES = [
-        'leave' => ['label' => 'Leave application', 'icon' => 'calendar', 'next' => 'Print the letter for Immigration.'],
-        'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'next' => "Upload the CEO's signed letter to issue the passes."],
-        'local_transfer' => ['label' => 'Local transfer', 'icon' => 'arrow-left-right', 'next' => 'Hand over the workers.'],
-        'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'next' => 'Submit the batch to FWCMS.'],
-        'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'next' => 'Submit the renewal to JIM.'],
+        'leave' => ['label' => 'Leave application', 'icon' => 'calendar', 'module' => 'labour', 'next' => 'Print the letter for Immigration.'],
+        'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'module' => 'contractor', 'next' => "Upload the CEO's signed letter to issue the passes."],
+        'local_transfer' => ['label' => 'Local transfer', 'icon' => 'handshake', 'module' => 'local-transfer', 'next' => 'Hand over the workers.'],
+        'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'module' => 'vdr', 'next' => 'Submit the batch to FWCMS.'],
+        'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to JIM.'],
     ];
 
     public const STATUSES = [
@@ -101,6 +102,12 @@ class ApprovalRequest extends Model
         return self::TYPES[$this->subject_type]['icon'] ?? 'clipboard-check';
     }
 
+    /** The module the application belongs to (User::MODULES): its record opens for those who open it. */
+    public function module(): ?string
+    {
+        return self::TYPES[$this->subject_type]['module'] ?? null;
+    }
+
     public function nextStep(): string
     {
         // Outsourced workers go on a contract, generated before the handover.
@@ -147,6 +154,30 @@ class ApprovalRequest extends Model
         };
     }
 
+    /**
+     * The summary in two short lines for the list: who it is about, then the facts, without the words the
+     * Request column already says ("to renew", "new"). The sentence (summary()) stays for emails and search.
+     *
+     * @return array{who: string, what: string}
+     */
+    public function brief(): array
+    {
+        $s = $this->subject;
+        $workers = fn (int $count, string $kind = ''): string => $count.' '.($kind ? "{$kind} " : '').str('worker')->plural($count);
+
+        [$who, $facts] = match ($this->subject_type) {
+            'leave' => [$s->worker->name, ["{$s->days()} days", $s->destination, 'from '.$s->leave_from->format('d M Y')]],
+            'special_pass' => [$s->contractor->name, [$workers($s->passes->count()), $s->reason]],
+            'local_transfer' => ["{$s->fromContractor->name} → {$s->toContractor->name}", [$workers($s->workers_count, $s->isOutsource() ? 'outsource' : '')]],
+            'vdr_batch' => [$s->workorder->contractor->name, [$workers($s->workers->count(), $s->workorder->isOutsource() ? 'outsource' : ''), $s->country, "WO {$s->workorder->workorder_no}"]],
+            // Its reference is the workorder number, already in the Reference column
+            'permit_renewal' => [$s->contractor->name, [$s->workers->count().' '.str('permit')->plural($s->workers->count()), $s->isSpecialPass() ? 'Special Pass' : null]],
+            default => ['', []],
+        };
+
+        return ['who' => $who, 'what' => implode(' · ', array_filter($facts))];
+    }
+
     /** Where staff carry on once it is decided. */
     public function recordUrl(): ?string
     {
@@ -175,8 +206,8 @@ class ApprovalRequest extends Model
                 ? 'The application is no longer pending.'
                 : LeaveApplication::problemFor($s->worker, $s->leave_from, $s->return_by, $s->id),
             'special_pass' => $s->cancelled ? 'The application was withdrawn.' : null,
-            'local_transfer' => $s->status !== 'requested'
-                ? 'The transfer is no longer waiting for approval.'
+            'local_transfer' => $s->status !== 'requested' || $s->approval_step !== 'ceo_approved'
+                ? "The transfer is no longer waiting for the CEO's approval."
                 : LocalTransfer::contractorProblem($s->fromContractor, $s->toContractor),
             'vdr_batch' => match (true) {
                 ! $s->isInApproval() || $s->approval_step !== 'ceo_approved' => "The batch is no longer waiting for the CEO's approval.",
@@ -190,19 +221,25 @@ class ApprovalRequest extends Model
         };
     }
 
-    /** Management (and Super Admin) decide pending requests, never their own. */
+    /** Users ranked CEO decide pending requests, never their own. */
     public function canBeDecidedBy(User $user): bool
     {
-        return $this->status === 'pending' && Gate::forUser($user)->allows('management') && $this->requested_by !== $user->id;
+        return $this->status === 'pending' && $user->isCeo() && $this->requested_by !== $user->id;
     }
 
-    /** Whoever asked, and anyone who may decide, can see the request. */
+    /** Whoever asked, the CEO, Management and Super Admin can see the request. */
     public function isVisibleTo(User $user): bool
     {
-        return $this->requested_by === $user->id || Gate::forUser($user)->allows('management');
+        return $this->requested_by === $user->id || self::seesEveryRequest($user);
     }
 
-    /** Send $subject to Management. */
+    /** The CEO decides them; Management and Super Admin follow them. Staff see only their own. */
+    public static function seesEveryRequest(User $user): bool
+    {
+        return $user->isCeo() || Gate::forUser($user)->allows('management');
+    }
+
+    /** Send $subject to the CEO. */
     public static function submit(Model $subject, User $by): self
     {
         $request = static::create([
@@ -246,8 +283,7 @@ class ApprovalRequest extends Model
             match ($this->subject_type) {
                 'leave' => $this->subject->update(['status' => $status, 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]),
                 'special_pass' => $this->subject->update(['approval_status' => $status]),
-                'local_transfer' => $this->subject->update(['status' => $status]),
-                'vdr_batch', 'permit_renewal' => $this->subject->ceoDecided($by, $status, $note),
+                'local_transfer', 'vdr_batch', 'permit_renewal' => $this->subject->ceoDecided($by, $status, $note),
             };
             $this->update(['status' => $status, 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $note]);
         });
@@ -256,7 +292,7 @@ class ApprovalRequest extends Model
         $this->requester->notify(new ApprovalDecided($this->fresh(self::withDetails())));
     }
 
-    /** Once decided or withdrawn, the request no longer waits in any Management user's unread list. */
+    /** Once decided or withdrawn, the request no longer waits in anyone's unread list. */
     private function closeRequestNotifications(): void
     {
         DatabaseNotification::query()

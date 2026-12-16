@@ -30,7 +30,7 @@
                 <flux:field class="span-2">
                     <flux:label>Reason</flux:label>
                     <flux:autocomplete wire:model="reason" placeholder="Choose or type a reason">
-                        @foreach (\App\Models\SpecialPassApplication::REASONS as $option)
+                        @foreach (\App\Support\OptionLists::values('special-pass-reasons') as $option)
                             <flux:autocomplete.item>{{ $option }}</flux:autocomplete.item>
                         @endforeach
                     </flux:autocomplete>

@@ -2,12 +2,12 @@
 
 namespace App\Livewire\Hooks;
 
-use App\Livewire\Concerns\ViewOnlyForManagement;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use Livewire\ComponentHook;
 
 /**
- * Keeps view-only pages view only on the server, whatever the browser sends: hidden buttons are not
- * enough, since any action can be called directly. See ViewOnlyForManagement.
+ * Keeps a page view only on the server for those Super Admin set to view only in its module, whatever the browser
+ * sends: hidden buttons are not enough, since any action can be called directly. See ViewOnlyInModule.
  */
 class EnforceViewOnly extends ComponentHook
 {
@@ -32,6 +32,6 @@ class EnforceViewOnly extends ComponentHook
 
     private function viewOnly(): bool
     {
-        return $this->component instanceof ViewOnlyForManagement && ! auth()->user()?->can('staff');
+        return $this->component instanceof ViewOnlyInModule && ! auth()->user()?->canEdit($this->component->viewOnlyModule());
     }
 }

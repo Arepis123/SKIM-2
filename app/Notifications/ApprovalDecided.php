@@ -5,7 +5,7 @@ namespace App\Notifications;
 use App\Models\ApprovalRequest;
 use Illuminate\Notifications\Notification;
 
-/** To the staff member who asked: Management approved or rejected, and what to do next. */
+/** To the staff member who asked: the CEO approved or rejected, and what to do next. */
 class ApprovalDecided extends Notification
 {
     public function __construct(public ApprovalRequest $request) {}
@@ -19,7 +19,7 @@ class ApprovalDecided extends Notification
     {
         $request = $this->request->loadMissing(ApprovalRequest::withDetails());
         $approved = $request->status === 'approved';
-        $by = $request->decider?->name ?? 'Management';
+        $by = $request->decider?->name ?? 'the CEO';
 
         return [
             'kind' => 'decision',

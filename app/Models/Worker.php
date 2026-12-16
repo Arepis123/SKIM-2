@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\OptionLists;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -21,65 +22,22 @@ class Worker extends Model
         'inactive' => ['label' => 'Inactive', 'color' => 'zinc'],
     ];
 
-    /** CLAB worker substatuses, each word capitalised; acronyms (M.I.P, PTM, VDR, 6P) stay in capitals. */
-    public const SUBSTATUSES = [
-        'Unknown',
-        'Registered',
-        'Accepted',
-        'Rejected',
-        'Available',
-        'M.I.P',
-        'Booked',
-        'Hired',
-        'Runaway',
-        'Com/Deported',
-        'Death',
-        'Permit Expired',
-        'Passport Expired',
-        'Leave Without Notice',
-        'Leave With Notice',
-        'Unfit',
-        'Cancel Permit',
-        'Eviction',
-        'Cancel Permit (6P)',
-        'PTM (Pekerja Tidak Masuk)',
-        'Rehiring',
-        'Rekalibrasi',
-        'Old Registered',
-        'Others',
-        'Com-Runaway',
-        'Com-Unfit',
-        'Com-VDR',
-        'Renewal In-Progress',
-        'Unfit-Runaway',
-        'Runaway-VDR',
-        'Runaway-Rekab',
-        'Com-Repatriasi',
-    ];
-
     /**
-     * Substatuses that mean the worker is no longer working (status Inactive); every other one is Active.
-     * Grouping confirmed by CLAB (6 Dec 2026).
+     * Active or inactive: what Configuration > Labour > Substatuses says $substatus counts as (CLAB confirmed the
+     * grouping, 6 Dec 2026). One the list doesn't have counts as active.
      */
-    public const INACTIVE_SUBSTATUSES = [
-        'Rejected', 'Runaway', 'Com/Deported', 'Death', 'Leave Without Notice', 'Leave With Notice', 'Unfit',
-        'Cancel Permit', 'Eviction', 'Cancel Permit (6P)', 'PTM (Pekerja Tidak Masuk)', 'Com-Runaway', 'Com-Unfit',
-        'Com-VDR', 'Unfit-Runaway', 'Runaway-VDR', 'Runaway-Rekab', 'Com-Repatriasi',
-    ];
-
     public static function statusForSubstatus(string $substatus): string
     {
-        return in_array($substatus, self::INACTIVE_SUBSTATUSES, true) ? 'inactive' : 'active';
+        return OptionLists::groups('substatuses')[$substatus] ?? 'active';
     }
 
-    /** Why the worker can't move to $substatus, or null when it can. */
+    /**
+     * Why the worker can't move to $substatus, or null when it can. Which substatuses staff may choose is
+     * Configuration's (OptionLists::values('substatuses')), checked by Labour > Change Status.
+     */
     public function substatusChangeProblem(string $substatus): ?string
     {
-        return match (true) {
-            ! in_array($substatus, self::SUBSTATUSES, true) => 'Unknown substatus.',
-            $substatus === $this->substatus => "Already {$substatus}.",
-            default => null,
-        };
+        return $substatus === $this->substatus ? "Already {$substatus}." : null;
     }
 
     /** Record the change in the worker's status history and apply it (status follows the substatus). */
@@ -142,7 +100,7 @@ class Worker extends Model
      */
     public const POLICE_REPORT_AFTER_MONTHS = 2;
 
-    public const POLICE_REPORT_SUBSTATUS = 'Cancel Permit';
+    public const POLICE_REPORT_SUBSTATUS = 'Runaway';
 
     /** The 13-year limit for the labour list's filter. */
     public const WORK_LIMIT = [
@@ -158,12 +116,6 @@ class Worker extends Model
         'later' => ['label' => 'More than 6 months', 'color' => 'green'],
     ];
 
-    /** Source countries approved for the construction sector. */
-    public const NATIONALITIES = [
-        'Bangladesh', 'Cambodia', 'India', 'Indonesia', 'Kazakhstan', 'Laos', 'Myanmar', 'Nepal',
-        'Pakistan', 'Philippines', 'Sri Lanka', 'Thailand', 'Turkmenistan', 'Uzbekistan', 'Vietnam',
-    ];
-
     /**
      * Work permit (PLKS) no.: "EP" then 18 letters or digits, e.g. EP900516228180525F09.
      * Confirmed by CLAB (7 Dec 2026): always "EP" followed by 18 characters.
@@ -174,23 +126,6 @@ class Worker extends Model
     public const STATES = [
         'Johor', 'Kedah', 'Kelantan', 'Kuala Lumpur', 'Melaka', 'Negeri Sembilan', 'Pahang', 'Perak',
         'Perlis', 'Pulau Pinang', 'Putrajaya', 'Selangor', 'Terengganu',
-    ];
-
-    /** CIDB construction trades (code => name). Placeholder list until CLAB confirms it. */
-    public const WORK_TRADES = [
-        'GW' => 'General Worker',
-        'BL' => 'Bricklayer',
-        'BB' => 'Bar Bender',
-        'CP' => 'Carpenter',
-        'CC' => 'Concretor',
-        'PL' => 'Plasterer',
-        'TL' => 'Tiler',
-        'PT' => 'Painter',
-        'SC' => 'Scaffolder',
-        'WD' => 'Welder',
-        'PB' => 'Plumber',
-        'EW' => 'Electrical Wireman',
-        'MO' => 'Machine Operator',
     ];
 
     protected function casts(): array
@@ -221,14 +156,16 @@ class Worker extends Model
         return $this->date_of_birth ? (int) $this->date_of_birth->diffInYears(today()) : null;
     }
 
-    /** "GW – General Worker". */
+    /** "GW – General Worker": the trade's name from Configuration > Labour > Work trades. */
     public function workTradeLabel(): ?string
     {
         if (! $this->work_trade) {
             return null;
         }
 
-        return isset(self::WORK_TRADES[$this->work_trade]) ? $this->work_trade.' – '.self::WORK_TRADES[$this->work_trade] : $this->work_trade;
+        $name = OptionLists::names('work-trades')[$this->work_trade] ?? null;
+
+        return $name ? $this->work_trade.' – '.$name : $this->work_trade;
     }
 
     /** Address in Malaysia, one line per part. */

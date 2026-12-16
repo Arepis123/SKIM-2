@@ -40,8 +40,10 @@
             </flux:popover>
         </flux:dropdown>
 
+        <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
         @if ($this->hasFilters())
-            <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+            <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
         @endif
     </div>
 
@@ -94,6 +96,7 @@
                             </flux:badge>
                         @else
                             <flux:badge size="sm" :color="$transfer->stageColor()" inset="top bottom">{{ $transfer->stageLabel() }}</flux:badge>
+                            <x-done-badge :record="$transfer" inset="top bottom" />
                         @endif
                     </flux:table.cell>
                     <flux:table.cell>
@@ -108,7 +111,7 @@
                                 @if ($transfer->canGenerateContract() && ! $transfer->hasContract())
                                     <flux:menu.item icon="file-text" :href="route('local-transfers.show', [$transfer, 'action' => 'contract'])" wire:navigate>Generate Contract</flux:menu.item>
                                 @elseif ($transfer->canHandOver())
-                                    <flux:menu.item icon="arrow-left-right" :href="route('local-transfers.show', [$transfer, 'action' => 'handover'])" wire:navigate>Handover</flux:menu.item>
+                                    <flux:menu.item icon="handshake" :href="route('local-transfers.show', [$transfer, 'action' => 'handover'])" wire:navigate>Handover</flux:menu.item>
                                 @endif
                                 @if ($transfer->hasContract())
                                     <flux:menu.item icon="printer" :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:menu.item>

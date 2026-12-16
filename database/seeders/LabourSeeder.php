@@ -5,6 +5,7 @@ namespace Database\Seeders;
 use App\Models\LeaveApplication;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use App\Support\OptionLists;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 
@@ -81,6 +82,8 @@ class LabourSeeder extends Seeder
         $workers = Worker::where('status', 'active')->whereDate('permit_expires_at', '>', today()->addDays(60))
             ->whereDate('passport_expires_at', '>', today()->addDays(60))->inRandomOrder()->limit(60)->get();
 
+        $reasons = OptionLists::values('leave-reasons');
+
         foreach ($workers as $i => $worker) {
             // Spread leave from 6 months ago to 5 weeks ahead.
             $from = today()->subDays(180)->addDays((int) round($i * 215 / max(1, $workers->count() - 1)));
@@ -100,7 +103,7 @@ class LabourSeeder extends Seeder
             $leave = LeaveApplication::create([
                 'worker_id' => $worker->id,
                 'contractor_id' => $worker->contractor_id,
-                'reason' => LeaveApplication::REASONS[mt_rand(0, 3) === 0 ? mt_rand(1, 5) : 0],
+                'reason' => $reasons[mt_rand(0, 3) === 0 ? mt_rand(1, count($reasons) - 1) : 0],
                 'destination' => (self::DESTINATIONS[$worker->nationality] ?? ['Home'])[array_rand(self::DESTINATIONS[$worker->nationality] ?? ['Home'])].', '.$worker->nationality,
                 'leave_from' => $from, 'return_by' => $returnBy,
                 ...$this->travel($worker),

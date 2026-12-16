@@ -9,7 +9,7 @@
             <flux:subheading>Workers moved between contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
-        <flux:button icon="arrow-left-right" :href="route('local-transfers.index')" wire:navigate>All local transfers</flux:button>
+        <flux:button icon="handshake" :href="route('local-transfers.index')" wire:navigate>All local transfers</flux:button>
     </div>
 
     @include('livewire.local-transfers.partials.stat-strip')

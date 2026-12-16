@@ -1,5 +1,5 @@
 {{-- Change Status: CLAB's police report for workers it can't trace. Kept once, and linked in the documents of each
-     worker set to Cancel Permit. $hint says when it is needed. --}}
+     worker set to Runaway. $hint says when it is needed. --}}
 <div class="flex flex-col gap-4">
     <div>
         <flux:heading>Police report</flux:heading>

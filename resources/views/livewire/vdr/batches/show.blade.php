@@ -9,6 +9,9 @@
         $types = $batch->biodataTypeCounts();
         $ptm = $batch->workers->where('is_ptm', true)->count();
         $draft = $batch->canChangeWorkers();
+        // View only in VDR (Super Admin > Users): the draft can't be changed, nor the batch moved on or closed
+        $editsVdr = auth()->user()->can('edit-module', 'vdr');
+        $editable = $draft && $editsVdr;
         $quotaProblem = $workorder->quotaProblem();
         $sendProblem = $draft ? $batch->sendProblem() : null;
         $steps = \App\Models\VdrBatch::APPROVAL_STEPS;
@@ -23,6 +26,9 @@
         // A return in the latest round: the batch came back to Operation and has not been sent again yet
         $returned = $lastReturn && $lastReturn->round === $batch->approval_round ? $lastReturn : null;
         $standalone ??= false;
+        $canMarkDone = $batch->canMarkDone(auth()->user());
+        // Pages opened from here (Add workers, a stage's form) go back to the batch page on its own when opened from it
+        $fromHere = $standalone ? ['full-page' => 1] : [];
     @endphp
 
     @unless ($standalone)
@@ -46,13 +52,14 @@
                 <flux:text variant="strong">{{ $contractor->name }}</flux:text>
                 <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }} workers</flux:badge>
                 <flux:badge size="sm" :color="$batch->stageColor()">{{ $batch->stageLabel() }}</flux:badge>
+                <x-done-badge :record="$batch" />
                 @if ($batch->is_replacement)
                     <flux:badge size="sm" color="sky">Replacement</flux:badge>
                 @endif
             </div>
         </div>
 
-        @if ($draft || $myStep || $next || $letters->isNotEmpty() || $batch->canClose() || $standalone)
+        @if ($editable || $myStep || ($editsVdr && ($next || $batch->canClose())) || $canMarkDone || $letters->isNotEmpty() || $standalone)
             <div class="detail-actions">
                 @if ($letters->isNotEmpty())
                     <flux:dropdown position="bottom" align="end">
@@ -68,7 +75,7 @@
                     </flux:dropdown>
                 @endif
 
-                @if ($draft)
+                @if ($editable)
                     @if ($quotaProblem)
                         <flux:tooltip :content="$quotaProblem">
                             <div>
@@ -76,7 +83,7 @@
                             </div>
                         </flux:tooltip>
                     @else
-                        <flux:button icon="user-plus" wire:click="startAdding">Add workers</flux:button>
+                        <flux:button icon="user-plus" :href="route('vdr.batches.add-workers', ['batch' => $batch, ...$fromHere])" wire:navigate>Add workers</flux:button>
                     @endif
                     @if ($sendProblem)
                         <flux:tooltip :content="$sendProblem">
@@ -90,7 +97,7 @@
                 @elseif ($myStep)
                     <flux:button icon="undo-2" wire:click="startReturn">Return to Operation</flux:button>
                     <flux:button variant="primary" icon="check" wire:click="startStep">{{ $waiting['action'] }}</flux:button>
-                @elseif ($next)
+                @elseif ($editsVdr && $next)
                     @if ($batch->status === 'submitted')
                         <flux:button icon="circle-x" wire:click="startReject">Rejected by FWCMS</flux:button>
                     @endif
@@ -100,12 +107,16 @@
                                 <flux:button variant="primary" :icon="$next['icon']" disabled>{{ $next['action'] }}</flux:button>
                             </div>
                         </flux:tooltip>
+                    @elseif (isset($next['page']))
+                        <flux:button variant="primary" :icon="$next['icon']" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => $next['page'], ...$fromHere])" wire:navigate>{{ $next['action'] }}</flux:button>
                     @else
                         <flux:button variant="primary" :icon="$next['icon']" wire:click="startProgress">{{ $next['action'] }}</flux:button>
                     @endif
+                @elseif ($canMarkDone)
+                    <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
                 @endif
 
-                @if ($batch->canClose())
+                @if ($editsVdr && $batch->canClose())
                     <flux:dropdown position="bottom" align="end">
                         <flux:button icon="ellipsis" aria-label="More actions" />
                         <flux:menu>
@@ -150,7 +161,7 @@
     @elseif ($waiting && $waiting['position'])
         @php
             $stepNo = array_search($batch->approval_step, array_keys($steps), true) + 1;
-            $holders = \App\Models\User::inPosition($waiting['position'])->orderBy('name')->pluck('name');
+            $holders = \App\Models\User::inPosition($waiting['position'], \App\Models\VdrBatch::MODULE)->orderBy('name')->pluck('name');
         @endphp
         <div class="approval-callout">
             <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
@@ -160,7 +171,7 @@
                     : ($holders->isNotEmpty() ? $holders->join(', ', ' or ').' can do this step.' : 'No one holds the '.$waiting['holder'].' position yet.').' They have been notified.'" />
         </div>
     @elseif ($batch->approvalRequest && in_array($batch->status, ['in_approval', 'approved'], true))
-        {{-- The CEO's step: Management decide in Notifications --}}
+        {{-- The CEO's step: decided in Notifications --}}
         <x-approval-callout :request="$batch->approvalRequest" :next="$batch->status === 'approved'" />
     @elseif ($next)
         <div class="approval-callout">
@@ -177,7 +188,7 @@
             <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$batch->completed_at?->format('d M Y')"
                 :text="$inLabour.' '.str('worker')->plural($inLabour).' now in Labour with their work permits (PLKS).'" />
         </div>
-    @elseif ($draft)
+    @elseif ($editable)
         <div class="approval-callout" x-data="{ open: true }" x-show="open">
             <flux:callout icon="pencil" color="sky" heading="Draft: workers can still be added or taken out"
                 text="Each worker uses one place in the workorder's quota. Taking a worker out gives the place back. Once the batch leaves draft, its places are used for good.">
@@ -191,6 +202,9 @@
             <flux:callout icon="circle-x" :heading="'Closed on '.$batch->closed_at?->format('d M Y')" :text="'Reason: '.$batch->close_reason.' The workers in it still use their quota places.'" />
         </div>
     @endif
+
+    {{-- Once it has ended: marked as done for audit, or to mark --}}
+    <x-done-callout :record="$batch" what="batch" />
 
     {{-- Outsource: the workers must come back to CLAB when the contract ends --}}
     @if ($returnTone = $batch->returnTone())
@@ -216,7 +230,9 @@
                 </x-slot>
                 @unless ($quotaProblem)
                     <x-slot name="actions">
-                        <flux:button size="sm" icon="user-plus" :href="route('vdr.batches.create', ['workorder' => $workorder, 'replacing' => $batch->id])" wire:navigate>Register replacement batch</flux:button>
+                        @can('edit-module', 'vdr')
+                            <flux:button size="sm" icon="user-plus" :href="route('vdr.batches.create', ['workorder' => $workorder, 'replacing' => $batch->id])" wire:navigate>Register replacement batch</flux:button>
+                        @endcan
                     </x-slot>
                 @endunless
             </flux:callout>
@@ -262,7 +278,7 @@
                         <flux:table.column>CV receipt</flux:table.column>
                         <flux:table.column>Entry date</flux:table.column>
                         <flux:table.column>Arrival</flux:table.column>
-                        @if ($draft)
+                        @if ($editable)
                             <flux:table.column><span class="sr-only">Actions</span></flux:table.column>
                         @endif
                     </flux:table.columns>
@@ -296,7 +312,7 @@
                                         —
                                     @endif
                                 </flux:table.cell>
-                                @if ($draft)
+                                @if ($editable)
                                     <flux:table.cell align="end">
                                         <flux:button variant="ghost" size="sm" icon="user-minus" inset="top bottom" wire:click="confirmRemove({{ $worker->id }})" aria-label="Take {{ $worker->name }} out of the batch" />
                                     </flux:table.cell>
@@ -304,10 +320,10 @@
                             </flux:table.row>
                         @empty
                             <flux:table.row>
-                                <flux:table.cell :colspan="$draft ? 11 : 10">
+                                <flux:table.cell :colspan="$editable ? 11 : 10">
                                     <div class="table-empty">
                                         <flux:heading>No workers in this batch</flux:heading>
-                                        <flux:text>{{ $draft ? 'Add workers from the biodata to apply for them.' : 'The workers in this batch will appear here.' }}</flux:text>
+                                        <flux:text>{{ $editable ? 'Add workers from the biodata to apply for them.' : 'The workers in this batch will appear here.' }}</flux:text>
                                     </div>
                                 </flux:table.cell>
                             </flux:table.row>
@@ -363,7 +379,7 @@
                                 <flux:table.cell>
                                     <flux:badge size="sm" :color="$color" inset="top bottom">{{ $label }}</flux:badge>
                                 </flux:table.cell>
-                                <flux:table.cell>{{ $record?->by_name ?? ($label === 'Waiting' ? ($step['position'] ? $step['holder'] : 'Management') : '—') }}</flux:table.cell>
+                                <flux:table.cell>{{ $record?->by_name ?? ($label === 'Waiting' ? ucfirst($step['holder']) : '—') }}</flux:table.cell>
                                 <flux:table.cell class="tabular">{{ $record?->acted_at->format('d M Y, g:i a') ?? '—' }}</flux:table.cell>
                                 <flux:table.cell class="cell-wrap">{{ $record?->comment ?? '—' }}</flux:table.cell>
                             </flux:table.row>
@@ -381,12 +397,12 @@
 
         {{-- Files kept on the batch --}}
         <flux:tab.panel name="documents" class="tab-panel">
-            @include('livewire.vdr.partials.documents', ['documents' => $batch->documents, 'what' => 'batch'])
+            @include('livewire.vdr.partials.documents', ['documents' => $batch->documents, 'what' => 'batch', 'locked' => $batch->isDone()])
         </flux:tab.panel>
 
         {{-- What happened to the batch, and notes to follow up --}}
         <flux:tab.panel name="log" class="tab-panel">
-            @include('livewire.vdr.partials.tracking-log', ['logs' => $batch->logs, 'what' => 'batch'])
+            @include('livewire.vdr.partials.tracking-log', ['logs' => $batch->logs, 'what' => 'batch', 'locked' => $batch->isDone()])
         </flux:tab.panel>
 
         {{-- The batch, who sent it, and the contractor --}}
@@ -558,31 +574,9 @@
         </flux:tab.panel>
     </flux:tab.group>
 
-    {{-- Draft: add workers from the biodata, within the quota --}}
-    <flux:modal name="batch-add-workers" class="picker-modal">
-        @if ($draft)
-            <form wire:submit="addWorkers" class="modal-form">
-                <div>
-                    <flux:heading size="lg">Add workers to batch {{ $batch->batch_no }}</flux:heading>
-                </div>
-
-                <div>
-                    @include('livewire.vdr.partials.biodata-picker', ['country' => $batch->country])
-                </div>
-
-                <div class="modal-actions">
-                    <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
-                    </flux:modal.close>
-                    <flux:button type="submit" variant="primary">Add {{ count($biodataIds) ?: '' }} {{ str('worker')->plural(max(1, count($biodataIds))) }}</flux:button>
-                </div>
-            </form>
-        @endif
-    </flux:modal>
-
     {{-- Draft: send for approval; the places are then used for good --}}
     <flux:modal name="batch-send" class="save-view-modal">
-        @if ($draft && ! $sendProblem)
+        @if ($editable && ! $sendProblem)
             <form wire:submit="sendForApproval" class="modal-form">
                 <div>
                     <flux:heading size="lg">Send batch {{ $batch->batch_no }} for approval?</flux:heading>
@@ -609,7 +603,7 @@
                     <flux:heading size="lg">{{ $waiting['label'] }}</flux:heading>
                     <flux:text class="card-header-text">
                         {{ $batch->approval_step === 'finance_verified'
-                            ? "Then it goes to Management for the CEO's approval."
+                            ? "Then it goes to the CEO for approval."
                             : 'Then it goes to '.$steps[array_keys($steps)[array_search($batch->approval_step, array_keys($steps), true) + 1]]['holder'].' for the next step.' }}
                     </flux:text>
                 </div>
@@ -649,7 +643,7 @@
 
     {{-- Draft: take a worker out; the place goes back to the quota --}}
     <flux:modal name="batch-remove-worker" class="save-view-modal">
-        @if ($draft && $removing)
+        @if ($editable && $removing)
             <form wire:submit="removeWorker" class="modal-form">
                 <div>
                     <flux:heading size="lg">Take {{ $removing->name }} out of batch {{ $batch->batch_no }}?</flux:heading>
@@ -666,4 +660,5 @@
         @endif
     </flux:modal>
     @include('livewire.vdr.batches.partials.progress-modals')
+    <x-done-modals :record="$batch" what="batch" locks="no more changes, documents or tracking log notes" placeholder="e.g. Missing FCL copies uploaded." />
 </div>

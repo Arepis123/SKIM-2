@@ -2,6 +2,8 @@
 
 namespace App\Livewire\LocalTransfers;
 
+use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\LocalTransfer;
 use App\Support\OutsourceContract;
 use Flux\Flux;
@@ -12,16 +14,19 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
- * Transfer details: the two contractors, the workers and what has happened, as tabs. Staff do the handover
- * of an approved transfer, or cancel one that is still open, from here. For outsourced workers going to a
+ * Transfer details: the two contractors, the workers, the approval steps and what has happened, as tabs. HOU Operation verify or reject
+ * a requested transfer here (the CEO then decides it in Notifications). Staff do the handover of an approved
+ * transfer, or cancel one that is still open, from here. For outsourced workers going to a
  * contractor they first generate CLAB's contract (usually a year) for the receiving contractor. ?action=handover, ?action=contract or
  * ?action=cancel opens that step straight away (from the list's row menu).
  */
 #[Layout('layouts.app')]
 #[Title('Transfer details')]
-class Show extends Component
+class Show extends Component implements ViewOnlyInModule
 {
-    public const TABS = ['contractors', 'workers', 'activity'];
+    use MarksDone;
+
+    public const TABS = ['contractors', 'workers', 'approval', 'activity'];
 
     public LocalTransfer $transfer;
 
@@ -37,6 +42,27 @@ class Show extends Component
     public string $contractMonths = '';
 
     public string $cancelReason = '';
+
+    /** HOU Operation's comment when verifying (optional). */
+    public string $stepComment = '';
+
+    /** Why HOU Operation reject it. */
+    public string $rejectReason = '';
+
+    public function viewOnlyModule(): string
+    {
+        return 'local-transfer';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return [];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['tab'];
+    }
 
     public function mount(LocalTransfer $transfer): void
     {
@@ -74,7 +100,7 @@ class Show extends Component
             'handoverDate' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$transfer->earliestHandoverDate()->toDateString()],
         ], [
             'handoverDate.before_or_equal' => 'The handover date cannot be in the future.',
-            'handoverDate.after_or_equal' => 'The handover date cannot be before Management approved it ('.$transfer->earliestHandoverDate()->format('d M Y').').',
+            'handoverDate.after_or_equal' => 'The handover date cannot be before the CEO approved it ('.$transfer->earliestHandoverDate()->format('d M Y').').',
         ], ['handoverDate' => 'handover date']);
 
         if ($problem = $transfer->handoverProblem(Carbon::parse($this->handoverDate))) {
@@ -104,7 +130,7 @@ class Show extends Component
         $this->validate([
             'contractStart' => ['required', 'date', 'after_or_equal:'.$transfer->earliestHandoverDate()->toDateString(), 'before_or_equal:'.today()->addDays(90)->toDateString()],
         ], [
-            'contractStart.after_or_equal' => 'The contract cannot start before Management approved the transfer ('.$transfer->earliestHandoverDate()->format('d M Y').').',
+            'contractStart.after_or_equal' => 'The contract cannot start before the CEO approved the transfer ('.$transfer->earliestHandoverDate()->format('d M Y').').',
             'contractStart.before_or_equal' => 'The contract must start within 90 days.',
         ], ['contractStart' => 'contract start date', 'contractMonths' => 'contract length']);
 
@@ -120,6 +146,50 @@ class Show extends Component
 
         $transfer->generateContract(Carbon::parse($this->contractStart), auth()->user()->name, (int) $this->contractMonths);
         $this->closeAction('contract', "Contract {$transfer->contract_no} generated. Print it for both parties to sign before the handover.");
+    }
+
+    // ----- HOU Operation's step -----
+
+    public function startVerify(): void
+    {
+        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
+        $this->reset('stepComment');
+        $this->resetValidation();
+        Flux::modal('transfer-verify')->show();
+    }
+
+    public function verify(): void
+    {
+        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
+        $this->validate(['stepComment' => ['nullable', 'string', 'max:500']], [], ['stepComment' => 'comment']);
+
+        $this->transfer->verify(auth()->user(), $this->stepComment);
+        Flux::modal('transfer-verify')->close();
+        Flux::toast(variant: 'success', text: "Transfer {$this->transfer->reference_no} verified. Sent to the CEO for approval.");
+        $this->reset('stepComment');
+        $this->transfer->refresh();
+    }
+
+    public function startReject(): void
+    {
+        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
+        $this->reset('rejectReason');
+        $this->resetValidation();
+        Flux::modal('transfer-reject')->show();
+    }
+
+    public function reject(): void
+    {
+        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
+        $this->validate(['rejectReason' => ['required', 'string', 'max:500']], [
+            'rejectReason.required' => 'Give the reason, so whoever requested it knows why.',
+        ], ['rejectReason' => 'reason']);
+
+        $this->transfer->rejectAtStep(auth()->user(), $this->rejectReason);
+        Flux::modal('transfer-reject')->close();
+        Flux::toast(variant: 'success', text: "Transfer {$this->transfer->reference_no} rejected. The workers stay where they are.");
+        $this->reset('rejectReason');
+        $this->transfer->refresh();
     }
 
     public function startCancel(): void
@@ -146,9 +216,14 @@ class Show extends Component
         $this->transfer->refresh();
     }
 
+    protected function doneRecord(): LocalTransfer
+    {
+        return $this->transfer;
+    }
+
     public function render()
     {
-        $this->transfer->loadMissing('fromContractor', 'toContractor', 'workers.contractor', 'approvalRequest.requester', 'approvalRequest.decider');
+        $this->transfer->loadMissing('requestedBy', 'fromContractor', 'toContractor', 'workers.contractor', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
 
         return view('livewire.local-transfers.show');
     }

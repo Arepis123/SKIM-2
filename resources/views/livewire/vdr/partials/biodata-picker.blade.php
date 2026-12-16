@@ -4,6 +4,7 @@
     $selected = count($biodataIds);
     $candidates = $this->candidates;
     $full = $selected >= $left;
+    $tradeNames = \App\Support\OptionLists::names('work-trades');
 @endphp
 
 <div class="card-header">
@@ -69,7 +70,7 @@
                             <flux:badge size="sm" :color="$candidate->type === 'own' ? 'blue' : 'teal'" inset="top bottom">{{ $candidate->typeLabel() }}</flux:badge>
                         </flux:table.cell>
                         <flux:table.cell>{{ $candidate->recruiter->name }}</flux:table.cell>
-                        <flux:table.cell>{{ \App\Models\Worker::WORK_TRADES[$candidate->trade] ?? $candidate->trade ?? '—' }}</flux:table.cell>
+                        <flux:table.cell>{{ $tradeNames[$candidate->trade] ?? $candidate->trade ?? '—' }}</flux:table.cell>
                         <flux:table.cell>{{ $candidate->received_at->format('d M Y') }}</flux:table.cell>
                     </flux:table.row>
                 @empty

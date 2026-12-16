@@ -59,10 +59,6 @@ class ContractorRecordsSeeder extends Seeder
      */
     private function seedMembership(Contractor $c): void
     {
-        if ($c->status === 'pending') {
-            return;
-        }
-
         $terms = [1, 1, 1, 1, 2, 2, 3, 3, 4, 5, 5, 10, 12];
         $start = $c->registered_at->copy();
         $renewals = [];
@@ -103,11 +99,8 @@ class ContractorRecordsSeeder extends Seeder
         $permitReason = fn (int $n) => "Worker permit expired without an update to CLAB ({$n} ".str('worker')->plural($n).').';
 
         // [from, to, reason, changed by, fixed date or null]
-        $steps = [[null, 'pending', 'New registration submitted.', $c->pic_name, null]];
-
-        if ($c->status !== 'pending') {
-            $steps[] = ['pending', 'active', 'Documents verified. Registration approved.', $officer(), null];
-        }
+        // Registered and approved in e-CLAB: a contractor reaches SKIM already active.
+        $steps = [[null, 'active', 'Registration approved in e-CLAB.', $officer(), null]];
 
         // Some active contractors were suspended once for expired permits, then reinstated.
         if ($c->status === 'active' && mt_rand(1, 4) === 1) {
@@ -160,8 +153,7 @@ class ContractorRecordsSeeder extends Seeder
         $workers = [];
         $used = [];
 
-        // A registration still pending approval has no workers placed with it yet.
-        for ($i = 0, $n = $c->status === 'pending' ? 0 : mt_rand(6, 45); $i < $n; $i++) {
+        for ($i = 0, $n = mt_rand(6, 45); $i < $n; $i++) {
             $nationality = array_rand(self::WORKERS);
             [$given, $family] = self::WORKERS[$nationality];
 

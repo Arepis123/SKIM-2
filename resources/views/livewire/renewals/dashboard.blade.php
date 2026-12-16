@@ -24,7 +24,9 @@
 
         <div class="detail-actions">
             <flux:button icon="repeat-2" :href="route('renewals.index')" wire:navigate>PLKS renewal</flux:button>
-            <flux:button variant="primary" icon="plus" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
+            @can('edit-module', 'renewal')
+                <flux:button variant="primary" icon="plus" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
+            @endcan
         </div>
     </div>
 
@@ -135,7 +137,8 @@
 
             <div class="due-list">
                 @forelse ($this->dueContractors as $row)
-                    <a href="{{ route('renewals.create', ['contractor' => $row->contractor->id]) }}" wire:navigate class="due-row" wire:key="due-{{ $row->contractor->id }}">
+                    {{-- Opens a new renewal for the contractor; a plain row for those with Renewal view only --}}
+                    <a @can('edit-module', 'renewal') href="{{ route('renewals.create', ['contractor' => $row->contractor->id]) }}" wire:navigate @endcan class="due-row" wire:key="due-{{ $row->contractor->id }}">
                         <div class="due-row-text">
                             <flux:text variant="strong" class="truncate">{{ $row->contractor->name }}</flux:text>
                             <flux:text size="sm">{{ $row->due }} {{ str('worker')->plural($row->due) }} due{{ $row->expired ? ' · '.$row->expired.' expired' : '' }} · {{ $row->contractor->clab_id }}</flux:text>

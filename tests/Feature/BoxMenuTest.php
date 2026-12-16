@@ -2,13 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Auth\Login;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
+use App\Models\HomeBox;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 /** Settings > Menu: Boxes. No sidebar; Home shows a box per module instead. */
@@ -66,11 +69,44 @@ class BoxMenuTest extends TestCase
             ->assertDontSee('class="header-logo"', false);
     }
 
-    public function test_management_keep_the_sidebar_even_with_boxes_saved(): void
+    public function test_management_with_boxes_sign_in_to_a_home_of_their_own_with_the_dashboard_box(): void
     {
-        $this->actingAs($this->user(User::ROLE_MANAGEMENT))->get('/dashboard')
-            ->assertOk()
-            ->assertSee('<ui-sidebar', false);
+        $management = $this->user(User::ROLE_MANAGEMENT);
+        $management->update(['password' => 'password']);
+
+        Livewire::test(Login::class)
+            ->set('email', $management->email)->set('password', 'password')
+            ->call('login')
+            ->assertRedirect(route('home'));
+
+        $home = $this->actingAs($management)->get('/home')->assertOk()
+            ->assertDontSee('<ui-sidebar', false)
+            ->assertSee('<a href="'.route('home').'" wire:navigate class="header-logo"', false)
+            ->assertSee('All clear: nothing needs attention today')
+            ->getContent();
+        $this->assertSame(['Dashboard'], array_keys($this->boxes($home)));
+        $this->assertStringContainsString('href="'.route('dashboard').'"', $this->boxes($home)['Dashboard']['attributes']);
+
+        $this->actingAs($management)->get('/dashboard')->assertOk()
+            ->assertDontSee('<ui-sidebar', false)
+            ->assertSee('href="'.route('home').'"', false);
+    }
+
+    public function test_a_ceo_in_management_sees_the_requests_to_approve_on_their_home_and_nothing_from_the_modules(): void
+    {
+        $contractor = $this->contractor(['membership_expires_at' => today()->addDays(30)]);
+        ApprovalRequest::submit(LeaveApplication::create([
+            'worker_id' => $this->worker($contractor)->id, 'contractor_id' => $contractor->id, 'reason' => 'Wedding', 'destination' => 'Dhaka',
+            'leave_from' => today()->addDays(5), 'return_by' => today()->addDays(30), 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
+        ]), $this->user());
+        $ceo = $this->user(User::ROLE_MANAGEMENT);
+        $ceo->update(['rank' => 'ceo']);
+
+        $this->actingAs($ceo)->get('/home')->assertOk()
+            ->assertSee('1 thing needs attention')
+            ->assertSee('1 request to approve')
+            ->assertSee('href="'.e(route('notifications', ['tab' => 'approvals'])).'"', false)
+            ->assertDontSee('contractor expiring');
     }
 
     public function test_home_shows_a_box_for_each_module_but_not_for_home(): void
@@ -124,6 +160,20 @@ class BoxMenuTest extends TestCase
 
         $this->actingAs($this->user())->get('/contractors')->assertSee($groupUrl, false);
         $this->actingAs($this->user(menuLayout: 'sidebar'))->get('/contractors')->assertDontSee($groupUrl, false);
+    }
+
+    public function test_the_box_menu_breadcrumbs_start_at_home(): void
+    {
+        $home = 'href="'.route('home').'"';
+        // The breadcrumbs: from their element to the page heading under them
+        $crumbs = fn (string $html): string => preg_match('/data-flux-breadcrumbs.*?data-flux-heading/s', $html, $found) ? $found[0] : '';
+
+        $this->assertStringContainsString($home, $crumbs($this->actingAs($this->user())->get('/contractors')->assertOk()->getContent()));
+        $this->assertStringContainsString($home, $crumbs($this->actingAs($this->user())->get('/settings')->assertOk()->getContent()));
+        $this->assertSame(1, substr_count($crumbs($this->actingAs($this->user())->get('/home?group=contractor')->getContent()), $home));
+
+        $this->assertStringNotContainsString($home, $crumbs($this->actingAs($this->user(menuLayout: 'sidebar'))->get('/contractors')->getContent()));
+        $this->assertSame('', $crumbs($this->actingAs($this->user(menuLayout: 'sidebar'))->get('/settings')->getContent()));
     }
 
     public function test_a_groups_boxes_count_what_needs_attention_and_link_to_the_filtered_list(): void
@@ -186,7 +236,9 @@ class BoxMenuTest extends TestCase
             ->assertSee('href="'.e(route('notifications', ['tab' => 'approvals'])).'"', false)
             ->assertDontSee('All clear');
 
-        $this->actingAs($this->user(User::ROLE_SUPER_ADMIN))->get('/home')->assertSee('1 request to approve');
+        $ceo = $this->user(User::ROLE_SUPER_ADMIN);
+        $ceo->update(['rank' => 'ceo']);
+        $this->actingAs($ceo)->get('/home')->assertSee('1 request to approve');
         ApprovalRequest::query()->update(['status' => 'approved']);
         $this->actingAs($staff)->get('/home')->assertDontSee('awaiting approval');
     }
@@ -194,6 +246,7 @@ class BoxMenuTest extends TestCase
     public function test_approvers_are_not_asked_to_approve_their_own_requests(): void
     {
         $superAdmin = $this->user(User::ROLE_SUPER_ADMIN);
+        $superAdmin->update(['rank' => 'ceo']);
         $contractor = $this->contractor();
         ApprovalRequest::submit(LeaveApplication::create([
             'worker_id' => $this->worker($contractor)->id, 'contractor_id' => $contractor->id, 'reason' => 'Wedding', 'destination' => 'Dhaka',
@@ -212,18 +265,45 @@ class BoxMenuTest extends TestCase
         $this->actingAs($this->user(menuLayout: 'sidebar'))->get('/home')->assertOk()->assertDontSee('class="menu-summary"', false);
     }
 
-    public function test_the_main_boxes_are_numbered_for_the_keyboard_but_not_the_super_admin_or_a_groups_boxes(): void
+    public function test_the_boxes_are_numbered_for_the_keyboard_but_not_a_groups_pages(): void
     {
-        $html = $this->actingAs($this->user(User::ROLE_SUPER_ADMIN))->get('/home')->assertOk()
-            ->assertSeeInOrder([
-                'aria-keyshortcuts="1"', 'menu-box-label">Dashboard', 'aria-keyshortcuts="2"', 'menu-box-label">Contractor',
-                'aria-keyshortcuts="8"', 'menu-box-label">Finance', 'menu-box-label">Report',
-            ], false)
-            ->getContent();
-        $this->assertSame(8, substr_count($html, 'aria-keyshortcuts='));
+        // As SKIM starts: Contractor 1 to Finance 7, as staff had them; Dashboard (Management and Super Admin) 8; Super Admin's own none
+        $boxes = $this->boxes($this->actingAs($this->user(User::ROLE_SUPER_ADMIN))->get('/home')->assertOk()->getContent());
+        $this->assertSame(['Dashboard' => '8', 'Contractor' => '1', 'Labour' => '2', 'Local Transfer' => '3', 'VDR' => '4', 'G1G3' => '5', 'Renewal' => '6', 'Finance' => '7', 'Report' => null, 'Configuration' => null, 'Activity Logs' => null, 'Users' => null], array_map(fn (array $box): ?string => $box['shortcut'], $boxes));
 
-        $this->actingAs($this->user())->get('/home')->assertSeeInOrder(['aria-keyshortcuts="1"', 'menu-box-label">Contractor'], false);
+        $this->assertSame('1', $this->boxes($this->actingAs($this->user())->get('/home')->getContent())['Contractor']['shortcut']);
         $this->actingAs($this->user())->get('/home?group=labour')->assertOk()->assertDontSee('aria-keyshortcuts', false);
+    }
+
+    public function test_the_boxes_follow_the_order_number_keys_and_photos_set_in_configuration(): void
+    {
+        HomeBox::where('key', 'finance')->update(['sort_order' => 0, 'shortcut' => 9]);
+        HomeBox::where('key', 'contractor')->update(['shortcut' => null]);
+        HomeBox::where('key', 'labour')->update(['photo' => null]);
+        HomeBox::where('key', 'vdr')->update(['photo_focus' => '10% 90%']);
+
+        $boxes = $this->boxes($this->actingAs($this->user())->get('/home')->assertOk()->getContent());
+
+        $this->assertSame(['Finance', 'Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal'], array_keys($boxes));
+        $this->assertSame('9', $boxes['Finance']['shortcut']);
+        $this->assertNull($boxes['Contractor']['shortcut']);
+        $this->assertStringNotContainsString('data-photo', $boxes['Labour']['attributes']);
+        $this->assertStringContainsString('--box-focus: 10% 90%', $boxes['VDR']['attributes']);
+    }
+
+    /**
+     * Home's boxes by label, in order: each one's number key and its link's attributes.
+     *
+     * @return array<string, array{shortcut: ?string, attributes: string}>
+     */
+    private function boxes(string $html): array
+    {
+        preg_match_all('/<a\s([^>]*class="menu-box"[^>]*)>.*?menu-box-label">([^<]+)</s', $html, $found, PREG_SET_ORDER);
+
+        return collect($found)->mapWithKeys(fn (array $box): array => [$box[2] => [
+            'shortcut' => preg_match('/aria-keyshortcuts="(\d)"/', $box[1], $key) ? $key[1] : null,
+            'attributes' => $box[1],
+        ]])->all();
     }
 
     public function test_the_boxes_form_a_mosaic_with_no_box_left_alone_and_show_the_modules_photo(): void

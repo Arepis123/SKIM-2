@@ -26,8 +26,9 @@ Homestead.json
 Homestead.yaml
 Thumbs.db
 
-# Original photos stay on this machine: the app uses the small web copies in public/images/boxes
+# Original photos and screenshots stay on this machine: the app uses the small web copies in public/images/boxes and public/images/systems
 /public/images/*
 !/public/images/boxes/
+!/public/images/systems/
 !/public/images/clab-icon.png
 !/public/images/clab-logo.png

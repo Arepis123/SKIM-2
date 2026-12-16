@@ -15,6 +15,11 @@
 @endphp
 
 <div class="flex flex-col gap-6">
+    @if (auth()->user()->usesBoxMenu())
+        {{-- Management and Super Admin with the box menu: no sidebar, so the way back to Home --}}
+        <x-breadcrumbs :items="[['label' => 'Dashboard']]" class="-mb-2" />
+    @endif
+
     {{-- Heading and period --}}
     <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -37,7 +42,7 @@
             With {{ number_format($headline['contractors']) }} active {{ Str::plural('contractor', $headline['contractors']) }}
         </x-stat>
 
-        @foreach (['vdr' => ['id-card-lanyard', 'teal'], 'renewal' => ['repeat-2', 'violet'], 'transfer' => ['arrow-left-right', 'amber']] as $key => [$icon, $color])
+        @foreach (['vdr' => ['id-card-lanyard', 'teal'], 'renewal' => ['repeat-2', 'violet'], 'transfer' => ['handshake', 'amber']] as $key => [$icon, $color])
             @php $stat = $headline[$key]; @endphp
             <x-stat :label="$stat['label']" :icon="$icon" :color="$color" :value="number_format($stat['value'])">
                 {{ $this->changeText($stat['change']) ?? $range }}
@@ -230,8 +235,12 @@
                     <flux:table.row :key="'top-'.$contractor->id" class="hover-row">
                         <flux:table.cell>{{ $contractor->clab_id }}</flux:table.cell>
                         <flux:table.cell variant="strong">
-                            {{-- Management open it view only --}}
-                            <flux:link :href="route('contractors.show', $contractor)" wire:navigate variant="ghost">{{ $contractor->name }}</flux:link>
+                            {{-- A link for those who open Contractor --}}
+                            @if (auth()->user()->canOpen('contractor'))
+                                <flux:link :href="route('contractors.show', $contractor)" wire:navigate variant="ghost">{{ $contractor->name }}</flux:link>
+                            @else
+                                {{ $contractor->name }}
+                            @endif
                         </flux:table.cell>
                         <flux:table.cell>{{ $contractor->state }}</flux:table.cell>
                         <flux:table.cell>{{ $contractor->cidb_grade }}</flux:table.cell>

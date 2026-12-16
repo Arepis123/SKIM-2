@@ -8,7 +8,7 @@
             <flux:text class="card-header-text">{{ $documents->count() }} {{ Str::plural('document', $documents->count()) }} on file.</flux:text>
         </div>
 
-        @can('staff')
+        @can('edit-module', 'contractor')
             <flux:modal.trigger name="upload-document">
                 <flux:button variant="primary" size="sm" icon="upload">Upload</flux:button>
             </flux:modal.trigger>
@@ -56,9 +56,7 @@
                     <flux:table.cell colspan="7">
                         <div class="table-empty">
                             <flux:heading>No documents yet</flux:heading>
-                            @can('staff')
-                                <flux:text>Upload SSM, CIDB and CLAB certificates for this contractor.</flux:text>
-                            @endcan
+                            <flux:text>Upload SSM, CIDB and CLAB certificates for this contractor.</flux:text>
                         </div>
                     </flux:table.cell>
                 </flux:table.row>
@@ -67,7 +65,6 @@
     </flux:table>
 </flux:card>
 
-@can('staff')
 {{-- Upload document --}}
 <flux:modal name="upload-document" class="save-view-modal">
     <form wire:submit="uploadDocument" class="modal-form">
@@ -106,4 +103,3 @@
         </div>
     </form>
 </flux:modal>
-@endcan

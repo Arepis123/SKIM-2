@@ -8,10 +8,12 @@
     <div class="list-header">
         <div>
             <flux:heading size="xl" level="1">All Local Transfers</flux:heading>
-            <flux:subheading>Move workers from one CLAB contractor to another. Management approve each transfer; staff then do the handover.</flux:subheading>
+            <flux:subheading>Move workers from one CLAB contractor to another. HOU Operation verify each transfer and the CEO approves it; staff then do the handover.</flux:subheading>
         </div>
 
-        <flux:button variant="primary" icon="plus" :href="route('local-transfers.create')" wire:navigate>New transfer</flux:button>
+        @can('edit-module', 'local-transfer')
+            <flux:button variant="primary" icon="plus" :href="route('local-transfers.create')" wire:navigate>New transfer</flux:button>
+        @endcan
     </div>
 
     @include('livewire.local-transfers.partials.stat-strip')
@@ -64,4 +66,6 @@
         </flux:tab.panel>
 
     </flux:tab.group>
+
+    <x-save-view-modal example="Outsource, due back" />
 </div>

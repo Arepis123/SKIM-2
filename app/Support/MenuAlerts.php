@@ -12,7 +12,7 @@ use App\Models\Worker;
 
 /**
  * What needs attention, on Home with the box menu (Settings > Menu: Boxes), counted live from the same rules as the
- * daily alerts (skim:alerts). Each part links to the list, already filtered.
+ * daily alerts (skim:alerts), from the modules the user opens (Super Admin > Users). Each part links to the list, already filtered.
  *  - for(): badges on a group's boxes, e.g. Labour > All labours.
  *  - summary(): one line under the greeting above the top-level boxes, which have no badges (the user found them busy there).
  */
@@ -25,11 +25,7 @@ class MenuAlerts
      */
     public static function for(User $user): array
     {
-        if (! $user->can('staff')) {
-            return [];
-        }
-
-        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts();
+        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts($user);
 
         return array_filter([
             'contractors' => $contractors ? [
@@ -61,27 +57,30 @@ class MenuAlerts
      */
     public static function summary(User $user): array
     {
-        if (! $user->can('staff')) {
-            return [];
-        }
+        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts($user);
 
-        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts();
-
-        $dueBack = LocalTransfer::dueBackToClab()->pluck('contract_ends_at');
+        $dueBack = $user->canOpen('local-transfer') ? LocalTransfer::dueBackToClab()->pluck('contract_ends_at') : collect();
         $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
-        $vdrDueBack = VdrBatch::dueBackToClab()->pluck('contract_ends_at');
+        $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->pluck('contract_ends_at') : collect();
         $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
 
-        $approver = $user->can('management');
+        $approver = $user->isCeo();
         $requests = ApprovalRequest::where('status', 'pending')
             ->when($approver,
                 fn ($q) => $q->where('requested_by', '!=', $user->id),
                 fn ($q) => $q->where('requested_by', $user->id))
             ->count();
 
-        $vdrSteps = VdrBatch::waitingFor($user)->count();
+        $vdrSteps = $user->canOpen('vdr') ? VdrBatch::waitingFor($user)->count() : 0;
+        $transferSteps = $user->canOpen('local-transfer') ? LocalTransfer::waitingFor($user)->count() : 0;
 
         return array_values(array_filter([
+            $transferSteps ? [
+                'label' => self::count($transferSteps, 'local transfer').' to verify',
+                'title' => 'Waiting for HOU Operation',
+                'color' => 'amber',
+                'url' => route('local-transfers.index', ['status' => 'requested']),
+            ] : null,
             $vdrSteps ? [
                 'label' => self::count($vdrSteps, 'VDR batch').' waiting for you',
                 'title' => 'Your step of the approval chain',
@@ -120,20 +119,20 @@ class MenuAlerts
             ] : null,
             $requests ? [
                 'label' => $approver ? self::count($requests, 'request').' to approve' : self::count($requests, 'request').' awaiting approval',
-                'title' => $approver ? 'Waiting for your decision' : 'Sent by you, waiting for Management',
+                'title' => $approver ? 'Waiting for your decision' : 'Sent by you, waiting for the CEO',
                 'color' => 'blue',
                 'url' => route('notifications', ['tab' => 'approvals']),
             ] : null,
         ]));
     }
 
-    /** @return array{contractors: int, workers: int, notBack: int} */
-    private static function counts(): array
+    /** @return array{contractors: int, workers: int, notBack: int} what needs attention in the modules the user opens; 0 for the rest */
+    private static function counts(User $user): array
     {
         return [
-            'contractors' => Contractor::expiringSoon()->count(),
-            'workers' => Worker::where('workers.status', 'active')->expiringSoon()->count(),
-            'notBack' => LeaveApplication::notReturned()->count(),
+            'contractors' => $user->canOpen('contractor') ? Contractor::expiringSoon()->count() : 0,
+            'workers' => $user->canOpen('labour') ? Worker::where('workers.status', 'active')->expiringSoon()->count() : 0,
+            'notBack' => $user->canOpen('labour') ? LeaveApplication::notReturned()->count() : 0,
         ];
     }
 

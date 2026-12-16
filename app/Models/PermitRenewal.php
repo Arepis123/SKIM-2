@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasApprovalChain;
 use App\Notifications\PermitRenewalNotice;
 use Carbon\CarbonInterface;
@@ -35,7 +36,7 @@ use Illuminate\Support\Facades\DB;
  */
 class PermitRenewal extends Model
 {
-    use HasApprovalChain;
+    use CanBeMarkedDone, HasApprovalChain;
 
     protected $guarded = [];
 
@@ -70,6 +71,9 @@ class PermitRenewal extends Model
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
+    /** The module (User::MODULES) whose staff do the approval chain's steps. */
+    public const MODULE = 'renewal';
+
     /**
      * CLAB's approval chain for a renewal, in the legacy renewal workorder's order: Finance verify before HOU Operation.
      * position: the staff position whose step it is (User::POSITIONS); the CEO's step is Management's.
@@ -91,11 +95,14 @@ class PermitRenewal extends Model
     /** Stages a renewal ends in. */
     public const ENDED_STAGES = ['completed', 'closed'];
 
-    /** After the CEO's approval: what staff record next at each stage, on the renewal page (for e-CLAB, see ECLAB_NEXT_ACTIONS). */
+    /**
+     * After the CEO's approval: what staff record next at each stage (for e-CLAB, see ECLAB_NEXT_ACTIONS), in a modal on the
+     * renewal page, or on a page of its own (the route named by 'page').
+     */
     public const NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Take the application and the passports to Immigration (JIM), then record the date.'],
-        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'modal' => 'renewal-jim-result',
+        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Once the passports are back from JIM, record each worker's new permit date, or that it was not renewed. A renewed permit is saved on the worker's record."],
         'jim_received' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
             'text' => 'The CIDB temporary pass (TP CIDB, Perakuan Pendaftaran Personel Binaan) is the slip CIDB CIMS gives once the green card renewal is paid. Record the date it was received.'],
@@ -109,7 +116,7 @@ class PermitRenewal extends Model
     public const ECLAB_NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Submit the application to Immigration (JIM), then record the date.'],
-        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'modal' => 'renewal-jim-result',
+        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Once JIM's result is in, record each worker's new permit date, or that it was not renewed. A renewed permit is saved on the worker's record."],
         'tp_received' => ['action' => 'Upload to e-CLAB', 'icon' => 'upload', 'modal' => 'renewal-eclab-upload',
             'text' => 'Upload the ePass (work permit) and the CIDB temporary pass to the application in the e-CLAB portal, then record the date. The renewal is then complete.'],
@@ -502,7 +509,7 @@ class PermitRenewal extends Model
 
         DB::transaction(function () use ($by, $on) {
             $this->update(['status' => 'completed', 'completed_at' => $on, 'completed_by' => $by->name]);
-            PermitRenewalLog::event($this, "ePass and CIDB temporary pass uploaded to e-CLAB ({$this->eclab_no}). Renewal completed.", $by->name);
+            $this->endWith("ePass and CIDB temporary pass uploaded to e-CLAB ({$this->eclab_no}). Renewal completed.", $by);
         });
     }
 
@@ -530,7 +537,7 @@ class PermitRenewal extends Model
 
         DB::transaction(function () use ($by, $on, $type, $trackingNo) {
             $this->update(['status' => 'completed', 'completed_at' => $on, 'handover_type' => $type, 'courier_tracking_no' => $trackingNo, 'completed_by' => $by->name]);
-            PermitRenewalLog::event($this, ($type === 'courier' ? 'Passports sent back by reverse courier'.($trackingNo ? " ({$trackingNo})" : '') : 'Passports handed back at the counter').'. Renewal completed.', $by->name);
+            $this->endWith(($type === 'courier' ? 'Passports sent back by reverse courier'.($trackingNo ? " ({$trackingNo})" : '') : 'Passports handed back at the counter').'. Renewal completed.', $by);
         });
     }
 
@@ -547,8 +554,15 @@ class PermitRenewal extends Model
 
         DB::transaction(function () use ($by, $reason, $on) {
             $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason, 'approval_step' => null]);
-            PermitRenewalLog::event($this, "Application closed: {$reason}", $by->name);
+            $this->endWith("Application closed: {$reason}", $by);
         });
+    }
+
+    /** The step that ends the renewal: kept on the tracking log, and the renewal is ticked as done (CanBeMarkedDone). */
+    private function endWith(string $event, User $by): void
+    {
+        PermitRenewalLog::event($this, $event, $by->name);
+        $this->closeOff($by, $event);
     }
 
     // ----- Approval chain (HasApprovalChain) -----
@@ -571,6 +585,30 @@ class PermitRenewal extends Model
     public function approvalName(): string
     {
         return "PLKS renewal {$this->workorder_no}";
+    }
+
+    /** Completed or closed: it is ticked as done. */
+    public function hasEnded(): bool
+    {
+        return in_array($this->status, self::ENDED_STAGES, true);
+    }
+
+    public function doneName(): string
+    {
+        return $this->approvalName();
+    }
+
+    /** @return array{by: ?string, at: ?CarbonInterface, remark: ?string} */
+    protected function endingStep(): array
+    {
+        $event = $this->logs()->where('kind', 'event')->first();
+
+        return ['by' => $event?->attend_by, 'at' => $event?->logged_at, 'remark' => $event?->remarks];
+    }
+
+    protected function logDone(string $text, string $by): void
+    {
+        $this->logEvent($text, $by);
     }
 
     /** "2 workers of Mega Bina Sdn. Bhd. (workorder 100250/12/26, Special Pass)." */

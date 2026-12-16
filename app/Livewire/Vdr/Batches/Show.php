@@ -4,11 +4,11 @@ namespace App\Livewire\Vdr\Batches;
 
 use App\Livewire\Concerns\KeepsVdrDocuments;
 use App\Livewire\Concerns\KeepsVdrLog;
-use App\Livewire\Concerns\PicksVdrBiodata;
+use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\VdrBatch;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
-use App\Models\VdrWorkorder;
 use App\Support\OutsourceContract;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
@@ -23,18 +23,18 @@ use Livewire\Component;
 
 /**
  * Batch details: the workorder's quota as it stood at this batch, the workers, the approval chain, the
- * batch's documents, the tracking log and the batch's details. While the batch is a draft, staff can add workers (within the quota)
- * or take them out, which gives the place back, then send it for approval. In approval, the staff member
+ * batch's documents, the tracking log and the batch's details. While the batch is a draft, staff can add workers (within the quota,
+ * on AddWorkers) or take them out, which gives the place back, then send it for approval. In approval, the staff member
  * whose step is waiting does it here, or returns the batch to Operation. The CEO's step is in Notifications.
- * Once approved, staff record each stage here (VdrBatch::NEXT_ACTIONS): FWCMS, the Calling Visa, arrival,
- * handover and PLKS; an outsource batch's contract comes before its handover. Until the workers arrive, they can
- * close the batch. Its letters print from here too.
+ * Once approved, staff record each stage (VdrBatch::NEXT_ACTIONS): arrival and handover here, and FWCMS, the Calling
+ * Visa and PLKS, with an entry for every worker, on RecordStage; an outsource batch's contract comes before its
+ * handover. Until the workers arrive, they can close the batch. Its letters print from here too.
  */
 #[Layout('layouts.app')]
 #[Title('Batch details')]
-class Show extends Component
+class Show extends Component implements ViewOnlyInModule
 {
-    use KeepsVdrDocuments, KeepsVdrLog, PicksVdrBiodata;
+    use KeepsVdrDocuments, KeepsVdrLog, MarksDone;
 
     public const TABS = ['workers', 'approval', 'documents', 'log', 'details'];
 
@@ -50,16 +50,8 @@ class Show extends Component
 
     public string $returnReason = '';
 
-    /** The date of the stage being recorded: submitted, visa approved, arrived, handed over, PLKS issued, rejected or closed. */
+    /** The date of the stage being recorded: arrived, handed over, rejected or closed, or the contract's start. */
     public string $actionDate = '';
-
-    /** @var array<int, string> per batch worker ID: their FWCMS reference, CV receipt or permit no. */
-    public array $entries = [];
-
-    /** @var array<int, string> per batch worker ID: when their permit (PLKS) expires */
-    public array $permitExpiry = [];
-
-    public string $clabQuotaId = '';
 
     /** @var list<string> the batch workers who did not turn up */
     public array $ptmIds = [];
@@ -69,6 +61,21 @@ class Show extends Component
 
     /** Outsource: how long the contract runs, in months (usually 12). */
     public string $contractMonths = '';
+
+    public function viewOnlyModule(): string
+    {
+        return 'vdr';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['downloadDocument'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['tab'];
+    }
 
     public function mount(VdrBatch $batch): void
     {
@@ -83,16 +90,6 @@ class Show extends Component
         }
     }
 
-    protected function pickingFor(): VdrWorkorder
-    {
-        return $this->batch->workorder;
-    }
-
-    protected function pickingCountry(): string
-    {
-        return $this->batch->country;
-    }
-
     protected function logOwner(): VdrBatch
     {
         return $this->batch;
@@ -103,32 +100,12 @@ class Show extends Component
         return $this->batch;
     }
 
+    protected function doneRecord(): VdrBatch
+    {
+        return $this->batch;
+    }
+
     // ----- Draft: workers -----
-
-    public function startAdding(): void
-    {
-        abort_unless($this->batch->canChangeWorkers(), 400);
-        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
-        $this->resetValidation();
-        Flux::modal('batch-add-workers')->show();
-    }
-
-    public function addWorkers(): void
-    {
-        abort_unless($this->batch->canChangeWorkers(), 400);
-        $this->validate($this->biodataRules(), $this->biodataMessages());
-
-        $picked = $this->pickedBiodata();
-        DB::transaction(function () use ($picked) {
-            $this->batch->addWorkers($picked);
-            VdrLog::event($this->batch, 'Added '.$picked->count().' '.str('worker')->plural($picked->count()).': '.$picked->pluck('name')->join(', ').'.', auth()->user()->name);
-        });
-
-        Flux::modal('batch-add-workers')->close();
-        $left = $this->batch->workorder->quotaLeft();
-        Flux::toast(variant: 'success', text: "Added {$picked->count()} ".str('worker')->plural($picked->count())." to batch {$this->batch->batch_no}. {$left} ".str('place')->plural($left).' left in the quota.');
-        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
-    }
 
     public function confirmRemove(int $workerId): void
     {
@@ -189,7 +166,7 @@ class Show extends Component
 
         Flux::modal('batch-step')->close();
         Flux::toast(variant: 'success', text: $this->batch->approval_step === 'ceo_approved'
-            ? "{$done}. Sent to Management for the CEO's approval."
+            ? "{$done}. Sent to the CEO for approval."
             : "{$done}. Next: {$next['holder']}, who have been notified.");
         $this->reset('stepComment');
         $this->batch->refresh();
@@ -220,7 +197,7 @@ class Show extends Component
 
     // ----- After the CEO's approval -----
 
-    /** CLAB quotas the batch can be submitted to FWCMS under. */
+    /** CLAB quotas the batch can be submitted to FWCMS under: with none, the page says so before FWCMS is opened. */
     #[Computed]
     public function clabQuotas(): Collection
     {
@@ -229,62 +206,18 @@ class Show extends Component
             : new Collection;
     }
 
-    /** Open the form for the stage the batch is at (VdrBatch::NEXT_ACTIONS), filled in with what is known. */
+    /** Open the modal for the stage the batch is at, when it is recorded here (VdrBatch::NEXT_ACTIONS). */
     public function startProgress(): void
     {
         $next = $this->batch->nextAction();
-        abort_unless((bool) $next, 400);
+        abort_unless(isset($next['modal']), 400);
 
-        $this->reset('entries', 'permitExpiry', 'clabQuotaId', 'ptmIds', 'actionReason');
+        $this->reset('ptmIds', 'actionReason');
         $this->resetValidation();
         $this->actionDate = today()->toDateString();
         $this->contractMonths = (string) $this->batch->contractMonths();
-        // FWCMS references and CV receipts for every worker; permits for those handed over
-        foreach ($this->batch->workers as $worker) {
-            match ($this->batch->status) {
-                'approved' => $this->entries[$worker->id] = (string) $worker->fwcms_ref,
-                'submitted' => $this->entries[$worker->id] = (string) $worker->cv_receipt_no,
-                'handed_over' => $worker->worker_id ? [
-                    $this->entries[$worker->id] = (string) $worker->labourWorker?->permit_no,
-                    $this->permitExpiry[$worker->id] = today()->addYear()->subDay()->toDateString(),
-                ] : null,
-                default => null,
-            };
-        }
-        if ($this->clabQuotas->count() === 1) {
-            $this->clabQuotaId = (string) $this->clabQuotas->first()->id;
-        }
-        unset($this->clabQuotas);
 
         Flux::modal($next['modal'])->show();
-    }
-
-    public function submitToFwcms(): void
-    {
-        abort_unless($this->batch->status === 'approved', 400);
-        $this->validate([
-            'clabQuotaId' => ['required', Rule::in($this->clabQuotas->modelKeys())],
-            ...$this->entryRules($this->batch->workers->modelKeys()),
-            'actionDate' => $this->dateRules($this->batch->approvalRequest?->decided_at ?? $this->batch->submitted_at),
-        ], [
-            'clabQuotaId.required' => 'Choose the CLAB quota it is submitted under.',
-        ], ['clabQuotaId' => 'CLAB quota', 'actionDate' => 'submission date', 'entries.*' => 'FWCMS reference']);
-
-        $quota = VdrQuota::findOrFail((int) $this->clabQuotaId);
-        $this->batch->submitToFwcms(auth()->user(), $quota, $this->entries, Carbon::parse($this->actionDate));
-        $this->done('batch-fwcms', "Batch {$this->batch->batch_no} submitted to FWCMS under {$quota->approval_no}.");
-    }
-
-    public function recordVisa(): void
-    {
-        abort_unless($this->batch->status === 'submitted', 400);
-        $this->validate([
-            ...$this->entryRules($this->batch->workers->modelKeys()),
-            'actionDate' => $this->dateRules($this->batch->fwcms_submitted_at),
-        ], [], ['actionDate' => 'approval date', 'entries.*' => 'CV receipt']);
-
-        $this->batch->recordVisa(auth()->user(), $this->entries, Carbon::parse($this->actionDate));
-        $this->done('batch-visa', "Calling Visa recorded for batch {$this->batch->batch_no}. Next: record who arrives.");
     }
 
     public function startReject(): void
@@ -352,23 +285,6 @@ class Show extends Component
         $this->done('batch-handover', "Handed over to {$this->batch->workorder->contractor->name}: {$count} ".str('worker')->plural($count).' added to Labour.');
     }
 
-    public function recordPermits(): void
-    {
-        abort_unless($this->batch->status === 'handed_over', 400);
-        $ids = $this->batch->workers->whereNotNull('worker_id')->modelKeys();
-        $this->validate([
-            ...$this->entryRules($ids),
-            'permitExpiry' => ['required', 'array', 'required_array_keys:'.implode(',', $ids)],
-            'permitExpiry.*' => ['required', 'date', 'after:actionDate'],
-            'actionDate' => $this->dateRules($this->batch->handed_over_at),
-        ], [], ['actionDate' => 'issue date', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
-
-        $this->batch->recordPermits(auth()->user(), collect($ids)->mapWithKeys(fn (int $id) => [
-            $id => ['permit_no' => $this->entries[$id], 'expires_at' => $this->permitExpiry[$id]],
-        ])->all(), Carbon::parse($this->actionDate));
-        $this->done('batch-permits', "PLKS recorded. Batch {$this->batch->batch_no} is complete.");
-    }
-
     public function startClose(): void
     {
         abort_unless($this->batch->canClose(), 400);
@@ -390,20 +306,6 @@ class Show extends Component
         $this->done('batch-close', "Batch {$this->batch->batch_no} closed. Its workers keep their quota places.");
     }
 
-    /**
-     * One entry for each of these batch workers, all different.
-     *
-     * @param  list<int>  $ids
-     * @return array<string, list<string>>
-     */
-    private function entryRules(array $ids): array
-    {
-        return [
-            'entries' => ['required', 'array', 'required_array_keys:'.implode(',', $ids)],
-            'entries.*' => ['required', 'string', 'max:50', 'distinct:ignore_case'],
-        ];
-    }
-
     /** @return list<string> a date from $after up to today */
     private function dateRules(?\DateTimeInterface $after): array
     {
@@ -414,13 +316,13 @@ class Show extends Component
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('entries', 'permitExpiry', 'clabQuotaId', 'ptmIds', 'actionReason', 'actionDate', 'contractMonths');
+        $this->reset('ptmIds', 'actionReason', 'actionDate', 'contractMonths');
         $this->batch->refresh();
     }
 
     public function render()
     {
-        $this->batch->load('workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'clabQuota', 'approvalSteps', 'logs', 'documents', 'approvalRequest.requester', 'approvalRequest.decider');
+        $this->batch->load('workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'clabQuota', 'approvalSteps', 'logs', 'documents', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
 
         return view('livewire.vdr.batches.show', [
             'removing' => $this->removingId ? $this->batch->workers->firstWhere('id', $this->removingId) : null,

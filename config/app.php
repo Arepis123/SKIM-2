@@ -60,12 +60,14 @@ return [
     |--------------------------------------------------------------------------
     |
     | Here you may specify the default timezone for your application, which
-    | will be used by the PHP date and date-time functions. The timezone
-    | is set to "UTC" by default as it is suitable for most use cases.
+    | will be used by the PHP date and date-time functions. SKIM runs on
+    | Malaysia time: times are saved and shown as they read in Malaysia, and
+    | "today" starts at midnight there. The migration that moved times saved
+    | before (in UTC) is move_saved_times_to_malaysia_time.
     |
     */
 
-    'timezone' => 'UTC',
+    'timezone' => 'Asia/Kuala_Lumpur',
 
     /*
     |--------------------------------------------------------------------------

@@ -43,7 +43,7 @@ class ContractorSeeder extends Seeder
         ];
         $states = array_keys($cities);
         $people = ['Ahmad Faizal', 'Nurul Huda', 'Tan Wei Ming', 'Siti Aishah', 'Rajesh Kumar', 'Lim Chee Keong', 'Mohd Hafiz', 'Nor Azlina', 'Wong Kar Wai', 'Kavitha Devi', 'Azman Ismail', 'Chong Mei Ling', 'Zulkifli Hassan', 'Farah Nadia', 'Muthu Samy', 'Lee Siew Lan'];
-        $statuses = ['active', 'active', 'active', 'active', 'active', 'pending', 'pending', 'suspended', 'expired'];
+        $statuses = ['active', 'active', 'active', 'active', 'active', 'active', 'active', 'suspended', 'expired'];
 
         foreach ($names as $i => $name) {
             $suffix = $suffixes[mt_rand(0, count($suffixes) - 1)];
@@ -55,9 +55,8 @@ class ContractorSeeder extends Seeder
             $status = $statuses[mt_rand(0, count($statuses) - 1)];
 
             // Membership terms are seeded by ContractorRecordsSeeder, which sets the expiry date and status.
-            // Pending contractors have no membership yet.
             $membershipExpiry = null;
-            $membershipStatus = $status === 'pending' ? 'pending' : 'active';
+            $membershipStatus = 'active';
             $year = $registered->year;
 
             Contractor::updateOrCreate(

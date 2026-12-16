@@ -1,0 +1,178 @@
+<?php
+
+namespace App\Support;
+
+use App\Models\ListOption;
+use App\Models\Worker;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The lists Super Admin keep in Configuration (their values are ListOption rows), by key. Each says where it shows in
+ * Configuration ("area", a menu module), its name, what it is for, what one value is called, and the columns its
+ * values are saved in: a value in use there is never renamed or deleted, only hidden from new choices.
+ * A new list is added here once, with its starting values in a migration.
+ *
+ * A list may also have:
+ *  - "code": records save a short code (max this many characters) and "value" is its name, so the name may change
+ *    at any time but a code in use may not (work trades: "GW", General Worker);
+ *  - "groups": each value counts as one of these, fixed once in use (a substatus counts a worker as Active or Inactive);
+ *  - "locked": values SKIM's own code sets or looks for, with why: never renamed, regrouped, hidden or deleted;
+ *  - "suggestions": only offered, staff may type their own, and nothing looks a record up by it: a value may be renamed
+ *    even once records have it, and those records are renamed with it (special pass reasons).
+ */
+class OptionLists
+{
+    /** @var array<string, array{area: string, label: string, item: string, description: string, used_in: array<string, string>, code?: int, groups?: array<string, string>, group_label?: string, locked?: array<string, string>, suggestions?: bool}> */
+    private const LISTS = [
+        'special-pass-reasons' => [
+            'area' => 'Contractor',
+            'label' => 'Special pass reasons',
+            'item' => 'reason',
+            'description' => 'The reasons offered when applying for a special pass. Staff may still type a reason of their own.',
+            'used_in' => ['special_pass_applications' => 'reason'],
+            'suggestions' => true,
+        ],
+        'nationalities' => [
+            'area' => 'Labour',
+            'label' => 'Nationalities',
+            'item' => 'nationality',
+            'description' => "The nationalities to choose from on a worker's details.",
+            'used_in' => ['workers' => 'nationality'],
+        ],
+        'substatuses' => [
+            'area' => 'Labour',
+            'label' => 'Substatuses',
+            'item' => 'substatus',
+            'description' => "A worker's substatus, set in Labour > Change Status. Each counts the worker as Active or Inactive.",
+            'used_in' => ['workers' => 'substatus'],
+            'groups' => ['active' => 'Active', 'inactive' => 'Inactive'],
+            'group_label' => 'Counts as',
+            'locked' => [
+                'Hired' => 'PLKS renewal and VDR set it.',
+                'Permit Expired' => 'PLKS renewal and local transfer look for it.',
+                Worker::POLICE_REPORT_SUBSTATUS => 'A police report sets it.',
+            ],
+        ],
+        'work-trades' => [
+            'area' => 'Labour',
+            'label' => 'Work trades',
+            'item' => 'trade',
+            'description' => "CIDB construction trades: a worker's trade, and a VDR candidate's. Records keep the code, so a trade's name can change at any time.",
+            'used_in' => ['workers' => 'work_trade', 'vdr_biodata' => 'trade'],
+            'code' => 10,
+        ],
+        'banks' => [
+            'area' => 'Labour',
+            'label' => 'Banks',
+            'item' => 'bank',
+            'description' => "The banks to choose from for a worker's bank account.",
+            'used_in' => ['workers' => 'bank_name'],
+        ],
+        'leave-reasons' => [
+            'area' => 'Labour',
+            'label' => 'Leave reasons',
+            'item' => 'reason',
+            'description' => 'The reasons to choose from on a leave application, and to filter the applications by.',
+            'used_in' => ['leave_applications' => 'reason'],
+        ],
+    ];
+
+    /** @return array<string, array<string, mixed>> */
+    public static function all(): array
+    {
+        return self::LISTS;
+    }
+
+    /** @return ?array<string, mixed> */
+    public static function find(string $key): ?array
+    {
+        return self::LISTS[$key] ?? null;
+    }
+
+    /**
+     * The values staff choose from, in order. A record's own value stays a choice on that record even once hidden.
+     *
+     * @return list<string>
+     */
+    public static function values(string $key, ?string $keep = null): array
+    {
+        $values = ListOption::inList($key)->where('is_active', true)->pluck('value')->all();
+
+        return $keep !== null && $keep !== '' && ! in_array($keep, $values, true) ? [...$values, $keep] : $values;
+    }
+
+    /**
+     * Every value, hidden ones too, in order: for filtering records, which may still have a hidden one.
+     *
+     * @return list<string>
+     */
+    public static function filterValues(string $key): array
+    {
+        return ListOption::inList($key)->pluck('value')->all();
+    }
+
+    /**
+     * A coded list's choices, code => name, in order. A record's own code stays a choice on that record even once
+     * hidden (named by the list, or by its code if the list doesn't have it).
+     *
+     * @return array<string, string>
+     */
+    public static function codes(string $key, ?string $keep = null): array
+    {
+        $codes = ListOption::inList($key)->where('is_active', true)->pluck('value', 'code')->all();
+
+        if ($keep !== null && $keep !== '' && ! isset($codes[$keep])) {
+            $codes[$keep] = self::names($key)[$keep] ?? $keep;
+        }
+
+        return $codes;
+    }
+
+    /**
+     * A coded list's names by code, hidden ones too: to show what a record's code means.
+     *
+     * @return array<string, string>
+     */
+    public static function names(string $key): array
+    {
+        return ListOption::inList($key)->pluck('value', 'code')->all();
+    }
+
+    /**
+     * What each value counts as in a list with groups (a substatus => active or inactive), hidden ones too.
+     *
+     * @return array<string, string>
+     */
+    public static function groups(string $key): array
+    {
+        return ListOption::inList($key)->pluck('counts_as', 'value')->all();
+    }
+
+    /** Why $value can't be changed (SKIM's own code sets or looks for it), or null. */
+    public static function lockedBecause(string $key, string $value): ?string
+    {
+        return self::LISTS[$key]['locked'][$value] ?? null;
+    }
+
+    /**
+     * How many records have each value (each code, in a coded list), in lower case: MySQL compares text without case.
+     *
+     * @return array<string, int>
+     */
+    public static function usage(string $key): array
+    {
+        $counts = [];
+
+        foreach (self::LISTS[$key]['used_in'] ?? [] as $table => $column) {
+            DB::table($table)->whereNotNull($column)->groupBy($column)
+                ->selectRaw("{$column} as value, count(*) as total")
+                ->get()
+                ->each(function (object $row) use (&$counts): void {
+                    $value = mb_strtolower($row->value);
+                    $counts[$value] = ($counts[$value] ?? 0) + (int) $row->total;
+                });
+        }
+
+        return $counts;
+    }
+}

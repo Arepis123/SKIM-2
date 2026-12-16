@@ -18,14 +18,19 @@ use Livewire\Component;
 #[Title('Contractor dashboard')]
 class Dashboard extends Component
 {
-    /** @return array<string, int> contractors by registration status */
+    /** @return array<string, int> contractors by status */
     #[Computed]
     public function statusCounts(): array
     {
         return Contractor::selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
     }
 
-    /** @return array{total: int, active: int, pending: int, expiring: int, workers: int, employers: int} */
+    /**
+     * suspended_for_permits: the suspended contractors with a worker's permit expired, whom SKIM suspends
+     * (App\Console\Commands\SuspendContractorsWithExpiredPermits) and who can't be reactivated until it is renewed.
+     *
+     * @return array{total: int, active: int, suspended: int, suspended_for_permits: int, expiring: int, workers: int, employers: int}
+     */
     #[Computed]
     public function stats(): array
     {
@@ -34,7 +39,8 @@ class Dashboard extends Component
         return [
             'total' => array_sum($this->statusCounts),
             'active' => $this->statusCounts['active'] ?? 0,
-            'pending' => $this->statusCounts['pending'] ?? 0,
+            'suspended' => $this->statusCounts['suspended'] ?? 0,
+            'suspended_for_permits' => Contractor::where('status', 'suspended')->whereHas('workersWithExpiredPermits')->count(),
             'expiring' => Contractor::expiringSoon()->count(),
             'workers' => $activeWorkers()->count(),
             'employers' => $activeWorkers()->distinct()->count('workers.contractor_id'),
@@ -65,6 +71,21 @@ class Dashboard extends Component
             'url' => route('contractors.index', ['membership' => $key]),
             'badge' => $status['color'],
         ])->values()->all();
+    }
+
+    /** @return list<array{label: string, count: int, url: string, badge: string}> by CIDB expiry date; "No expiry date" only when there are any */
+    #[Computed]
+    public function cidbRows(): array
+    {
+        return collect(Contractor::CIDB_STATUSES)
+            ->map(fn (array $status, string $key): array => [
+                'label' => $status['label'],
+                'count' => Contractor::cidbStatus($key)->count(),
+                'url' => route('contractors.index', ['cidb' => $key]),
+                'badge' => $status['color'],
+            ])
+            ->reject(fn (array $row, string $key): bool => $key === 'unknown' && $row['count'] === 0)
+            ->values()->all();
     }
 
     /** @return list<array{label: string, count: int, url: string}> contractors by CIDB grade, G1 first */

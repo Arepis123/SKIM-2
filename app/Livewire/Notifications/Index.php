@@ -2,8 +2,11 @@
 
 namespace App\Livewire\Notifications;
 
+use App\Models\ActivityLog;
 use App\Models\ApprovalRequest;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
@@ -15,7 +18,7 @@ use Livewire\WithPagination;
 /**
  * Notifications ("View all" from the header bell), for every user.
  *  - Approvals: Management see every request from staff and approve or reject it here; staff see their own
- *    requests and where each stands.
+ *    requests and where each stands. The CEO can tick several (or all) and approve or reject them at once.
  *  - Notifications: requests for approval (Management), decisions on your requests (staff), and alerts
  *    and messages from SKIM itself.
  */
@@ -60,11 +63,23 @@ class Index extends Component
 
     public string $decisionNote = '';
 
-    /** Management start on their approval list; everyone else on their notifications. A bell click arrives with ?open=ID, a search result with ?request=ID. */
+    /**
+     * Requests the CEO ticked, to decide at once (IDs, as the checkboxes give them).
+     *
+     * @var array<int, string>
+     */
+    public array $selected = [];
+
+    /** What the CEO is deciding for the ticked requests: approve or reject. */
+    public string $bulkAction = '';
+
+    public string $bulkNote = '';
+
+    /** The CEO and Management start on the approval list; everyone else on their notifications. A bell click arrives with ?open=ID, a search result with ?request=ID. */
     public function mount(): void
     {
         if (! in_array($this->tab, ['approvals', 'notifications'], true)) {
-            $this->tab = auth()->user()->isManagement() ? 'approvals' : 'notifications';
+            $this->tab = $this->startsOnApprovals() ? 'approvals' : 'notifications';
         }
 
         if ($id = request()->query('open')) {
@@ -88,9 +103,22 @@ class Index extends Component
         }
     }
 
+    /** Another page or filter of requests: ticks don't carry over to rows no longer in view. */
+    public function updatedPaginators(): void
+    {
+        $this->reset('selected');
+    }
+
+    /** Sees every request: the CEO decides them, Management and Super Admin follow them. Staff see their own. */
     public function isApprover(): bool
     {
-        return auth()->user()->can('management');
+        return ApprovalRequest::seesEveryRequest(auth()->user());
+    }
+
+    /** The CEO and Management, whose work here is the approval list. */
+    public function startsOnApprovals(): bool
+    {
+        return auth()->user()->isCeo() || auth()->user()->isManagement();
     }
 
     // ----- Notifications -----
@@ -158,16 +186,22 @@ class Index extends Component
     #[Computed]
     public function requests()
     {
-        return $this->visibleRequests()
+        return $this->filteredRequests()
             ->with(ApprovalRequest::withDetails())
-            ->when($this->requestStatus !== '', fn ($q) => $q->where('status', $this->requestStatus))
-            ->when($this->requestType !== '', fn ($q) => $q->where('subject_type', $this->requestType))
-            ->when(trim($this->search) !== '', fn ($q) => $q->search($this->search))
             ->latest('requested_at')
             ->paginate(15, pageName: 'requests');
     }
 
-    /** Management (and Super Admin) see every request; staff see their own. */
+    /** The list as filtered: status, type and search. */
+    private function filteredRequests(): Builder
+    {
+        return $this->visibleRequests()
+            ->when($this->requestStatus !== '', fn ($q) => $q->where('status', $this->requestStatus))
+            ->when($this->requestType !== '', fn ($q) => $q->where('subject_type', $this->requestType))
+            ->when(trim($this->search) !== '', fn ($q) => $q->search($this->search));
+    }
+
+    /** The CEO, Management and Super Admin see every request; staff see their own. */
     private function visibleRequests()
     {
         return ApprovalRequest::query()->unless($this->isApprover(), fn ($q) => $q->where('requested_by', auth()->id()));
@@ -179,7 +213,7 @@ class Index extends Component
         return $this->visibleRequests()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
     }
 
-    /** Waiting for this user's decision (approvers) or for Management (staff: their own). */
+    /** Waiting for the CEO's decision: everyone's but their own (who see every request), or their own (staff). */
     #[Computed]
     public function waitingCount(): int
     {
@@ -233,6 +267,103 @@ class Index extends Component
         $this->closeRequest("{$request->title()} rejected. {$request->requester->name} has been notified.");
     }
 
+    // ----- Deciding several at once (the CEO) -----
+
+    /** The CEO decides requests here, so can tick them. */
+    public function decidesRequests(): bool
+    {
+        return auth()->user()->isCeo();
+    }
+
+    /**
+     * Every request in the list (as filtered, on every page) that the CEO can decide: what "Select all" ticks.
+     *
+     * @return array<int, string>
+     */
+    #[Computed]
+    public function decidableIds(): array
+    {
+        if (! $this->decidesRequests()) {
+            return [];
+        }
+
+        return $this->filteredRequests()->where('status', 'pending')->where('requested_by', '!=', auth()->id())
+            ->latest('requested_at')->pluck('id')->map(fn (int $id) => (string) $id)->all();
+    }
+
+    public function selectAllDecidable(): void
+    {
+        $this->selected = $this->decidableIds;
+    }
+
+    public function clearSelection(): void
+    {
+        $this->reset('selected');
+    }
+
+    /** The ticked requests the CEO can still decide (one may have been decided meanwhile), newest first. */
+    #[Computed]
+    public function selectedRequests(): Collection
+    {
+        return ApprovalRequest::with(ApprovalRequest::withDetails())->whereKey(array_map('intval', $this->selected))->latest('requested_at')->get()
+            ->filter(fn (ApprovalRequest $request) => $request->canBeDecidedBy(auth()->user()))->values();
+    }
+
+    /** Approve or reject the ticked requests: first, what will happen to each. */
+    public function startBulk(string $action): void
+    {
+        abort_unless($this->decidesRequests() && in_array($action, ['approve', 'reject'], true), 403);
+
+        $this->bulkAction = $action;
+        $this->reset('bulkNote');
+        $this->resetValidation();
+        unset($this->selectedRequests);
+        Flux::modal('bulk-decision')->show();
+    }
+
+    /**
+     * One decision for every ticked request, with the same note (a rejection's reason goes to each requester). On
+     * approving, those that can't be approved yet (problem()) are left, still ticked, for the CEO to open one by one.
+     */
+    public function decideSelected(): void
+    {
+        abort_unless($this->decidesRequests() && in_array($this->bulkAction, ['approve', 'reject'], true), 403);
+        $approving = $this->bulkAction === 'approve';
+        $this->validate(['bulkNote' => [$approving ? 'nullable' : 'required', 'string', 'max:500']], [
+            'bulkNote.required' => 'Give the reason, so staff know why.',
+        ], ['bulkNote' => $approving ? 'note' : 'reason']);
+
+        $decided = 0;
+        $left = [];
+        foreach ($this->selectedRequests as $request) {
+            if ($approving && $request->problem()) {
+                $left[] = (string) $request->id;
+
+                continue;
+            }
+            $approving ? $request->approve(auth()->user(), $this->bulkNote) : $request->reject(auth()->user(), $this->bulkNote);
+            $decided++;
+        }
+
+        $done = $decided.' '.str('request')->plural($decided).' '.($approving ? 'approved' : 'rejected').'.';
+        $this->closeBulk(match (count($left)) {
+            0 => "{$done} Each requester has been notified.",
+            1 => "{$done} 1 can't be approved yet and is still ticked: open it to see why.",
+            default => "{$done} ".count($left)." can't be approved yet and are still ticked: open each to see why.",
+        }, $left);
+    }
+
+    /** @param  array<int, string>  $left  still ticked */
+    private function closeBulk(string $message, array $left): void
+    {
+        Flux::modal('bulk-decision')->close();
+        Flux::toast(variant: $left === [] ? 'success' : 'warning', text: $message);
+        $this->selected = $left;
+        $this->reset('bulkAction', 'bulkNote');
+        unset($this->requests, $this->statusCounts, $this->waitingCount, $this->decidableIds, $this->selectedRequests);
+        $this->refreshCounts();
+    }
+
     /** The worker's ticket or other file on a leave application. */
     public function downloadAttachment(int $requestId)
     {
@@ -241,6 +372,7 @@ class Index extends Component
 
         $leave = $request->subject;
         abort_unless($leave->attachment_path && Storage::exists($leave->attachment_path), 404);
+        ActivityLog::recordDownload('downloaded', "Leave attachment: {$leave->attachment_name}", $leave);
 
         return Storage::download($leave->attachment_path, $leave->attachment_name);
     }
@@ -249,8 +381,9 @@ class Index extends Component
     {
         Flux::modal('approval-request')->close();
         Flux::toast(variant: 'success', text: $message);
+        $this->selected = array_values(array_diff($this->selected, [(string) $this->requestId]));
         $this->reset('requestId', 'decisionNote');
-        unset($this->requests, $this->statusCounts, $this->waitingCount);
+        unset($this->requests, $this->statusCounts, $this->waitingCount, $this->decidableIds);
         $this->refreshCounts();
     }
 

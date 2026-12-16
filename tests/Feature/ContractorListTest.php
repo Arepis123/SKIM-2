@@ -107,7 +107,7 @@ class ContractorListTest extends TestCase
             ->assertSee('HQ location')
             ->assertSee('Johor Bahru, Johor')
             ->assertSee('G7')
-            ->assertSee('Member')
+            ->assertSeeInOrder(['Johor Bahru, Johor', 'Active', 'Active'])
             ->assertSee('expiry-expired', false)
             ->assertSee('expiry-soon', false)
             ->assertSee(now()->addDays(20)->format('d M Y'));
@@ -119,7 +119,7 @@ class ContractorListTest extends TestCase
         $this->contractor(['name' => 'Lapsed Co', 'membership_status' => 'expired', 'membership_expires_at' => now()->subMonth()->toDateString(), 'hq_city' => 'Kuching', 'state' => 'Sarawak']);
 
         Livewire::actingAs(User::factory()->create())->test(Index::class)
-            ->set('membership', 'expired')->assertSee('Lapsed Co')->assertDontSee('Member Co')
+            ->set('membership', 'expired')->assertSee('Lapsed Co')->assertDontSee('Member Co')->assertSee('CLAB membership: Inactive')
             ->call('clearFilters')->assertSet('membership', '')
             ->set('search', 'kuching')->assertSee('Lapsed Co')->assertDontSee('Member Co');
     }
@@ -216,6 +216,14 @@ class ContractorListTest extends TestCase
             ->set('expiring', true)
             ->assertSee('Expiring Soon')
             ->assertDontSee('Penang G7');
+
+        $component->call('removeFilter', 'expiring')
+            ->set('cidb', 'expired')
+            ->assertDontSee('Selangor G3')
+            ->assertSee('CIDB membership: Inactive')
+            ->set('cidb', 'valid')
+            ->assertSee('Selangor G3')
+            ->assertSee('Expiring Soon');
     }
 
     public function test_saved_views_can_be_saved_applied_and_deleted(): void
@@ -304,6 +312,7 @@ class ContractorListTest extends TestCase
         $this->get($url)->assertOk()->assertSee('1 selected.')->assertDontSee('Someone Else');
 
         Livewire::withQueryParams(['contractor' => $contractor->id])->test(ChangeStatus::class)
+            ->assertSet('mode', 'select')
             ->assertSet('selected', [$contractor->id])
             ->assertSet('search', 'CLAB004321')
             ->set('newStatus', 'suspended')->set('reason', 'Failed site inspection.')
@@ -516,8 +525,10 @@ class ContractorListTest extends TestCase
         $this->assertSame([1 => 20, 2 => 40, 3 => 50, 4 => 70, 5 => 90, 10 => 170, 12 => 200], Contractor::MEMBERSHIP_TERMS);
     }
 
-    public function test_daily_job_suspends_active_contractors_with_an_expired_worker_permit(): void
+    public function test_daily_job_suspends_active_contractors_with_an_expired_worker_permit_and_tells_contractor_staff(): void
     {
+        $contractorStaff = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['contractor']]);
+        $labourStaff = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['labour']]);
         $lapsed = $this->contractor(['name' => 'Lapsed Permits Sdn. Bhd.']);
         $this->worker($lapsed, 'Budi Santoso')->update(['permit_expires_at' => today()->subDays(3)]);
         $this->worker($lapsed, 'Agus Setiawan')->update(['permit_expires_at' => today()->addMonths(6)]);
@@ -525,21 +536,27 @@ class ContractorListTest extends TestCase
         $current = $this->contractor();
         $this->worker($current, 'Hari Tamang')->update(['permit_expires_at' => today()]);         // expires today: still valid
 
-        $pending = $this->contractor(['status' => 'pending']);
-        $this->worker($pending, 'Aung Kyaw')->update(['permit_expires_at' => today()->subDay()]); // rule applies to active contractors only
+        $expired = $this->contractor(['status' => 'expired']);
+        $this->worker($expired, 'Aung Kyaw')->update(['permit_expires_at' => today()->subDay()]); // rule applies to active contractors only
 
         $this->artisan('skim:suspend-expired-permits')->expectsOutput('Suspended 1 contractor.')->assertSuccessful();
 
         $this->assertSame('suspended', $lapsed->fresh()->status);
         $this->assertSame('active', $current->fresh()->status);
-        $this->assertSame('pending', $pending->fresh()->status);
+        $this->assertSame('expired', $expired->fresh()->status);
 
         $change = $lapsed->statusChanges()->first();
         $this->assertSame(['active', 'suspended', Contractor::SYSTEM_USER], [$change->from_status, $change->to_status, $change->changed_by]);
         $this->assertStringContainsString('Worker permit expired without an update to CLAB (1 worker)', $change->reason);
 
-        // Running again changes nothing.
+        $alert = $contractorStaff->notifications()->sole()->data;
+        $this->assertSame(['1 contractor suspended: worker permits expired without an update to CLAB', route('contractors.index', ['status' => 'suspended'])], [$alert['title'], $alert['url']]);
+        $this->assertStringStartsWith('Suspended under CLAB rules: Lapsed Permits Sdn. Bhd. It has a worker', $alert['text']);
+        $this->assertSame(0, $labourStaff->notifications()->count());
+
+        // Running again changes nothing, and tells no one.
         $this->artisan('skim:suspend-expired-permits')->expectsOutput('Suspended 0 contractors.');
+        $this->assertSame(1, $contractorStaff->notifications()->count());
     }
 
     public function test_status_tab_lists_expired_permits_and_blocks_reactivation_until_updated(): void
@@ -595,9 +612,9 @@ class ContractorListTest extends TestCase
     public function test_renewal_email_needs_a_membership_and_an_email_address(): void
     {
         Mail::fake();
-        $pending = $this->contractor(['status' => 'pending', 'membership_status' => 'pending', 'membership_expires_at' => null]);
+        $noTerm = $this->contractor(['membership_expires_at' => null]);
 
-        Livewire::actingAs(User::factory()->create())->test(Show::class, ['contractor' => $pending])
+        Livewire::actingAs(User::factory()->create())->test(Show::class, ['contractor' => $noTerm])
             ->assertDontSee('Send renewal email')
             ->call('sendRenewalEmail')
             ->assertForbidden();
@@ -663,7 +680,7 @@ class ContractorListTest extends TestCase
 
         $application = $contractor->specialPassApplications()->first();
         $this->assertSame(['Change of employer', 'Officer Aminah', 'pending'], [$application->reason, $application->applied_by, $application->status()]);
-        // Sent to Management for approval.
+        // Sent to the CEO for approval.
         $this->assertSame(['pending', 'Officer Aminah'], [$application->approvalRequest->status, $application->approvalRequest->requester->name]);
         $this->assertEqualsCanonicalizing(['Budi Santoso', 'Agus Setiawan'], $application->passes->pluck('worker_name')->all());
 
@@ -905,6 +922,38 @@ class ContractorListTest extends TestCase
         $this->assertSame(0, $c->statusChanges()->count());
     }
 
+    public function test_change_status_opens_on_the_history_of_every_contractors_changes_newest_first(): void
+    {
+        $alpha = $this->contractor(['name' => 'Alpha Bina', 'status' => 'active']);
+        $bravo = $this->contractor(['name' => 'Bravo Bina', 'status' => 'active']);
+        $this->travelTo('2025-11-20 09:00', fn () => $alpha->changeStatus('suspended', 'Unpaid levy.', 'Officer Aminah'));
+        $this->travelTo('2026-12-01 11:30', fn () => $alpha->changeStatus('active', 'Levy paid.', 'Officer Aminah'));
+        $this->travelTo('2026-12-14 15:05');
+        $bravo->changeStatus('expired', 'Closed down.', 'Aida');
+
+        // The time today, the day this year, the full date before; the full date and time on hover
+        $history = Livewire::actingAs(User::factory()->create())->test(ChangeStatus::class)
+            ->assertSet('mode', 'history')
+            ->assertSeeInOrder(['Status history', '3:05 pm', 'Bravo Bina', 'Closed down.', '01 Dec', 'Alpha Bina', 'Levy paid.', '20 Nov 2025', 'Alpha Bina', 'Unpaid levy.'])
+            ->assertSee('title="01 Dec 2026, 11:30 am"', false)
+            ->assertSee(route('contractors.show', ['contractor' => $bravo, 'tab' => 'status']), false);
+
+        // Every column sorts, and again the other way; the newest first among equals
+        $history->call('sortHistory', 'company')->assertSeeInOrder(['Levy paid.', 'Unpaid levy.', 'Closed down.'])
+            ->call('sortHistory', 'company')->assertSeeInOrder(['Closed down.', 'Levy paid.', 'Unpaid levy.'])
+            ->call('sortHistory', 'to')->assertSeeInOrder(['Levy paid.', 'Closed down.', 'Unpaid levy.'])
+            ->call('sortHistory', 'changed_by')->assertSeeInOrder(['Closed down.', 'Levy paid.', 'Unpaid levy.'])
+            ->call('sortHistory', 'date')->assertSeeInOrder(['Unpaid levy.', 'Levy paid.', 'Closed down.'])
+            ->call('sortHistory', 'nonsense')->assertSet('historySortBy', 'date');
+
+        $history->set('historySearch', 'Aminah')->assertSee('Levy paid.')->assertDontSee('Closed down.')
+            ->set('historyStatus', 'suspended')->assertSee('Unpaid levy.')->assertDontSee('Levy paid.')
+            ->call('clearHistoryFilters')->assertSee('Closed down.')
+            ->set('historySearch', 'Bravo')->assertSee('Closed down.')->assertDontSee('Unpaid levy.');
+
+        Livewire::withQueryParams(['mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('mode', 'history');
+    }
+
     public function test_bulk_change_status_from_a_csv_checks_every_row(): void
     {
         $ok = $this->contractor(['clab_id' => 'CLAB000001', 'name' => 'Alpha Bina Sdn. Bhd.', 'status' => 'active']);
@@ -986,24 +1035,32 @@ class ContractorListTest extends TestCase
     public function test_contractor_dashboard_counts_contractors_and_links_each_row_to_the_filtered_list(): void
     {
         $big = $this->contractor(['name' => 'Big Bina Sdn. Bhd.', 'cidb_grade' => 'G7']);
-        $small = $this->contractor(['name' => 'Small Bina Sdn. Bhd.', 'cidb_grade' => 'G1', 'status' => 'suspended', 'membership_status' => 'expired']);
-        $this->contractor(['name' => 'New Bina Sdn. Bhd.', 'cidb_grade' => 'G1', 'status' => 'pending', 'membership_status' => 'pending', 'membership_expires_at' => today()->addDays(10)]);
+        $small = $this->contractor(['name' => 'Small Bina Sdn. Bhd.', 'cidb_grade' => 'G1', 'status' => 'suspended', 'membership_status' => 'expired', 'cidb_expires_at' => today()->subDay()]);
+        $this->contractor(['name' => 'New Bina Sdn. Bhd.', 'cidb_grade' => 'G1', 'status' => 'expired', 'membership_expires_at' => today()->addDays(10), 'cidb_expires_at' => today()]);
+        $this->contractor(['name' => 'Paused Bina Sdn. Bhd.', 'status' => 'suspended']);
         $this->worker($big, 'Ram');
         $this->worker($big, 'Hari');
-        $this->worker($small, 'Karim');
+        $this->worker($small, 'Karim')->update(['permit_expires_at' => today()->subDay()]);
         $this->worker($small, 'Gone')->update(['status' => 'inactive']);
         $rows = fn (array $rows) => array_map(fn (array $row) => [$row['label'], $row['count']], $rows);
 
         $dashboard = Livewire::actingAs(User::factory()->create())->test(Dashboard::class)->instance();
 
-        $this->assertSame(['total' => 3, 'active' => 1, 'pending' => 1, 'expiring' => 1, 'workers' => 3, 'employers' => 2], $dashboard->stats);
-        $this->assertSame([['Active', 1], ['Pending', 1], ['Suspended', 1], ['Expired', 0]], $rows($dashboard->statusRows));
-        $this->assertSame([['Member', 1], ['Pending', 1], ['Expired', 1]], $rows($dashboard->membershipRows));
-        $this->assertSame([['Grade G1', 2], ['Grade G7', 1]], $rows($dashboard->gradeRows));
-        $this->assertSame([['Big Bina Sdn. Bhd.', 2], ['Small Bina Sdn. Bhd.', 1], ['New Bina Sdn. Bhd.', 0]], $rows($dashboard->largestRows));
+        $this->assertSame(['total' => 4, 'active' => 1, 'suspended' => 2, 'suspended_for_permits' => 1, 'expiring' => 1, 'workers' => 3, 'employers' => 2], $dashboard->stats);
+        $this->assertSame([['Active', 1], ['Suspended', 2], ['Expired', 1]], $rows($dashboard->statusRows));
+        $this->assertSame([['Active', 3], ['Inactive', 1]], $rows($dashboard->membershipRows));
+        $this->assertSame([['Active', 3], ['Inactive', 1]], $rows($dashboard->cidbRows));
+        $this->assertSame([['Grade G1', 2], ['Grade G3', 1], ['Grade G7', 1]], $rows($dashboard->gradeRows));
+        $this->assertSame([['Big Bina Sdn. Bhd.', 2], ['Small Bina Sdn. Bhd.', 1], ['New Bina Sdn. Bhd.', 0], ['Paused Bina Sdn. Bhd.', 0]], $rows($dashboard->largestRows));
         $this->assertSame(
-            [route('contractors.index', ['status' => 'pending']), route('contractors.index', ['membership' => 'expired']), route('contractors.index', ['grade' => 'G1']), route('contractors.show', $big)],
-            [$dashboard->statusRows[1]['url'], $dashboard->membershipRows[2]['url'], $dashboard->gradeRows[0]['url'], $dashboard->largestRows[0]['url']],
+            [route('contractors.index', ['status' => 'suspended']), route('contractors.index', ['membership' => 'expired']), route('contractors.index', ['cidb' => 'expired']), route('contractors.index', ['grade' => 'G1']), route('contractors.show', $big)],
+            [$dashboard->statusRows[1]['url'], $dashboard->membershipRows[1]['url'], $dashboard->cidbRows[1]['url'], $dashboard->gradeRows[0]['url'], $dashboard->largestRows[0]['url']],
+        );
+
+        $small->update(['cidb_expires_at' => null]);
+        $this->assertSame(
+            [['Active', 3], ['Inactive', 0], ['No expiry date', 1]],
+            $rows(Livewire::test(Dashboard::class)->instance()->cidbRows),
         );
 
         $this->get(route('contractors.dashboard'))->assertOk()

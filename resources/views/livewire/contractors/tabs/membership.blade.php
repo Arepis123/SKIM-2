@@ -2,7 +2,7 @@
 @php
     $renewals = $contractor->membershipRenewals;
     $statusColors = ['upcoming' => 'blue', 'current' => 'green', 'lapsed' => 'red', 'completed' => 'zinc'];
-    $canEmail = $contractor->membership_status !== 'pending' && $contractor->membership_expires_at;
+    $canEmail = $contractor->membership_expires_at && auth()->user()->can('edit-module', 'contractor');
     $lastEmail = $contractor->membershipReminders->first();
 @endphp
 
@@ -18,7 +18,7 @@
             </flux:text>
         </div>
 
-        @if ($canEmail && auth()->user()->can('staff'))
+        @if ($canEmail)
             @if ($contractor->email)
                 <flux:modal.trigger name="renewal-email">
                     <flux:button size="sm" variant="primary" icon="mail">Send renewal email</flux:button>
@@ -63,7 +63,7 @@
                     <flux:table.cell colspan="8">
                         <div class="table-empty">
                             <flux:heading>No membership terms yet</flux:heading>
-                            <flux:text>The membership application is still pending approval.</flux:text>
+                            <flux:text>No membership term is on record for this contractor.</flux:text>
                         </div>
                     </flux:table.cell>
                 </flux:table.row>
@@ -73,7 +73,7 @@
 </flux:card>
 
 {{-- Send renewal email (renewal itself is made outside SKIM) --}}
-@if ($canEmail && $contractor->email && auth()->user()->can('staff'))
+@if ($canEmail && $contractor->email)
     <flux:modal name="renewal-email" class="save-view-modal">
         <form wire:submit="sendRenewalEmail" class="modal-form">
             <div>

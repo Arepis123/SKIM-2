@@ -7,6 +7,8 @@
     @php
         // Settings > Menu: Boxes hides the sidebar; Home shows the modules as boxes instead.
         $boxMenu = auth()->user()->usesBoxMenu();
+        // Sidebar groups the user closed on this device (resources/js/sidebar-groups.js), kept closed on every page.
+        $closedGroups = explode(',', (string) request()->cookie('skim_sidebar_closed'));
     @endphp
 
     @unless ($boxMenu)
@@ -23,7 +25,7 @@
 
                     @foreach ($section['items'] as $item)
                         @if ($item['children'])
-                            <flux:sidebar.group expandable :icon="$item['icon']" :heading="$item['label']">
+                            <flux:sidebar.group expandable :expanded="! in_array($item['key'], $closedGroups, true)" :icon="$item['icon']" :heading="$item['label']" :data-menu-group="$item['key']">
                                 @foreach ($item['children'] as $child)
                                     <flux:sidebar.item :href="$child['url'] ?? '#'" :current="$child['current']" :wire:navigate="(bool) $child['url']">{{ $child['label'] }}</flux:sidebar.item>
                                 @endforeach
@@ -89,8 +91,9 @@
                 </div>
 
                 @php
-                    // Prototype: these accounts are assumed already signed in on this browser.
-                    $accounts = \App\Models\User::whereIn('email', config('prototype.linked_accounts'))->orderBy('id')->get();
+                    // Prototype: these accounts are assumed already signed in on this browser, listed as in the config.
+                    $linked = config('prototype.linked_accounts');
+                    $accounts = \App\Models\User::whereIn('email', $linked)->get()->sortBy(fn ($account) => array_search($account->email, $linked));
                 @endphp
 
                 <flux:menu>
@@ -103,14 +106,14 @@
                             @if ($account->is(auth()->user()))
                                 <flux:menu.item icon:trailing="check" disabled>
                                     <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                    {{ $account->name }}{{ $account->positionLabel() ? ' · '.$account->positionLabel() : '' }}
+                                    {{ $account->name }}{{ ($label = $account->positionLabel() ?? $account->rankLabel()) ? ' · '.$label : '' }}
                                 </flux:menu.item>
                             @else
                                 <form method="POST" action="{{ route('accounts.switch', $account) }}">
                                     @csrf
                                     <flux:menu.item as="button" type="submit">
                                         <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                        {{ $account->name }}{{ $account->positionLabel() ? ' · '.$account->positionLabel() : '' }}
+                                        {{ $account->name }}{{ ($label = $account->positionLabel() ?? $account->rankLabel()) ? ' · '.$label : '' }}
                                     </flux:menu.item>
                                 </form>
                             @endif

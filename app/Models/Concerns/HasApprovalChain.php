@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Notification as Notifier;
  * ApprovalRequest that Management decide in Notifications. Any step can send the application back to Operation,
  * which makes it a draft again; sending it again starts a new round from the first step.
  *
- * The model has STAGES (with draft, in_approval and approved), status, approval_step and approval_round, an
+ * The model has MODULE (whose staff do the steps: User::MODULES), STAGES (with draft, in_approval and approved), status, approval_step and approval_round, an
  * approvalSteps() relation (oldest first, with round, step, outcome, by_name, comment and acted_at) and an
  * approvalRequest() relation, and says below what is particular to it.
  */
@@ -48,12 +48,19 @@ trait HasApprovalChain
      */
     abstract protected function noticesAboutThis(): Builder;
 
-    /** Applications whose waiting step $user can do: their position's, or any step but the CEO's for Super Admin. */
+    /**
+     * Applications whose waiting step $user can do: their position's if they may change the module (open it, not view
+     * only), or any step but the CEO's for Super Admin.
+     */
     public function scopeWaitingFor(Builder $query, User $user): Builder
     {
         $steps = collect(static::APPROVAL_STEPS)
             ->filter(fn (array $step) => $step['position'] !== null && ($user->isSuperAdmin() || $step['position'] === $user->position))
             ->keys()->all();
+
+        if (! $user->canEdit(static::MODULE)) {
+            $steps = [];
+        }
 
         return $query->where($query->qualifyColumn('status'), 'in_approval')->whereIn($query->qualifyColumn('approval_step'), $steps);
     }
@@ -96,12 +103,16 @@ trait HasApprovalChain
         $this->notifyStepHolders($by);
     }
 
-    /** Whether $user can do the waiting step here: their position's step, or any for Super Admin. The CEO's step is decided in Notifications. */
+    /**
+     * Whether $user can do the waiting step here: their position's step if they may change the module (not view only),
+     * or any for Super Admin. The CEO's step is decided in Notifications.
+     */
     public function canActOnStep(User $user): bool
     {
         $position = static::APPROVAL_STEPS[$this->approval_step]['position'] ?? null;
 
-        return $this->isInApproval() && $position !== null && ($user->isSuperAdmin() || $user->position === $position);
+        return $this->isInApproval() && $position !== null
+            && ($user->isSuperAdmin() || ($user->position === $position && $user->canEdit(static::MODULE)));
     }
 
     /** The waiting step is done: on to the next. Before the CEO's step, the approval is asked from Management. */
@@ -204,7 +215,7 @@ trait HasApprovalChain
 
     private function notifyPosition(string $position, string $title, string $text, string $color, ?User $except = null): void
     {
-        $users = User::inPosition($position)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
+        $users = User::inPosition($position, static::MODULE)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
         Notifier::send($users, $this->approvalNotice($title, $text, $color));
     }
 

@@ -1,4 +1,9 @@
 {{-- Labour > Leave application: same layout as Contractor > All contractors --}}
+@php
+    // View only in Labour (Super Admin > Users): no adding, editing, returning or cancelling
+    $editsLabour = auth()->user()->can('edit-module', 'labour');
+@endphp
+
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
@@ -8,10 +13,12 @@
     <div class="list-header">
         <div>
             <flux:heading size="xl" level="1">Leave Applications</flux:heading>
-            <flux:subheading>Home leave for workers. Management approve each application; staff then print CLAB's letter for Immigration.</flux:subheading>
+            <flux:subheading>Home leave for workers. The CEO approves each application; staff then print CLAB's letter for Immigration.</flux:subheading>
         </div>
 
-        <flux:button variant="primary" icon="plus" wire:click="startApplication">New application</flux:button>
+        @if ($editsLabour)
+            <flux:button variant="primary" icon="plus" :href="route('labour.leave.create')" wire:navigate>New application</flux:button>
+        @endif
     </div>
 
     <div class="filter-area">
@@ -42,7 +49,7 @@
                 <flux:popover class="filter-popover">
                     <div class="filter-popover-body">
                         <flux:select wire:model.live="reason" variant="listbox" label="Reason" placeholder="Any reason" clearable>
-                            @foreach (\App\Models\LeaveApplication::REASONS as $option)
+                            @foreach (\App\Support\OptionLists::filterValues('leave-reasons') as $option)
                                 <flux:select.option :value="$option">{{ $option }}</flux:select.option>
                             @endforeach
                         </flux:select>
@@ -54,8 +61,10 @@
                 </flux:popover>
             </flux:dropdown>
 
+            <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
             @if ($this->hasFilters())
-                <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -116,16 +125,16 @@
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $leave->reference_no }}" />
                                 <flux:menu>
                                     <flux:menu.item icon="eye" wire:click="showApplication({{ $leave->id }})">View details</flux:menu.item>
-                                    @if ($leave->canEdit())
-                                        <flux:menu.item icon="pencil" wire:click="editApplication({{ $leave->id }})">Edit</flux:menu.item>
+                                    @if ($editsLabour && $leave->canEdit())
+                                        <flux:menu.item icon="pencil" :href="route('labour.leave.edit', $leave)" wire:navigate>Edit</flux:menu.item>
                                     @endif
                                     @if ($leave->hasLetter())
                                         <flux:menu.item icon="printer" :href="route('leave-applications.letter', $leave)" target="_blank">Print Immigration letter</flux:menu.item>
                                     @endif
-                                    @if ($leave->canMarkReturned())
+                                    @if ($editsLabour && $leave->canMarkReturned())
                                         <flux:menu.item icon="undo-2" wire:click="act({{ $leave->id }}, 'return')">Mark as returned</flux:menu.item>
                                     @endif
-                                    @if ($leave->canCancel())
+                                    @if ($editsLabour && $leave->canCancel())
                                         <flux:menu.separator />
                                         <flux:menu.item icon="trash" variant="danger" wire:click="act({{ $leave->id }}, 'cancel')">Cancel application</flux:menu.item>
                                     @endif
@@ -147,126 +156,6 @@
             </flux:table.rows>
         </flux:table>
     </flux:card>
-
-    {{-- New application, or editing a pending one --}}
-    <flux:modal name="leave-form" class="w-full max-w-xl">
-        <form wire:submit="submitApplication" class="modal-form">
-            <div>
-                <flux:heading size="lg">{{ $this->editing ? 'Edit leave application '.$this->editing->reference_no : 'New leave application' }}</flux:heading>
-                <flux:text class="card-header-text">
-                    For a worker returning to their home country. Leave is up to {{ \App\Models\LeaveApplication::MAX_DAYS }} days, and the work permit and passport must stay valid until the return date.
-                </flux:text>
-            </div>
-
-            <flux:select wire:model.live="workerId" variant="combobox" :filter="false" label="Worker" placeholder="Search name, passport or permit no.">
-                <x-slot name="input">
-                    <flux:select.input wire:model.live.debounce.300ms="workerQuery" />
-                </x-slot>
-
-                @foreach ($this->workerOptions as $option)
-                    <flux:select.option :value="$option->id" wire:key="wo-{{ $option->id }}">
-                        {{ $option->name }} · {{ $option->passport_no }} · {{ $option->contractor->name }}
-                    </flux:select.option>
-                @endforeach
-            </flux:select>
-
-            @if ($worker = $this->selectedWorker)
-                <flux:card size="sm">
-                    <div>
-                        <div>
-                            <flux:text>Contractor</flux:text>
-                            <flux:heading>{{ $worker->contractor->name }}</flux:heading>
-                        </div>
-                        <div>
-                            <flux:text>Nationality</flux:text>
-                            <flux:heading>{{ $worker->nationality }}</flux:heading>
-                        </div>
-                        <div>
-                            <flux:text>Status</flux:text>
-                            <flux:heading>{{ $worker->statusLabel() }} · {{ $worker->substatusLabel() }}</flux:heading>
-                        </div>
-                        <div>
-                            <flux:text>Permit no.</flux:text>
-                            <flux:heading>{{ $worker->permit_no ?? '—' }}</flux:heading>
-                        </div>
-                        <div>
-                            <flux:text>Permit expiry</flux:text>
-                            <x-expiry-date :date="$worker->permit_expires_at" field />
-                        </div>
-                        <div>
-                            <flux:text>Passport expiry</flux:text>
-                            <x-expiry-date :date="$worker->passport_expires_at" field />
-                        </div>
-                    </div>
-                </flux:card>
-            @endif
-
-            <div class="grid gap-4 sm:grid-cols-2">
-                <flux:select wire:model="leaveReason" variant="listbox" label="Reason" placeholder="Choose a reason">
-                    @foreach (\App\Models\LeaveApplication::REASONS as $option)
-                        <flux:select.option :value="$option">{{ $option }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-
-                <flux:input wire:model="destination" label="Destination" placeholder="e.g. Surabaya, Indonesia" />
-
-                <flux:date-picker wire:model.live="leaveFrom" label="Leave from" :min="today()->toDateString()" />
-
-                <flux:date-picker wire:model.live="returnBy" label="Return by" :min="$leaveFrom ?: today()->toDateString()" />
-
-                <flux:select wire:model.live="transport" variant="listbox" label="Transportation" placeholder="Choose transportation">
-                    @foreach (\App\Models\LeaveApplication::TRANSPORTS as $key => $meta)
-                        <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-
-                <flux:select wire:model="exitPoint" wire:key="exit-{{ $transport ?: 'none' }}" variant="listbox" label="Exit terminal" :placeholder="$transport ? 'Choose a terminal' : 'Choose transportation first'" :disabled="! $transport">
-                    @foreach (\App\Models\LeaveApplication::TRANSPORTS[$transport]['exit_points'] ?? [] as $point)
-                        <flux:select.option :value="$point">{{ $point }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-
-            </div>
-
-            <flux:field>
-                <flux:label badge="Optional">Attachment</flux:label>
-                <flux:description>Flight ticket or other supporting document.</flux:description>
-
-                @if ($attachment)
-                    <flux:file-item :heading="$attachment->getClientOriginalName()" :size="$attachment->getSize()">
-                        <x-slot name="actions">
-                            <flux:file-item.remove wire:click="$set('attachment', null)" />
-                        </x-slot>
-                    </flux:file-item>
-                @elseif (($current = $this->editing) && $current->attachment_path && ! $removeAttachment)
-                    <flux:file-item :heading="$current->attachment_name" icon="paperclip">
-                        <x-slot name="actions">
-                            <flux:file-item.remove wire:click="$set('removeAttachment', true)" />
-                        </x-slot>
-                    </flux:file-item>
-                @else
-                    <flux:file-upload wire:model="attachment" accept=".pdf,.jpg,.jpeg,.png">
-                        <flux:file-upload.dropzone heading="Drop the file or click to browse" text="PDF, JPG or PNG, up to 5 MB" inline with-progress />
-                    </flux:file-upload>
-                @endif
-
-                <flux:error name="attachment" />
-            </flux:field>
-
-            @if ($problem = $this->leaveProblem)
-                <flux:callout variant="danger" icon="circle-exclamation-point" :heading="$problem" />
-            @elseif ($worker && $leaveFrom && $returnBy)
-                <flux:callout variant="success" icon="check" :heading="'Eligible: '.(\Illuminate\Support\Carbon::parse($leaveFrom)->diffInDays(\Illuminate\Support\Carbon::parse($returnBy)) + 1).' days of leave.'" />
-            @endif
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary">{{ $this->editing ? 'Save changes' : 'Submit application' }}</flux:button>
-            </div>
-        </form>
-    </flux:modal>
 
     {{-- Application details --}}
     <flux:modal name="leave-details" variant="flyout" class="application-flyout">
@@ -350,10 +239,10 @@
                 @if ($viewing->hasLetter())
                     <flux:button size="sm" icon="printer" :href="route('leave-applications.letter', $viewing)" target="_blank">Print Immigration letter</flux:button>
                 @endif
-                @if ($viewing->canEdit())
-                    <flux:button size="sm" icon="pencil" wire:click="editApplication({{ $viewing->id }})">Edit</flux:button>
+                @if ($editsLabour && $viewing->canEdit())
+                    <flux:button size="sm" icon="pencil" :href="route('labour.leave.edit', $viewing)" wire:navigate>Edit</flux:button>
                 @endif
-                @if ($viewing->canMarkReturned())
+                @if ($editsLabour && $viewing->canMarkReturned())
                     <flux:button size="sm" variant="primary" icon="undo-2" wire:click="act({{ $viewing->id }}, 'return')">Mark as returned</flux:button>
                 @endif
             </div>
@@ -403,4 +292,6 @@
             </form>
         @endif
     </flux:modal>
+
+    <x-save-view-modal example="Home leave, approved" />
 </div>

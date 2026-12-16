@@ -1,4 +1,9 @@
 {{-- Labour > All labours: same layout as Contractor > All contractors --}}
+@php
+    $editsLabour = auth()->user()->can('edit-module', 'labour');
+    $opensContractor = auth()->user()->can('module', 'contractor');
+@endphp
+
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
@@ -45,7 +50,7 @@
                 <flux:popover class="filter-popover">
                     <div class="filter-popover-body">
                         <flux:select wire:model.live="substatus" variant="listbox" label="Substatus" placeholder="Any substatus" searchable clearable>
-                            @foreach (\App\Models\Worker::SUBSTATUSES as $option)
+                            @foreach (\App\Support\OptionLists::filterValues('substatuses') as $option)
                                 <flux:select.option :value="$option">{{ $option }}</flux:select.option>
                             @endforeach
                         </flux:select>
@@ -87,8 +92,10 @@
                 </flux:popover>
             </flux:dropdown>
 
+            <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
             @if ($this->hasFilters())
-                <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -147,9 +154,13 @@
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $worker->name }}" />
                                 <flux:menu>
                                     <flux:menu.item icon="eye" :href="route('labour.workers.show', $worker)" wire:navigate>View details</flux:menu.item>
-                                    <flux:menu.item icon="building" :href="route('contractors.show', ['contractor' => $worker->contractor, 'tab' => 'workers'])" wire:navigate>View contractor</flux:menu.item>
-                                    <flux:menu.item icon="refresh-cw" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:menu.item>
-                                    <flux:menu.item icon="calendar" :href="route('labour.leave', ['apply' => $worker->id])" wire:navigate>Apply for leave</flux:menu.item>
+                                    @if ($worker->contractor && $opensContractor)
+                                        <flux:menu.item icon="building" :href="route('contractors.show', ['contractor' => $worker->contractor, 'tab' => 'workers'])" wire:navigate>View contractor</flux:menu.item>
+                                    @endif
+                                    @if ($editsLabour)
+                                        <flux:menu.item icon="refresh-cw" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:menu.item>
+                                        <flux:menu.item icon="calendar" :href="route('labour.leave.create', ['worker' => $worker->id])" wire:navigate>Apply for leave</flux:menu.item>
+                                    @endif
                                 </flux:menu>
                             </flux:dropdown>
                         </flux:table.cell>
@@ -168,4 +179,6 @@
             </flux:table.rows>
         </flux:table>
     </flux:card>
+
+    <x-save-view-modal example="Bangladesh, permit expiring" />
 </div>

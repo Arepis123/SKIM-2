@@ -124,7 +124,7 @@
             <flux:text class="card-header-text">Every change to the worker's movement status, with the reason and who made it.</flux:text>
         </div>
 
-        @can('staff')
+        @can('edit-module', 'labour')
             <flux:button size="sm" variant="primary" icon="refresh-cw" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:button>
         @endcan
     </div>
@@ -178,8 +178,8 @@
             <flux:text class="card-header-text">Home leave, with CLAB's letter for Immigration once approved.</flux:text>
         </div>
 
-        @can('staff')
-            <flux:button size="sm" icon="calendar" :href="route('labour.leave', ['apply' => $worker->id])" wire:navigate>Apply for leave</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" icon="calendar" :href="route('labour.leave.create', ['worker' => $worker->id])" wire:navigate>Apply for leave</flux:button>
         @endcan
     </div>
 
@@ -208,7 +208,7 @@
                         <flux:badge size="sm" :color="$leave->statusColor()" inset="top bottom">{{ $leave->statusLabel() }}</flux:badge>
                     </flux:table.cell>
                     <flux:table.cell align="end">
-                        @if ($leave->hasLetter() && auth()->user()->can('staff'))
+                        @if ($leave->hasLetter())
                             <flux:button variant="ghost" size="sm" icon="printer" inset="top bottom" :href="route('leave-applications.letter', $leave)" target="_blank" aria-label="Print Immigration letter for {{ $leave->reference_no }}" />
                         @endif
                     </flux:table.cell>

@@ -91,14 +91,14 @@ class VdrQuota extends Model
     }
 
     /**
-     * Valid quotas with places left (state 'open') of each kind: how many, and their places left added up in the
-     * database.
+     * Valid quotas with places left (state 'open', or 'expiring': open and expiring soon) of each kind: how many, and
+     * their places left added up in the database.
      *
      * @return array<string, array{quotas: int, places: int}>
      */
-    public static function openByKind(): array
+    public static function openByKind(string $state = 'open'): array
     {
-        return static::inState('open')->toBase()
+        return static::inState($state)->toBase()
             ->selectRaw('vdr_quotas.kind, count(*) as quotas, sum(vdr_quotas.approved_count - '.self::USED_SQL.') as places')
             ->groupBy('vdr_quotas.kind')
             ->get()

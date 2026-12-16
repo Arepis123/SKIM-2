@@ -6,11 +6,8 @@
 @endphp
 
 <div>
-    <flux:heading size="lg">{{ $request->title() }}</flux:heading>
-    <div class="status-now">
-        <flux:badge size="sm" :color="$request->statusColor()">{{ $request->statusLabel() }}</flux:badge>
-        <flux:text>Requested by {{ $request->requester->name }}, {{ $request->requested_at->format('d M Y, g:i a') }}</flux:text>
-    </div>
+    <flux:heading size="lg">{{ $request->title() }}</flux:heading>    
+    <flux:text>Requested by {{ $request->requester->name }}, {{ $request->requested_at->format('d M Y, g:i a') }}</flux:text>
 </div>
 
 @switch ($request->subject_type)
@@ -158,6 +155,12 @@
                 <flux:text>Reason</flux:text>
                 <flux:heading>{{ $subject->reason ?? '—' }}</flux:heading>
             </div>
+            @if ($subject->hou_outcome === 'verified')
+                <div>
+                    <flux:text>Verified by HOU Operation</flux:text>
+                    <flux:heading>{{ $subject->hou_by }}, {{ $subject->hou_at->format('d M Y') }}{{ $subject->hou_note ? ' · '.$subject->hou_note : '' }}</flux:heading>
+                </div>
+            @endif
         </div>
 
         @if ($subject->workers->isNotEmpty())
@@ -342,14 +345,14 @@
 @endif
 
 @if ($canDecide)
-    {{-- Management decide: the first to approve or reject closes the request for everyone --}}
+    {{-- The CEO decides: the first user whose position is CEO to approve or reject closes the request for everyone --}}
     <flux:separator variant="subtle" class="flyout-divider" />
     <div class="modal-form">
         <flux:textarea wire:model="decisionNote" label="Note" description="Optional when approving; needed when rejecting." rows="3"
             placeholder="e.g. Approved. Make sure the worker returns before the permit renewal." />
         <div class="modal-actions">
-            <flux:button variant="danger" icon="x" wire:click="reject">Reject</flux:button>
-            <flux:button variant="primary" icon="check" wire:click="approve" :disabled="(bool) $problem">Approve</flux:button>
+            <flux:button wire:click="reject" class="text-red-600! dark:text-red-500!">Reject</flux:button>
+            <flux:button wire:click="approve" :disabled="(bool) $problem">Approve</flux:button>
         </div>
     </div>
 @else
@@ -361,13 +364,13 @@
         <x-approval-callout :request="$request" />
     @endif
 
-    @if ($request->status === 'pending' && $request->requested_by === auth()->id() && auth()->user()->can('management'))
+    @if ($request->status === 'pending' && $request->requested_by === auth()->id() && auth()->user()->isCeo())
         <div class="approval-callout">
-            <flux:callout icon="circle-question-mark" heading="This is your own request" text="Another Management user decides it." />
+            <flux:callout icon="circle-question-mark" heading="This is your own request" text="Another user whose position is CEO decides it." />
         </div>
     @endif
 
-    @if (auth()->user()->can('staff') && $request->recordUrl())
+    @if ($request->recordUrl() && auth()->user()->canOpen($request->module()))
         <div class="flyout-actions">
             <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$request->recordUrl()" wire:navigate>
                 {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', 'vdr_batch' => 'Open VDR batch', 'permit_renewal' => 'Open PLKS renewal', default => 'Open record' } }}

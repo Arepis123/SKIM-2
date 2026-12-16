@@ -3,9 +3,10 @@
 namespace App\Livewire\Renewals;
 
 use App\Livewire\Concerns\KeepsRenewalLog;
+use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalLog;
-use App\Models\PermitRenewalWorker;
 use Flux\Flux;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
@@ -24,11 +25,11 @@ use Livewire\Component;
  */
 #[Layout('layouts.app')]
 #[Title('PLKS renewal')]
-class Show extends Component
+class Show extends Component implements ViewOnlyInModule
 {
-    use KeepsRenewalLog;
+    use KeepsRenewalLog, MarksDone;
 
-    public const TABS = ['workers', 'documents', 'status', 'log', 'details'];
+    public const TABS = ['workers', 'documents', 'approval', 'log', 'details'];
 
     public PermitRenewal $renewal;
 
@@ -74,20 +75,26 @@ class Show extends Component
     /** Why the application is closed. */
     public string $actionReason = '';
 
-    /** @var array<int, string> per renewal worker ID: "renewed" or "not_renewed" */
-    public array $outcomes = [];
-
-    /** @var array<int, string> per renewal worker ID: the new permit's expiry */
-    public array $permitExpiry = [];
-
-    /** @var array<int, string> per renewal worker ID: why the permit was not renewed */
-    public array $outcomeNotes = [];
-
     /** A PermitRenewal::TOLD_VIA key. */
     public string $toldVia = 'email';
 
     /** A PermitRenewal::HANDOVER_TYPES key. */
     public string $handoverType = 'counter';
+
+    public function viewOnlyModule(): string
+    {
+        return 'renewal';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return [];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['tab'];
+    }
 
     public function mount(PermitRenewal $renewal): void
     {
@@ -110,6 +117,11 @@ class Show extends Component
     }
 
     protected function logOwner(): PermitRenewal
+    {
+        return $this->renewal;
+    }
+
+    protected function doneRecord(): PermitRenewal
     {
         return $this->renewal;
     }
@@ -276,7 +288,7 @@ class Show extends Component
 
         Flux::modal('renewal-step')->close();
         Flux::toast(variant: 'success', text: $this->renewal->approval_step === 'ceo_approved'
-            ? "{$done}. Sent to Management for the CEO's approval."
+            ? "{$done}. Sent to the CEO for approval."
             : "{$done}. Next: {$next['holder']}, who have been notified.");
         $this->reset('stepComment');
         $this->renewal->refresh();
@@ -307,22 +319,18 @@ class Show extends Component
 
     // ----- After the CEO's approval -----
 
-    /** Open the form for the stage the renewal is at (PermitRenewal::nextAction()), filled in with what is known. */
+    /**
+     * Open the form for the stage the renewal is at (PermitRenewal::nextAction()). JIM's result has a page of its own
+     * (RecordJimResult).
+     */
     public function startProgress(): void
     {
         $next = $this->renewal->nextAction();
-        abort_unless((bool) $next, 400);
+        abort_unless(isset($next['modal']), 400);
 
-        $this->reset('actionNote', 'outcomes', 'permitExpiry', 'outcomeNotes', 'toldVia', 'handoverType');
+        $this->reset('actionNote', 'toldVia', 'handoverType');
         $this->resetValidation();
         $this->actionDate = today()->toDateString();
-        if ($this->renewal->status === 'submitted') {
-            foreach ($this->renewal->workers as $worker) {
-                $this->outcomes[$worker->id] = 'renewed';
-                $this->permitExpiry[$worker->id] = $worker->new_permit_expires_at->toDateString();
-                $this->outcomeNotes[$worker->id] = '';
-            }
-        }
 
         Flux::modal($next['modal'])->show();
     }
@@ -337,37 +345,6 @@ class Show extends Component
 
         $this->renewal->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $this->actionNote);
         $this->done('renewal-jim-submit', "Renewal {$this->renewal->workorder_no} submitted to JIM.");
-    }
-
-    public function recordJimResult(): void
-    {
-        abort_unless($this->renewal->status === 'submitted', 400);
-        $ids = $this->renewal->workers->modelKeys();
-        $rules = [
-            'actionDate' => $this->dateRules($this->renewal->jim_submitted_at),
-            'actionNote' => ['nullable', 'string', 'max:100'],
-            'outcomes' => ['required', 'array', 'required_array_keys:'.implode(',', $ids)],
-            'outcomes.*' => ['required', Rule::in(array_keys(PermitRenewalWorker::OUTCOMES))],
-        ];
-        foreach ($this->renewal->workers as $worker) {
-            $renewed = ($this->outcomes[$worker->id] ?? null) === 'renewed';
-            $rules["permitExpiry.{$worker->id}"] = $renewed ? ['required', 'date', 'after:'.($worker->permit_expires_at ?? $this->renewal->submitted_at)->toDateString()] : ['nullable'];
-            $rules["outcomeNotes.{$worker->id}"] = $renewed ? ['nullable'] : ['required', 'string', 'max:255'];
-        }
-        $this->validate($rules, [
-            'permitExpiry.*.after' => 'The new permit date must be after the last one.',
-            'outcomeNotes.*.required' => 'Give the reason JIM did not renew it.',
-        ], ['actionDate' => 'date received', 'actionNote' => 'ref. no.', 'permitExpiry.*' => 'new permit date', 'outcomeNotes.*' => 'reason']);
-
-        $results = collect($ids)->mapWithKeys(fn (int $id) => [$id => [
-            'renewed' => $this->outcomes[$id] === 'renewed',
-            'expires_at' => $this->outcomes[$id] === 'renewed' ? $this->permitExpiry[$id] : null,
-            'note' => $this->outcomeNotes[$id] ?? null,
-        ]])->all();
-        $this->renewal->recordJimResult(auth()->user(), Carbon::parse($this->actionDate), $this->actionNote, $results);
-
-        $renewed = $this->renewal->fresh()->renewed_count;
-        $this->done('renewal-jim-result', "JIM result recorded: {$renewed} of ".count($ids).' '.str('permit')->plural(count($ids)).' renewed. Next: record the CIDB temporary pass.');
     }
 
     public function recordTp(): void
@@ -448,13 +425,13 @@ class Show extends Component
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'outcomes', 'permitExpiry', 'outcomeNotes', 'toldVia', 'handoverType');
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType');
         $this->renewal->refresh();
     }
 
     public function render()
     {
-        $this->renewal->load('contractor', 'workers.labourWorker', 'approvalSteps', 'logs', 'approvalRequest.requester', 'approvalRequest.decider');
+        $this->renewal->load('contractor', 'workers.labourWorker', 'approvalSteps', 'logs', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
 
         return view('livewire.renewals.show', [
             'editing' => $this->workerId ? $this->renewal->workers->firstWhere('id', $this->workerId) : null,

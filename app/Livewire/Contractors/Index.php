@@ -2,9 +2,8 @@
 
 namespace App\Livewire\Contractors;
 
+use App\Livewire\Concerns\SavesViews;
 use App\Models\Contractor;
-use Flux\Flux;
-use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -16,19 +15,17 @@ use Livewire\WithPagination;
 #[Title('Contractors')]
 class Index extends Component
 {
+    use SavesViews;
     use WithPagination;
 
     /** Columns users may sort by (guards against arbitrary column names). */
     private const SORTABLE = ['clab_id', 'name', 'state', 'pic_name', 'workers', 'status', 'registered_at', 'cidb_grade', 'cidb_expires_at', 'membership_status', 'membership_expires_at'];
 
     /** Filters in the "Filters" popover (counted on its badge). */
-    private const ADVANCED_FILTERS = ['membership', 'state', 'grade', 'expiring'];
+    private const ADVANCED_FILTERS = ['membership', 'cidb', 'state', 'grade', 'expiring'];
 
     /** Everything a saved view remembers. */
-    private const VIEW_FIELDS = ['search', 'status', 'membership', 'state', 'grade', 'expiring'];
-
-    /** Prototype: saved views live in the session rather than the database. */
-    private const VIEWS_SESSION_KEY = 'contractors.saved_views';
+    private const VIEW_FIELDS = ['search', 'status', 'membership', 'cidb', 'state', 'grade', 'expiring'];
 
     #[Url(except: '')]
     public string $search = '';
@@ -38,6 +35,10 @@ class Index extends Component
 
     #[Url(except: '')]
     public string $membership = '';
+
+    /** CIDB membership, a key of Contractor::CIDB_STATUSES (by its expiry date). */
+    #[Url(except: '')]
+    public string $cidb = '';
 
     #[Url(except: '')]
     public string $state = '';
@@ -53,9 +54,6 @@ class Index extends Component
 
     #[Url(except: 'desc')]
     public string $sortDirection = 'desc';
-
-    /** Name typed into the "Save view" modal. */
-    public string $viewName = '';
 
     public function updated(string $property): void
     {
@@ -94,51 +92,9 @@ class Index extends Component
         $this->resetPage();
     }
 
-    public function saveView(): void
-    {
-        $this->validate(['viewName' => ['required', 'string', 'max:40']], [], ['viewName' => 'view name']);
-
-        $views = $this->savedViews;
-        $views[] = ['id' => (string) Str::ulid(), 'name' => trim($this->viewName), 'filters' => $this->currentFilters()];
-        session([self::VIEWS_SESSION_KEY => $views]);
-
-        $this->reset('viewName');
-        unset($this->savedViews);
-        Flux::modal('save-view')->close();
-    }
-
-    public function applyView(string $id): void
-    {
-        $view = collect($this->savedViews)->firstWhere('id', $id);
-
-        if ($view) {
-            $this->clearFilters();
-            $this->fill(array_intersect_key($view['filters'], array_flip(self::VIEW_FIELDS)));
-        }
-    }
-
-    public function deleteView(string $id): void
-    {
-        session([self::VIEWS_SESSION_KEY => collect($this->savedViews)->reject(fn ($v) => $v['id'] === $id)->values()->all()]);
-        unset($this->savedViews);
-    }
-
-    #[Computed]
-    public function savedViews(): array
-    {
-        return session(self::VIEWS_SESSION_KEY, []);
-    }
-
-    /** The saved view whose filters match the current ones exactly, if any. */
-    #[Computed]
-    public function activeViewId(): ?string
-    {
-        return collect($this->savedViews)->firstWhere('filters', $this->currentFilters())['id'] ?? null;
-    }
-
     public function hasFilters(): bool
     {
-        return $this->currentFilters() !== $this->defaultFilters();
+        return $this->currentViewFilters() !== $this->defaultFilters();
     }
 
     public function advancedFilterCount(): int
@@ -151,7 +107,8 @@ class Index extends Component
     {
         return array_filter([
             'status' => isset(Contractor::STATUSES[$this->status]) ? 'Status: '.Contractor::STATUSES[$this->status]['label'] : null,
-            'membership' => isset(Contractor::MEMBERSHIP_STATUSES[$this->membership]) ? 'Membership: '.Contractor::MEMBERSHIP_STATUSES[$this->membership]['label'] : null,
+            'membership' => isset(Contractor::MEMBERSHIP_STATUSES[$this->membership]) ? 'CLAB membership: '.Contractor::MEMBERSHIP_STATUSES[$this->membership]['label'] : null,
+            'cidb' => isset(Contractor::CIDB_STATUSES[$this->cidb]) ? 'CIDB membership: '.Contractor::CIDB_STATUSES[$this->cidb]['label'] : null,
             'state' => $this->state !== '' ? 'HQ: '.$this->state : null,
             'grade' => $this->grade !== '' ? 'CIDB: '.$this->grade : null,
             'expiring' => $this->expiring ? 'Expiring within 60 days' : null,
@@ -182,6 +139,7 @@ class Index extends Component
             })
             ->when(array_key_exists($this->status, Contractor::STATUSES), fn ($q) => $q->where('status', $this->status))
             ->when(array_key_exists($this->membership, Contractor::MEMBERSHIP_STATUSES), fn ($q) => $q->where('membership_status', $this->membership))
+            ->when(array_key_exists($this->cidb, Contractor::CIDB_STATUSES), fn ($q) => $q->cidbStatus($this->cidb))
             ->when($this->state !== '', fn ($q) => $q->where('state', $this->state))
             ->when($this->grade !== '', fn ($q) => $q->where('cidb_grade', $this->grade))
             ->when($this->expiring, fn ($q) => $q->expiringSoon())
@@ -208,20 +166,28 @@ class Index extends Component
         return Contractor::query()->selectRaw('membership_status, count(*) as total')->groupBy('membership_status')->pluck('total', 'membership_status')->all();
     }
 
+    /** @return array<string, int> contractors by CIDB membership, for the filter's options */
+    #[Computed]
+    public function cidbCounts(): array
+    {
+        return collect(Contractor::CIDB_STATUSES)->map(fn (array $status, string $key): int => Contractor::cidbStatus($key)->count())->all();
+    }
+
     #[Computed]
     public function statusCounts(): array
     {
         return Contractor::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
     }
 
-    private function currentFilters(): array
+    /** @return list<string> */
+    protected function savedViewFields(): array
     {
-        return array_map(fn ($f) => $this->{$f}, array_combine(self::VIEW_FIELDS, self::VIEW_FIELDS));
+        return self::VIEW_FIELDS;
     }
 
     private function defaultFilters(): array
     {
-        return ['search' => '', 'status' => '', 'membership' => '', 'state' => '', 'grade' => '', 'expiring' => false];
+        return ['search' => '', 'status' => '', 'membership' => '', 'cidb' => '', 'state' => '', 'grade' => '', 'expiring' => false];
     }
 
     public function render()

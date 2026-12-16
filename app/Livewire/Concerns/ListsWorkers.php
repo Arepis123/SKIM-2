@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Concerns;
 
+use App\Models\ActivityLog;
 use App\Models\Worker;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -103,6 +104,7 @@ trait ListsWorkers
     {
         $workers = $this->workersQuery()->get();
         $file = $this->contractor->clab_id.'-workers-'.today()->format('Y-m-d').'.csv';
+        ActivityLog::recordDownload('exported', "Contractor's workers: {$workers->count()} ".str('worker')->plural($workers->count()).' (CSV)', $this->contractor);
 
         return response()->streamDownload(function () use ($workers) {
             $out = fopen('php://output', 'w');

@@ -1,27 +1,53 @@
 <div>
-    <flux:card>
-        <form wire:submit="login" class="stack">
-            <img src="{{ asset('images/clab-logo.png') }}" alt="CLAB — Construction Labour Exchange Centre Berhad" class="auth-logo">
+    <div class="auth-title">
+        <img src="{{ asset('images/clab-icon.png') }}" alt="CLAB" class="auth-icon">
+        <flux:heading size="xl" level="1">Sistem SKIM</flux:heading>
+        <flux:text>Construction Labour Exchange Centre Berhad</flux:text>
+    </div>
 
-            <div>
-                <flux:heading size="lg">Sign in to your account</flux:heading>
-                <flux:text>Welcome back! Enter your details below.</flux:text>
+    @if (session('status'))
+        <flux:callout color="amber" icon="triangle-exclamation-point" :text="session('status')" class="auth-status" />
+    @endif
+
+    @if ($pending = $this->pending)
+        {{-- Two-step sign-in: the code emailed for a browser SKIM doesn't trust yet --}}
+        <form wire:submit="verify" class="stack" wire:key="code-step">
+            <div class="auth-code-intro">
+                <flux:heading size="lg">Check your email</flux:heading>
+                <flux:text>We've emailed a 6-digit code to <strong>{{ $pending['email'] }}</strong>. It works for {{ \App\Livewire\Auth\Login::CODE_MINUTES }} minutes.</flux:text>
             </div>
 
-            <flux:input wire:model="email" label="Email" type="email" placeholder="you@example.com" autocomplete="email" autofocus />
+            <div x-init="$nextTick(() => $el.querySelector('input')?.focus())">
+                <flux:otp wire:model="code" length="6" submit="auto" aria-label="Sign-in code" class="auth-code" />
+                <flux:error name="code" class="auth-code-error" />
+            </div>
 
-            <flux:field>
-                <div class="mb-3 flex justify-between">
-                    <flux:label>Password</flux:label>
-                    <flux:link href="#" variant="subtle" class="text-sm">Forgot password?</flux:link>
-                </div>
-                <flux:input wire:model="password" type="password" placeholder="Your password" autocomplete="current-password" viewable />
-                <flux:error name="password" />
-            </flux:field>
+            @if ($notice)
+                <flux:text size="sm" class="auth-notice">{{ $notice }}</flux:text>
+            @endif
 
-            <flux:checkbox wire:model="remember" label="Remember me for 30 days" />
+            <flux:checkbox wire:model="trustBrowser" label="Trust this browser for {{ \App\Models\TrustedBrowser::DAYS }} days"
+                description="No code here until then. Leave it unticked on a shared or public computer." />
+
+            <flux:button type="submit" variant="primary" class="full-width">Sign in</flux:button>
+
+            <div class="auth-code-links">
+                <flux:link as="button" wire:click="resend" variant="subtle" class="text-sm">Send another code</flux:link>
+                <flux:link as="button" wire:click="startOver" variant="subtle" class="text-sm">Use another account</flux:link>
+            </div>
+        </form>
+    @else
+        <form wire:submit="login" class="stack" wire:key="password-step">
+            <flux:input wire:model="email" label="Email" type="email" placeholder="Enter your email" autocomplete="email" autofocus />
+
+            <flux:input wire:model="password" label="Password" type="password" placeholder="Enter your password" autocomplete="current-password" viewable />
+
+            <div class="auth-remember">
+                <flux:checkbox wire:model="remember" label="Remember me for 7 days" />
+                <flux:link :href="route('password.request')" variant="subtle" class="text-sm">Forgot password?</flux:link>
+            </div>
 
             <flux:button type="submit" variant="primary" class="full-width">Sign in</flux:button>
         </form>
-    </flux:card>
+    @endif
 </div>

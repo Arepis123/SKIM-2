@@ -2,8 +2,8 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Personal details</flux:heading>
-        @can('staff')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('personal')" aria-label="Edit personal details">Edit</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'personal'])" wire:navigate aria-label="Edit personal details">Edit</flux:button>
         @endcan
     </div>
     <div>
@@ -52,8 +52,8 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Passport and permit</flux:heading>
-        @can('staff')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('passport')" aria-label="Edit passport and permit">Edit</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'passport'])" wire:navigate aria-label="Edit passport and permit">Edit</flux:button>
         @endcan
     </div>
     <div>
@@ -103,8 +103,8 @@
     <flux:card size="sm">
         <div class="card-header">
             <flux:heading>Next of kin</flux:heading>
-            @can('staff')
-                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('kin')" aria-label="Edit next of kin">Edit</flux:button>
+            @can('edit-module', 'labour')
+                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'kin'])" wire:navigate aria-label="Edit next of kin">Edit</flux:button>
             @endcan
         </div>
         <div>
@@ -128,8 +128,8 @@
     <flux:card size="sm">
         <div class="card-header">
             <flux:heading>Bank and contributions</flux:heading>
-            @can('staff')
-                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('bank')" aria-label="Edit bank and contributions">Edit</flux:button>
+            @can('edit-module', 'labour')
+                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'bank'])" wire:navigate aria-label="Edit bank and contributions">Edit</flux:button>
             @endcan
         </div>
         <div>

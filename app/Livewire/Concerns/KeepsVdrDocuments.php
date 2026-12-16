@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Concerns;
 
+use App\Models\ActivityLog;
 use App\Models\VdrBatch;
 use App\Models\VdrDocument;
 use App\Models\VdrLog;
@@ -76,6 +77,7 @@ trait KeepsVdrDocuments
 
     public function uploadDocuments(): void
     {
+        $this->refuseIfDocumentsLocked();
         $this->validate([
             'files' => ['required', 'array', 'max:'.self::MAX_UPLOADS],
             'files.*' => ['file', 'mimes:pdf,jpg,jpeg,png,webp,doc,docx,xls,xlsx', 'max:10240'],
@@ -114,18 +116,21 @@ trait KeepsVdrDocuments
 
         // Prototype sample documents have no file behind them.
         abort_unless($document->path && Storage::exists($document->path), 404);
+        ActivityLog::recordDownload('downloaded', "Document: {$document->file_name}", $document);
 
         return Storage::download($document->path, $document->file_name);
     }
 
     public function confirmDeleteDocument(int $id): void
     {
+        $this->refuseIfDocumentsLocked();
         $this->deletingDocumentId = $this->ownDocuments()->findOrFail($id)->id;
         Flux::modal('vdr-documents-delete')->show();
     }
 
     public function deleteDocument(): void
     {
+        $this->refuseIfDocumentsLocked();
         $document = $this->ownDocuments()->findOrFail($this->deletingDocumentId);
         if ($document->path) {
             Storage::delete($document->path);
@@ -141,5 +146,14 @@ trait KeepsVdrDocuments
     private function ownDocuments(): HasMany
     {
         return $this->documentOwner()->documents();
+    }
+
+    /** A batch marked as done is locked: no documents added or deleted (CanBeMarkedDone). */
+    private function refuseIfDocumentsLocked(): void
+    {
+        $owner = $this->documentOwner();
+        if ($owner instanceof VdrBatch) {
+            $owner->ensureNotDone();
+        }
     }
 }

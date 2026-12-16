@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Labour;
 
+use App\Livewire\Concerns\SavesViews;
+use App\Models\ActivityLog;
 use App\Models\Contractor;
 use App\Models\Worker;
 use Illuminate\Database\Eloquent\Builder;
@@ -19,6 +21,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 #[Title('All labours')]
 class Workers extends Component
 {
+    use SavesViews;
     use WithPagination;
 
     /** Columns users may sort by => database column ("contractor" sorts by company name). */
@@ -118,6 +121,12 @@ class Workers extends Component
         $this->resetPage();
     }
 
+    /** @return list<string> */
+    protected function savedViewFields(): array
+    {
+        return self::FILTERS;
+    }
+
     public function hasFilters(): bool
     {
         return $this->search !== '' || $this->status !== '' || $this->advancedFilterCount() > 0;
@@ -206,6 +215,7 @@ class Workers extends Component
     public function export(): StreamedResponse
     {
         $ids = $this->query()->pluck('workers.id');
+        ActivityLog::recordDownload('exported', "Workers list: {$ids->count()} ".str('worker')->plural($ids->count()).' (CSV)');
 
         return response()->streamDownload(function () use ($ids) {
             $out = fopen('php://output', 'w');

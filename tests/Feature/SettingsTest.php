@@ -100,18 +100,19 @@ class SettingsTest extends TestCase
         $this->assertSame('sidebar', $user->fresh()->menu_layout);
     }
 
-    public function test_management_cannot_change_the_menu(): void
+    public function test_management_choose_their_menu_too(): void
     {
         $user = User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
 
         $this->actingAs($user)->get('/settings')
             ->assertOk()
-            ->assertDontSee('Choose how you move around SKIM');
+            ->assertSee('Choose how you move around SKIM');
 
         Livewire::actingAs($user)->test(Settings::class)
             ->set('menuLayout', 'boxes')
-            ->assertForbidden();
+            ->assertHasNoErrors()
+            ->assertRedirect(route('settings'));
 
-        $this->assertSame('sidebar', $user->fresh()->menu_layout);
+        $this->assertSame('boxes', $user->fresh()->menu_layout);
     }
 }

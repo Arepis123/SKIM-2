@@ -36,17 +36,19 @@
             </div>
         </div>
 
-        <div class="detail-actions">
-            @if ($problem)
-                <flux:tooltip :content="$problem">
-                    <div>
-                        <flux:button variant="primary" icon="plus" disabled>Register batch</flux:button>
-                    </div>
-                </flux:tooltip>
-            @else
-                <flux:button variant="primary" icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:button>
-            @endif
-        </div>
+        @can('edit-module', 'vdr')
+            <div class="detail-actions">
+                @if ($problem)
+                    <flux:tooltip :content="$problem">
+                        <div>
+                            <flux:button variant="primary" icon="plus" disabled>Register batch</flux:button>
+                        </div>
+                    </flux:tooltip>
+                @else
+                    <flux:button variant="primary" icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:button>
+                @endif
+            </div>
+        @endcan
     </div>
 
     {{-- The quota: approved, applied for, left, and until when --}}
@@ -126,6 +128,7 @@
                         <flux:table.cell align="end" class="tabular">{{ $leftAfter[$batch->id] }}</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$batch->stageColor()" inset="top bottom">{{ $batch->stageLabel() }}</flux:badge>
+                            <x-done-badge :record="$batch" inset="top bottom" />
                         </flux:table.cell>
                     </flux:table.row>
                 @empty
@@ -147,7 +150,9 @@
         <flux:card size="sm">
             <div class="card-header">
                 <flux:heading>Contractor</flux:heading>
-                <flux:button size="xs" variant="subtle" icon:trailing="chevron-right" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
+                @can('module', 'contractor')
+                    <flux:button size="xs" variant="subtle" icon:trailing="chevron-right" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
+                @endcan
             </div>
             <div>
                 <div>
@@ -250,8 +255,12 @@
                         @endif
                     </div>
                     <div class="required-doc-date">
-                        <flux:date-picker wire:model.live="received.{{ $key }}" size="sm" placeholder="Not received" :max="today()->toDateString()" clearable aria-label="Date received: {{ $document['label'] }}" />
-                        <flux:error name="received.{{ $key }}" />
+                        @can('edit-module', 'vdr')
+                            <flux:date-picker wire:model.live="received.{{ $key }}" size="sm" placeholder="Not received" :max="today()->toDateString()" clearable aria-label="Date received: {{ $document['label'] }}" />
+                            <flux:error name="received.{{ $key }}" />
+                        @else
+                            <flux:text>{{ $got ? \Illuminate\Support\Carbon::parse($got['on'])->format('d M Y') : 'Not received' }}</flux:text>
+                        @endcan
                     </div>
                 </div>
             @endforeach

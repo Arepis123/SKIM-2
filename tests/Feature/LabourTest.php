@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Contractors\Index as ContractorList;
 use App\Livewire\Labour\ChangeStatus;
 use App\Livewire\Labour\Dashboard;
+use App\Livewire\Labour\LeaveApplicationForm;
 use App\Livewire\Labour\LeaveApplications;
 use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\Labour\Workers;
@@ -11,11 +13,13 @@ use App\Livewire\Notifications\Index as Notifications;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
+use App\Models\ListOption;
 use App\Models\PoliceReport;
 use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerContract;
 use App\Models\WorkerDocument;
+use App\Support\OptionLists;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -62,10 +66,12 @@ class LabourTest extends TestCase
             ->assertSee('All Labours');
         $this->get(route('labour.change-status'))->assertOk();
         $this->get(route('labour.leave'))->assertOk()->assertSee('Leave Applications');
+        $this->get(route('labour.leave.create'))->assertOk()->assertSee('New leave application');
 
         $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]));
         $this->get(route('labour.workers'))->assertForbidden();
         $this->get(route('labour.leave'))->assertForbidden();
+        $this->get(route('labour.leave.create'))->assertForbidden();
     }
 
     public function test_worker_list_searches_filters_and_sorts_across_contractors(): void
@@ -85,6 +91,26 @@ class LabourTest extends TestCase
             ->set('search', '')->set('status', 'inactive')->assertSee('Ali Worker')->assertDontSee('Zul Worker')
             ->assertSee('Status: Inactive')
             ->call('clearFilters')->set('nationality', 'Indonesia')->assertSee('Zul Worker')->assertDontSee('Ali Worker');
+    }
+
+    public function test_worker_list_saves_views_apart_from_the_other_lists(): void
+    {
+        $c = $this->contractor();
+        $this->worker($c, 'Zul Worker', ['nationality' => 'Indonesia']);
+        $this->worker($c, 'Ali Worker');
+
+        $list = Livewire::actingAs($this->staff())->test(Workers::class)
+            ->set('nationality', 'Indonesia')
+            ->set('viewName', 'Indonesians')->call('saveView')->assertHasNoErrors()
+            ->call('clearFilters')->assertSee('Ali Worker');
+        $view = $list->instance()->savedViews[0];
+
+        $list->call('applyView', $view['id'])
+            ->assertSet('nationality', 'Indonesia')->assertSee('Zul Worker')->assertDontSee('Ali Worker');
+        $this->assertSame($view['id'], $list->instance()->activeViewId);
+
+        Livewire::test(Workers::class)->assertSee('Indonesians');
+        Livewire::test(ContractorList::class)->assertDontSee('Indonesians');
     }
 
     public function test_bulk_change_worker_status_by_ticking_and_by_file(): void
@@ -135,6 +161,42 @@ class LabourTest extends TestCase
 
         $this->actingAs($this->staff())->get(route('labour.change-status', ['worker' => $worker->id]))
             ->assertOk()->assertSee('1 selected.');
+
+        Livewire::withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)->assertSet('mode', 'select');
+    }
+
+    public function test_change_status_opens_on_the_history_of_every_workers_changes_newest_first(): void
+    {
+        $c = $this->contractor();
+        $budi = $this->worker($c, 'Budi Santoso', ['passport_no' => 'B1000001']);
+        $agus = $this->worker($c, 'Agus Wijaya', ['passport_no' => 'A1000002']);
+        $this->travelTo('2025-11-20 09:00', fn () => $budi->changeSubstatus('Runaway', 'Absconded from site.', 'Officer Aminah'));
+        $this->travelTo('2026-12-01 11:30', fn () => $budi->changeSubstatus('Hired', 'Found and back at work.', 'Officer Aminah'));
+        $this->travelTo('2026-12-14 15:05');
+        $agus->changeSubstatus('Cancel Permit', 'Police report lodged.', 'Aida');
+
+        // The time today, the day this year, the full date before; the full date and time on hover
+        $history = Livewire::actingAs($this->staff())->test(ChangeStatus::class)
+            ->assertSet('mode', 'history')
+            ->assertSeeInOrder(['Status history', '3:05 pm', 'A1000002', 'Agus Wijaya', 'Cancel Permit', 'Police report lodged.', '01 Dec', 'Budi Santoso', 'Found and back at work.', '20 Nov 2025', 'Absconded from site.'])
+            ->assertSee('title="01 Dec 2026, 11:30 am"', false)
+            ->assertSee(route('labour.workers.show', $agus), false);
+
+        $history->set('historySearch', 'Aminah')->assertSee('Found and back at work.')->assertDontSee('Police report lodged.')
+            ->set('historySubstatus', 'Runaway')->assertSee('Absconded from site.')->assertDontSee('Found and back at work.')
+            ->call('clearHistoryFilters')->assertSee('Police report lodged.')
+            ->set('historySearch', 'A1000002')->assertSee('Police report lodged.')->assertDontSee('Absconded from site.')
+            ->call('clearHistoryFilters');
+
+        // Every column sorts, and again the other way; the newest first among equals
+        $history->call('sortHistory', 'worker')->assertSeeInOrder(['Police report lodged.', 'Found and back at work.', 'Absconded from site.'])
+            ->call('sortHistory', 'worker')->assertSeeInOrder(['Found and back at work.', 'Absconded from site.', 'Police report lodged.'])
+            ->call('sortHistory', 'passport')->assertSeeInOrder(['Police report lodged.', 'Found and back at work.', 'Absconded from site.'])
+            ->call('sortHistory', 'to')->assertSeeInOrder(['Police report lodged.', 'Found and back at work.', 'Absconded from site.'])
+            ->call('sortHistory', 'date')->assertSeeInOrder(['Absconded from site.', 'Found and back at work.', 'Police report lodged.'])
+            ->call('sortHistory', 'nonsense')->assertSet('historySortBy', 'date');
+
+        Livewire::withQueryParams(['mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('mode', 'history');
     }
 
     public function test_leave_application_checks_the_worker_and_dates(): void
@@ -151,17 +213,20 @@ class LabourTest extends TestCase
         $this->assertStringContainsString('work permit expires', LeaveApplication::problemFor($permitSoon, $from, $from->copy()->addDays(14)));
         $this->assertStringContainsString('not active', LeaveApplication::problemFor($gone, $from, $from->copy()->addDays(14)));
 
-        $page = Livewire::actingAs($this->staff())->test(LeaveApplications::class)
-            ->call('startApplication', $ok->id)
+        // "Apply for leave" on a worker opens the page with the worker chosen.
+        $this->actingAs($this->staff())->get(route('labour.leave.create', ['worker' => $ok->id]))->assertOk()->assertSee('Budi Santoso');
+
+        Livewire::actingAs($this->staff())->withQueryParams(['worker' => $ok->id])->test(LeaveApplicationForm::class)
             ->assertSet('destination', 'Indonesia')
             ->set('leaveReason', 'Annual home leave')->set('destination', 'Surabaya, Indonesia')
             ->set('leaveFrom', $from->toDateString())->set('returnBy', $from->copy()->addDays(13)->toDateString())
             ->assertSee('Eligible: 14 days of leave.')
-            ->call('submitApplication')
+            ->call('submit')
             ->assertHasErrors(['transport', 'exitPoint'])
             ->set('transport', 'flight')->set('exitPoint', 'Kuala Lumpur International Airport, Terminal 1')
-            ->call('submitApplication')
-            ->assertHasNoErrors();
+            ->call('submit')
+            ->assertHasNoErrors()
+            ->assertRedirect(route('labour.leave'));
 
         $leave = LeaveApplication::first();
         $this->assertSame(['pending', $c->id, 'Aida'], [$leave->status, $leave->contractor_id, $leave->applied_by]);
@@ -169,11 +234,11 @@ class LabourTest extends TestCase
         $this->assertMatchesRegularExpression('/^LV-\d{4}-00001$/', $leave->reference_no);
 
         // Overlapping leave for the same worker is refused.
-        $page->call('startApplication', $ok->id)
+        Livewire::withQueryParams(['worker' => $ok->id])->test(LeaveApplicationForm::class)
             ->set('leaveReason', 'Wedding')->set('destination', 'Surabaya')
             ->set('leaveFrom', $from->copy()->addDays(3)->toDateString())->set('returnBy', $from->copy()->addDays(20)->toDateString())
             ->set('transport', 'ferry')->set('exitPoint', 'Port Klang Ferry Terminal')
-            ->call('submitApplication')
+            ->call('submit')
             ->assertHasErrors('returnBy');
         $this->assertSame(1, LeaveApplication::count());
     }
@@ -190,8 +255,8 @@ class LabourTest extends TestCase
         ]);
         $leave->assignReferenceNo();
 
-        $page = Livewire::actingAs($this->staff())->test(LeaveApplications::class)
-            ->call('editApplication', $leave->id)
+        $staff = $this->staff();
+        Livewire::actingAs($staff)->test(LeaveApplicationForm::class, ['leave' => $leave])
             ->assertSet('editingId', $leave->id)
             ->assertSee('Edit leave application '.$leave->reference_no)
             ->set('transport', 'land')
@@ -199,7 +264,7 @@ class LabourTest extends TestCase
             ->set('exitPoint', 'Sultan Iskandar Building CIQ, Johor Bahru')
             ->set('returnBy', today()->addDays(25)->toDateString())
             ->set('attachment', UploadedFile::fake()->create('ticket.pdf', 100, 'application/pdf'))
-            ->call('submitApplication')
+            ->call('submit')
             ->assertHasNoErrors();
 
         $leave->refresh();
@@ -207,11 +272,38 @@ class LabourTest extends TestCase
         Storage::assertExists($leave->attachment_path);
         $this->assertSame(1, LeaveApplication::count());
 
-        $page->call('downloadAttachment', $leave->id)->assertFileDownloaded('ticket.pdf');
+        Livewire::test(LeaveApplications::class)->call('downloadAttachment', $leave->id)->assertFileDownloaded('ticket.pdf');
 
         // Once decided, it can no longer be edited.
         $leave->update(['status' => 'approved']);
-        $page->call('editApplication', $leave->id)->assertStatus(400);
+        $this->actingAs($staff)->get(route('labour.leave.edit', $leave))->assertForbidden();
+    }
+
+    public function test_leave_reasons_come_from_configuration_and_an_application_keeps_its_hidden_one(): void
+    {
+        $c = $this->contractor();
+        $worker = $this->worker($c, 'Budi Santoso', ['nationality' => 'Indonesia']);
+        $other = $this->worker($c, 'Agus Wijaya', ['nationality' => 'Indonesia']);
+        $this->assertSame(['Company financial problems', 'Others'], array_slice(OptionLists::values('leave-reasons'), -2), 'Later reasons go before "Others".');
+        ListOption::factory()->create(['list' => 'leave-reasons', 'value' => 'Hari Raya']);
+        ListOption::where('list', 'leave-reasons')->where('value', 'Wedding')->update(['is_active' => false]);
+        $from = today()->addDays(7);
+        $trip = [
+            'destination' => 'Surabaya', 'leaveFrom' => $from->toDateString(), 'returnBy' => $from->copy()->addDays(13)->toDateString(),
+            'transport' => 'flight', 'exitPoint' => 'Kuala Lumpur International Airport, Terminal 1',
+        ];
+        $wedding = $this->leave($worker, ['status' => 'pending', 'leave_from' => $from, 'return_by' => $from->copy()->addDays(10), 'transport' => 'flight', 'exit_point' => $trip['exitPoint']]);
+
+        // A new application: the added reason, never the hidden one.
+        Livewire::actingAs($this->staff())->withQueryParams(['worker' => $other->id])->test(LeaveApplicationForm::class)
+            ->fill($trip)->set('leaveReason', 'Wedding')->call('submit')->assertHasErrors('leaveReason')
+            ->set('leaveReason', 'Hari Raya')->call('submit')->assertHasNoErrors();
+
+        // The pending application keeps its hidden reason when edited; the filter still offers it.
+        Livewire::test(LeaveApplicationForm::class, ['leave' => $wedding])->assertSet('leaveReason', 'Wedding')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['Wedding', 'Hari Raya'], [$wedding->fresh()->reason, LeaveApplication::where('worker_id', $other->id)->value('reason')]);
+        $this->assertContains('Wedding', OptionLists::filterValues('leave-reasons'));
+        $this->assertNotContains('Wedding', OptionLists::values('leave-reasons'));
     }
 
     public function test_approving_leave_issues_the_immigration_letter_and_return_is_recorded(): void
@@ -228,11 +320,11 @@ class LabourTest extends TestCase
 
         $this->actingAs($user)->get(route('leave-applications.letter', $leave))->assertNotFound();
 
-        // Staff no longer approve: Management do, from their approval list.
+        // Staff no longer approve: the CEO does, from their approval list.
         Livewire::actingAs($user)->test(LeaveApplications::class)
-            ->call('showApplication', $leave->id)->assertSee('Waiting for Management approval')->assertDontSee('wire:click="act('.$leave->id.', \'approve\')', false)
+            ->call('showApplication', $leave->id)->assertSee("Waiting for the CEO's approval")->assertDontSee('wire:click="act('.$leave->id.', \'approve\')', false)
             ->call('act', $leave->id, 'approve')->assertStatus(404);
-        Livewire::actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'name' => 'Datuk Hamid']))->test(Notifications::class)
+        Livewire::actingAs(User::factory()->ceo()->create(['name' => 'Datuk Hamid']))->test(Notifications::class)
             ->call('showRequest', $request->id)->call('approve')->assertHasNoErrors();
         $this->assertSame('on_leave', $leave->fresh()->status());
         $this->assertSame('Datuk Hamid', $leave->fresh()->decided_by);
@@ -264,7 +356,7 @@ class LabourTest extends TestCase
         [$requestA, $requestB] = [ApprovalRequest::submit($a, $staff), ApprovalRequest::submit($b, $staff)];
 
         // Management reject, with a reason; staff cancel, also with a reason (the request is withdrawn).
-        Livewire::actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->test(Notifications::class)
+        Livewire::actingAs(User::factory()->ceo()->create())->test(Notifications::class)
             ->call('showRequest', $requestA->id)->call('reject')->assertHasErrors('decisionNote')
             ->set('decisionNote', 'Project handover')->call('reject')->assertHasNoErrors();
         Livewire::actingAs($staff)->test(LeaveApplications::class)
@@ -361,7 +453,7 @@ class LabourTest extends TestCase
         $this->worker($c, 'Aaron', ['status' => 'inactive', 'substatus' => 'Runaway']);
         $this->worker($c, 'Budi');
 
-        $options = Livewire::actingAs($this->staff())->test(LeaveApplications::class)->instance()->workerOptions;
+        $options = Livewire::actingAs($this->staff())->test(LeaveApplicationForm::class)->instance()->workerOptions;
 
         $this->assertSame(['Budi', 'Zainal', 'Aaron'], $options->pluck('name')->all());
     }
@@ -465,7 +557,7 @@ class LabourTest extends TestCase
         $this->assertNull($renewing->contracts()->sole()->ended_at);
     }
 
-    public function test_a_police_report_is_kept_once_and_linked_to_each_worker_set_to_cancel_permit(): void
+    public function test_a_police_report_is_kept_once_and_linked_to_each_worker_set_to_runaway(): void
     {
         Storage::fake();
         $c = $this->contractor();
@@ -480,7 +572,7 @@ class LabourTest extends TestCase
         $page = Livewire::test(ChangeStatus::class)->set('reportDue', true);
         $this->assertSame(['Agus Wijaya', 'Budi Santoso'], $page->instance()->workers->pluck('name')->all());
 
-        $page->call('togglePage')->set('newSubstatus', 'Cancel Permit')->set('fromPoliceReport', true)->set('reason', 'Permit expired over 2 months; police report lodged.')
+        $page->call('togglePage')->set('newSubstatus', 'Runaway')->set('fromPoliceReport', true)->set('reason', 'Permit expired over 2 months; police report lodged.')
             ->call('reviewSelection')->assertHasErrors(['reportFile' => 'required', 'reportNo' => 'required', 'reportDate' => 'required'])
             ->set('reportFile', UploadedFile::fake()->create('laporan polis.pdf', 300, 'application/pdf'))
             ->set('reportNo', 'SENTUL/012345/26')->set('reportDate', today()->toDateString())->set('reportStation', 'IPD Sentul')
@@ -489,7 +581,7 @@ class LabourTest extends TestCase
 
         // Both inactive; the file is kept once and each worker's documents link to it
         $report = PoliceReport::sole();
-        $this->assertSame([['inactive', 'Cancel Permit'], ['inactive', 'Cancel Permit']], [[$budi->fresh()->status, $budi->fresh()->substatus], [$agus->fresh()->status, $agus->fresh()->substatus]]);
+        $this->assertSame([['inactive', 'Runaway'], ['inactive', 'Runaway']], [[$budi->fresh()->status, $budi->fresh()->substatus], [$agus->fresh()->status, $agus->fresh()->substatus]]);
         $documents = WorkerDocument::where('police_report_id', $report->id)->orderBy('worker_id')->get();
         $this->assertSame([[$budi->id, 'police_report', 1, 'SENTUL/012345/26', $report->path], [$agus->id, 'police_report', 1, 'SENTUL/012345/26', $report->path]],
             $documents->map(fn ($document) => [$document->worker_id, $document->type, $document->sequence, $document->file_no, $document->path])->all());
@@ -504,7 +596,7 @@ class LabourTest extends TestCase
         Storage::assertMissing($report->path);
     }
 
-    public function test_cancel_permit_is_not_always_from_a_police_report(): void
+    public function test_runaway_is_not_always_from_a_police_report(): void
     {
         Storage::fake();
         $c = $this->contractor();
@@ -512,36 +604,36 @@ class LabourTest extends TestCase
 
         // Unticked: no police report asked for, none attached
         $page = Livewire::actingAs($this->staff())->test(ChangeStatus::class)->call('toggle', $budi->id)
-            ->set('newSubstatus', 'Cancel Permit')->set('fromPoliceReport', true)
-            ->set('newSubstatus', 'Runaway')->assertSet('fromPoliceReport', false)
-            ->set('newSubstatus', 'Cancel Permit')->set('reason', 'The contractor cancelled the permit at Immigration.')
+            ->set('newSubstatus', 'Runaway')->set('fromPoliceReport', true)
+            ->set('newSubstatus', 'Cancel Permit')->assertSet('fromPoliceReport', false)
+            ->set('newSubstatus', 'Runaway')->set('reason', 'Did not report to site since 1 Dec.')
             ->call('reviewSelection')->assertHasNoErrors()->assertDontSee('Will be added to the documents');
         $page->call('applyChanges');
 
-        $this->assertSame(['inactive', 'Cancel Permit'], [$budi->fresh()->status, $budi->fresh()->substatus]);
+        $this->assertSame(['inactive', 'Runaway'], [$budi->fresh()->status, $budi->fresh()->substatus]);
         $this->assertSame([0, 0], [PoliceReport::count(), $budi->documents()->count()]);
     }
 
-    public function test_an_import_from_a_police_report_needs_the_report_and_a_cancel_permit_row(): void
+    public function test_an_import_from_a_police_report_needs_the_report_and_a_runaway_row(): void
     {
         Storage::fake();
         $c = $this->contractor();
         $budi = $this->worker($c, 'Budi Santoso');
         $agus = $this->worker($c, 'Agus Wijaya');
-        $runawayOnly = "Passport no.,Worker name,Substatus,Reason\n{$agus->passport_no},Agus Wijaya,Runaway,Not at site since Monday\n";
-        $csv = $runawayOnly."{$budi->passport_no},Budi Santoso,Cancel Permit,Police report lodged\n";
+        $cancelOnly = "Passport no.,Worker name,Substatus,Reason\n{$agus->passport_no},Agus Wijaya,Cancel Permit,The contractor cancelled the permit\n";
+        $csv = $cancelOnly."{$budi->passport_no},Budi Santoso,Runaway,Police report lodged\n";
         $report = fn ($page) => $page->set('reportFile', UploadedFile::fake()->create('report.pdf', 100, 'application/pdf'))
             ->set('reportNo', 'SENTUL/012345/26')->set('reportDate', today()->toDateString());
 
         $page = Livewire::actingAs($this->staff())->test(ChangeStatus::class)->set('mode', 'import')->set('fromPoliceReport', true)
             ->set('file', UploadedFile::fake()->createWithContent('workers.csv', $csv))
             ->call('reviewImport')->assertHasErrors(['reportFile' => 'required'])->assertSet('rows', []);
-        $report($page)->set('file', UploadedFile::fake()->createWithContent('workers.csv', $runawayOnly))
+        $report($page)->set('file', UploadedFile::fake()->createWithContent('workers.csv', $cancelOnly))
             ->call('reviewImport')->assertHasErrors('fromPoliceReport')->assertSet('rows', []);
         $page->set('file', UploadedFile::fake()->createWithContent('workers.csv', $csv))
             ->call('reviewImport')->assertHasNoErrors()->call('applyChanges');
 
-        $this->assertSame(['Cancel Permit', 1], [$budi->fresh()->substatus, $budi->documents()->whereNotNull('police_report_id')->count()]);
-        $this->assertSame(['Runaway', 0], [$agus->fresh()->substatus, $agus->documents()->count()]);
+        $this->assertSame(['Runaway', 1], [$budi->fresh()->substatus, $budi->documents()->whereNotNull('police_report_id')->count()]);
+        $this->assertSame(['Cancel Permit', 0], [$agus->fresh()->substatus, $agus->documents()->count()]);
     }
 }

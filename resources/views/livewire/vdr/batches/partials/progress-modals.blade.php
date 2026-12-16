@@ -1,59 +1,4 @@
-{{-- Batch page, after the CEO's approval: the form for each stage (VdrBatch::NEXT_ACTIONS), FWCMS rejection and closing --}}
-
-{{-- Approved: submit to FWCMS under a CLAB quota --}}
-<flux:modal name="batch-fwcms" class="picker-modal">
-    @if ($batch->status === 'approved')
-        <form wire:submit="submitToFwcms" class="modal-form">
-            <div>
-                <flux:heading size="lg">Submit batch {{ $batch->batch_no }} to FWCMS</flux:heading>
-                <flux:text class="card-header-text">Each worker uses one place in the CLAB quota the batch is submitted under. Only quotas with {{ $batch->workers->count() }} places left for workers from {{ $batch->country }} are listed.</flux:text>
-            </div>
-
-            <div class="modal-fields">
-                <flux:select wire:model="clabQuotaId" variant="listbox" label="CLAB quota" placeholder="Choose a CLAB quota">
-                    @foreach ($this->clabQuotas as $quota)
-                        <flux:select.option :value="$quota->id">{{ $quota->optionLabel() }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-                <flux:date-picker wire:model="actionDate" label="Submission date" :max="today()->toDateString()" />
-            </div>
-
-            @include('livewire.vdr.batches.partials.worker-entries', ['label' => 'FWCMS reference', 'placeholder' => 'e.g. BPA/FWCMS/RDAW1152531507', 'workers' => $batch->workers])
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="send">Submit to FWCMS</flux:button>
-            </div>
-        </form>
-    @endif
-</flux:modal>
-
-{{-- Submitted: the Calling Visa, with each worker's CV receipt --}}
-<flux:modal name="batch-visa" class="picker-modal">
-    @if ($batch->status === 'submitted')
-        <form wire:submit="recordVisa" class="modal-form">
-            <div>
-                <flux:heading size="lg">Calling Visa approved for batch {{ $batch->batch_no }}</flux:heading>
-                <flux:text class="card-header-text">Record each worker's Calling Visa (CV) receipt from FWCMS. Next, buy their insurance and record who arrives.</flux:text>
-            </div>
-
-            <div class="modal-fields">
-                <flux:date-picker wire:model="actionDate" label="Approval date" :max="today()->toDateString()" :min="$batch->fwcms_submitted_at?->toDateString()" />
-            </div>
-
-            @include('livewire.vdr.batches.partials.worker-entries', ['label' => 'CV receipt', 'placeholder' => 'e.g. 260272926G', 'workers' => $batch->workers])
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="stamp">Record Calling Visa</flux:button>
-            </div>
-        </form>
-    @endif
-</flux:modal>
+{{-- Batch page, after the CEO's approval: the stages recorded here (VdrBatch::NEXT_ACTIONS; FWCMS, Calling Visa and PLKS are on RecordStage), FWCMS rejection and closing --}}
 
 {{-- Submitted: FWCMS rejected the batch --}}
 <flux:modal name="batch-reject" class="save-view-modal">
@@ -189,50 +134,6 @@
                     <flux:button variant="ghost">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button type="submit" variant="primary" icon="handshake">Hand over</flux:button>
-            </div>
-        </form>
-    @endif
-</flux:modal>
-
-{{-- Handed over: each worker's work permit (PLKS) --}}
-<flux:modal name="batch-permits" class="picker-modal">
-    @if ($batch->status === 'handed_over')
-        <form wire:submit="recordPermits" class="modal-form">
-            <div>
-                <flux:heading size="lg">Record PLKS for batch {{ $batch->batch_no }}</flux:heading>
-                <flux:text class="card-header-text">Each permit is saved on the worker's record in Labour. The batch is then complete.</flux:text>
-            </div>
-
-            <div class="modal-fields">
-                <flux:date-picker wire:model="actionDate" label="Issue date" :max="today()->toDateString()" :min="$batch->handed_over_at?->toDateString()" />
-            </div>
-
-            <div class="worker-entries">
-                @foreach ($batch->workers->whereNotNull('worker_id') as $worker)
-                    <div class="worker-entry" wire:key="permit-{{ $worker->id }}">
-                        <div class="worker-entry-name">
-                            <flux:text variant="strong">{{ $worker->name }}</flux:text>
-                            <flux:text size="sm">{{ $worker->passport_no }}</flux:text>
-                        </div>
-                        <div class="worker-entry-fields">
-                            <div>
-                                <flux:input wire:model="entries.{{ $worker->id }}" placeholder="Permit no., e.g. EP900516228180525F09" :aria-label="'Permit no. for '.$worker->name" />
-                                <flux:error name="entries.{{ $worker->id }}" />
-                            </div>
-                            <div>
-                                <flux:date-picker wire:model="permitExpiry.{{ $worker->id }}" :aria-label="'Permit valid until, for '.$worker->name" />
-                                <flux:error name="permitExpiry.{{ $worker->id }}" />
-                            </div>
-                        </div>
-                    </div>
-                @endforeach
-            </div>
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="id-card">Record PLKS</flux:button>
             </div>
         </form>
     @endif

@@ -16,8 +16,8 @@
             <flux:text class="card-header-text">The worker's trade, and the CIDB skill competency certificate (SKK) if accredited.</flux:text>
         </div>
 
-        @can('staff')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('skill')" aria-label="Edit trade and skill">Edit</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'skill'])" wire:navigate aria-label="Edit trade and skill">Edit</flux:button>
         @endcan
     </div>
     <div>
@@ -50,8 +50,8 @@
             <flux:text class="card-header-text">CIDB registration for construction personnel, needed to work on site.</flux:text>
         </div>
 
-        @can('staff')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('green_card')" aria-label="Edit CIDB Green Card">Edit</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'green_card'])" wire:navigate aria-label="Edit CIDB Green Card">Edit</flux:button>
         @endcan
     </div>
     <div>

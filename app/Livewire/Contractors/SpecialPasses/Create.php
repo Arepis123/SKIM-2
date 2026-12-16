@@ -89,7 +89,7 @@ class Create extends Component
         }
 
         ApprovalRequest::submit($application, auth()->user());
-        session()->flash('toast', "Special pass application {$application->fresh()->reference_no} sent to Management for approval.");
+        session()->flash('toast', "Special pass application {$application->fresh()->reference_no} sent to the CEO for approval.");
 
         return $this->redirect(route('contractors.show', [$this->contractor, 'tab' => 'special-pass']), navigate: true);
     }

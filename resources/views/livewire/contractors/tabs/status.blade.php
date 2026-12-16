@@ -1,4 +1,4 @@
-{{-- Status tab: the contractor's registration status and standing with CLAB (not membership) --}}
+{{-- Status tab: the contractor's status in SKIM and standing with CLAB (not membership) --}}
 @php
     $history = $contractor->statusChanges;
     $expiredPermits = $contractor->workersWithExpiredPermits;
@@ -52,10 +52,10 @@
     <div class="card-header">
         <div>
             <flux:heading>Status history</flux:heading>
-            <flux:text class="card-header-text">Every change to the contractor's registration status, with the reason and who made it.</flux:text>
+            <flux:text class="card-header-text">Every change to the contractor's status, with the reason and who made it.</flux:text>
         </div>
 
-        @can('staff')
+        @can('edit-module', 'contractor')
             <flux:button size="sm" variant="primary" icon="refresh-cw" :href="route('contractors.change-status', ['contractor' => $contractor->id])" wire:navigate>Change status</flux:button>
         @endcan
     </div>

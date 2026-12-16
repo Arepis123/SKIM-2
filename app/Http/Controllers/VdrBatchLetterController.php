@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Models\VdrBatch;
 use Illuminate\Contracts\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -16,6 +17,7 @@ class VdrBatchLetterController extends Controller
     public function show(VdrBatch $batch, string $letter): View
     {
         abort_unless(isset(VdrBatch::LETTERS[$letter]) && $batch->hasLetter($letter), 404);
+        ActivityLog::recordDownload('downloaded', 'Letter: '.VdrBatch::LETTERS[$letter]['label'].' (to print)', $batch);
 
         return view('letters.vdr-'.$letter, [
             'batch' => $batch->load('workorder.contractor', 'workorder.quota', 'workers.biodata', 'workers.recruiter', 'workers.labourWorker', 'clabQuota'),
@@ -27,6 +29,7 @@ class VdrBatchLetterController extends Controller
     public function lampiranAExcel(VdrBatch $batch): StreamedResponse
     {
         abort_unless($batch->hasLetter('lampiran-a'), 404);
+        ActivityLog::recordDownload('exported', 'Lampiran A (CSV)', $batch);
         $batch->load('workorder.contractor', 'workers.biodata', 'workers.recruiter');
 
         return response()->streamDownload(function () use ($batch) {

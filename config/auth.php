@@ -41,6 +41,8 @@ return [
         'web' => [
             'driver' => 'session',
             'provider' => 'users',
+            // "Remember me" keeps staff signed in for 7 days, as the sign-in page says (minutes; Laravel's default is 400 days)
+            'remember' => 60 * 24 * 7,
         ],
     ],
 
@@ -98,6 +100,15 @@ return [
             'table' => env('AUTH_PASSWORD_RESET_TOKEN_TABLE', 'password_reset_tokens'),
             'expire' => 60,
             'throttle' => 60,
+        ],
+
+        // Super Admin > Users: the link a new user (or one who forgot) is emailed to set their password. A week, so
+        // a new user who starts on Monday can still use the one sent the Friday before.
+        'invites' => [
+            'provider' => 'users',
+            'table' => env('AUTH_PASSWORD_RESET_TOKEN_TABLE', 'password_reset_tokens'),
+            'expire' => 60 * 24 * 7,
+            'throttle' => 0,
         ],
     ],
 

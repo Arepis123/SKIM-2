@@ -1,6 +1,7 @@
 {{--
     Breadcrumbs for submenu pages. Starts at the sidebar menu name (no Home link).
-    With the box menu (Settings > Menu) there is no sidebar, so a menu group's name links to its boxes on Home.
+    With the box menu (Settings > Menu) there is no sidebar, so they start at Home instead, and a menu group's name
+    links to its boxes on Home.
 
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],                                   // menu group (no page of its own)
@@ -10,11 +11,17 @@
 @props(['items' => []])
 
 @php
-    $lastIndex = count($items) - 1;
+    $boxMenu = auth()->user()?->usesBoxMenu();
 
-    if ($lastIndex > 0 && empty($items[0]['href']) && auth()->user()?->usesBoxMenu() && ($group = \App\Support\Menu::groupKey($items[0]['label']))) {
+    if ($boxMenu && count($items) > 1 && empty($items[0]['href']) && ($group = \App\Support\Menu::groupKey($items[0]['label']))) {
         $items[0]['href'] = route('home', ['group' => $group]);
     }
+
+    if ($boxMenu && ($items[0]['label'] ?? null) !== 'Home') {
+        array_unshift($items, ['label' => 'Home', 'href' => route('home')]);
+    }
+
+    $lastIndex = count($items) - 1;
 @endphp
 
 <flux:breadcrumbs {{ $attributes->class('page-breadcrumbs') }}>

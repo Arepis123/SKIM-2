@@ -13,7 +13,7 @@ use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Js;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -52,9 +52,10 @@ class GlobalSearchTest extends TestCase
         return User::factory()->create(['role' => User::ROLE_STAFF]);
     }
 
-    private function management(): User
+    /** @param  list<string>|null  $modules  those Super Admin ticked: none yet by default */
+    private function management(?array $modules = null): User
     {
-        return User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
+        return User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'modules' => $modules]);
     }
 
     public function test_a_passport_no_finds_the_labour_first_with_what_to_do_next(): void
@@ -70,7 +71,7 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(route('labour.workers.show', $ram), $groups[0]['items'][0]['url']);
         $actions = collect($groups)->firstWhere('key', 'actions')['items'];
         $this->assertSame(['Apply for leave for Ram Bahadur Rai', 'Change status of Ram Bahadur Rai', 'Transfer Ram Bahadur Rai to another contractor'], array_slice(array_column($actions, 'title'), 0, 3));
-        $this->assertSame(route('labour.leave', ['apply' => $ram->id]), $actions[0]['url']);
+        $this->assertSame(route('labour.leave.create', ['worker' => $ram->id]), $actions[0]['url']);
         $this->assertSame(route('local-transfers.create', ['worker' => $ram->id]), $actions[2]['url']);
 
         // A partial passport no. lists both, by name; an old passport no. and a permit no. find the worker too.
@@ -100,6 +101,20 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(route('contractors.show', $mega), $this->search($this->staff(), 'mega')[0]['items'][0]['url']);
     }
 
+    public function test_choosing_a_result_opens_its_page(): void
+    {
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.', 'CLAB004899');
+        foreach (range(1, 6) as $i) {
+            $this->contractor("Mega Group {$i} Sdn. Bhd.", sprintf('CLAB20%04d', $i));
+        }
+
+        $html = html_entity_decode(Livewire::actingAs($this->staff())->test(GlobalSearch::class)->set('query', 'mega')->html(), ENT_QUOTES);
+
+        $this->assertStringNotContainsString('@js(', $html);
+        $this->assertStringContainsString('Livewire.navigate('.Js::from(route('contractors.show', $mega)).')', $html);
+        $this->assertStringContainsString('Livewire.navigate('.Js::from(route('contractors.index', ['search' => 'mega'])).')', $html);
+    }
+
     public function test_more_than_five_matches_link_to_the_full_list(): void
     {
         foreach (range(1, 7) as $i) {
@@ -110,8 +125,9 @@ class GlobalSearchTest extends TestCase
         $this->assertSame('Contractors · 5 of 7', $contractors['heading']);
         $this->assertSame(['label' => 'See all 7 contractors matching “bina group”', 'url' => route('contractors.index', ['search' => 'bina group'])], $contractors['more']);
 
-        // Management can't open the list: the count only.
-        $this->assertNull(collect($this->search($this->management(), 'bina group'))->firstWhere('key', 'contractors')['more']);
+        // Management find contractors only when they open Contractor, and then as staff do.
+        $this->assertNull(collect($this->search($this->management(), 'bina group'))->firstWhere('key', 'contractors'));
+        $this->assertSame($contractors, collect($this->search($this->management(['contractor']), 'bina group'))->firstWhere('key', 'contractors'));
     }
 
     public function test_reference_nos_find_applications(): void
@@ -156,6 +172,11 @@ class GlobalSearchTest extends TestCase
         $this->assertContains('Approval requests', $titles($management, 'menus'));
         $this->assertNull(collect($management)->firstWhere('key', 'actions'));
         $this->assertSame(['Dashboard'], $titles($this->search($this->management(), 'dash'), 'menus'));
+
+        // With Labour ticked, Management have its menus and actions too.
+        $labour = $this->search($this->management(['labour']), 'leave');
+        $this->assertSame(['Leave application'], $titles($labour, 'menus'));
+        $this->assertSame(['New leave application'], $titles($labour, 'actions'));
     }
 
     public function test_management_find_labours_contractors_and_approval_requests(): void
@@ -168,12 +189,14 @@ class GlobalSearchTest extends TestCase
         ]);
         $leave->assignReferenceNo();
         $request = ApprovalRequest::submit($leave, $this->staff());
-        $hamid = $this->management();
+        $hamid = $this->management(['labour']);
 
         $groups = collect($this->search($hamid, 'Ram Bahadur'))->keyBy('key');
         $this->assertSame(route('labour.workers.show', $worker), $groups['labours']['items'][0]['url']);
         $this->assertSame(route('notifications', ['tab' => 'approvals', 'request' => $request->id]), $groups['requests']['items'][0]['url']);
-        $this->assertFalse($groups->has('actions'));
+
+        // Without Labour, the request alone.
+        $this->assertSame(['requests'], collect($this->search($this->management(), 'Ram Bahadur'))->pluck('key')->all());
 
         // The link opens the request on the approval list.
         Livewire::withQueryParams(['request' => $request->id])->actingAs($hamid)->test(Notifications::class)
@@ -204,62 +227,22 @@ class GlobalSearchTest extends TestCase
         $this->assertNotSame('recent', $this->search($this->staff(), '')[0]['key']);
     }
 
-    public function test_labour_details_is_view_only_for_management(): void
+    public function test_labour_and_contractor_details_open_for_management_who_open_the_module_as_they_do_for_staff(): void
     {
-        Storage::fake();
         $c = $this->contractor('Mega Bina Sdn. Bhd.', 'CLAB004899');
         $worker = $this->worker($c, 'Ram Bahadur Rai', 'L9103663');
-        Storage::put('worker-documents/x.pdf', 'pdf');
-        $document = $worker->documents()->create(['type' => 'permit', 'sequence' => 1, 'file_name' => 'L9103663-PLKS-1.pdf', 'path' => 'worker-documents/x.pdf', 'size' => 3, 'uploaded_by' => 'Aida', 'uploaded_at' => now()]);
 
-        $management = $this->management();
-        $page = fn () => Livewire::actingAs($management)->test(WorkerDetails::class, ['worker' => $worker]);
+        // Without the module: no page, by link either.
+        $this->actingAs($this->management())->get(route('labour.workers.show', $worker))->assertForbidden();
+        $this->get(route('contractors.show', $c))->assertForbidden();
 
-        $page()->assertSee('View only')->assertSee('View contractor')
-            ->assertDontSee('Apply for leave')->assertDontSee('Upload photo')->assertDontSeeHtml('wire:submit="save"')
-            ->set('tab', 'biodata')->assertDontSeeHtml("wire:click=\"edit('personal')\"")
-            ->set('tab', 'documents')->set('docType', 'permit')->assertSee('L9103663-PLKS-1.pdf')
-            ->assertDontSeeHtml('confirmDelete(')->assertDontSeeHtml('wire:submit="uploadDocuments"')
-            ->call('downloadDocument', $document->id)->assertFileDownloaded('L9103663-PLKS-1.pdf');
-
-        // Whatever the browser sends, nothing changes.
-        $page()->call('edit', 'personal')->assertForbidden();
-        $page()->set('form.name', 'Changed')->assertForbidden();
-        $page()->call('deleteDocument')->assertForbidden();
-        $page()->call('uploadDocuments')->assertForbidden();
-        $page()->call('_startUpload', 'photo', [['name' => 'me.jpg', 'size' => 10, 'type' => 'image/jpeg']], false)->assertForbidden();
-        $page()->call('_finishUpload', 'photo', ['me.jpg'], false)->assertForbidden();
-        $this->assertSame(['Ram Bahadur Rai', 1, 0], [$worker->fresh()->name, $worker->documents()->count(), $worker->documents()->where('type', 'photo')->count()]);
-
-        // Staff still edit.
-        Livewire::actingAs($this->staff())->test(WorkerDetails::class, ['worker' => $worker])->call('edit', 'personal')->assertOk()->assertSet('section', 'personal');
-    }
-
-    public function test_contractor_details_is_view_only_for_management(): void
-    {
-        $c = $this->contractor('Mega Bina Sdn. Bhd.', 'CLAB004899');
-        $c->update(['email' => 'admin@megabina.example', 'membership_expires_at' => today()->addDays(20)]);
-        $application = $c->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today(), 'applied_by' => 'Aida']);
-
-        $management = $this->management();
-        $page = fn () => Livewire::actingAs($management)->test(Show::class, ['contractor' => $c]);
-
-        $page()->assertSee('View only')
-            ->set('tab', 'status')->assertDontSee('Change status')
-            ->set('tab', 'membership')->assertDontSee('Send renewal email')
-            ->set('tab', 'special-pass')->assertDontSee('New application')->assertDontSee('Upload approval letter')->assertDontSeeHtml('cancelApplication(')
-            ->call('viewApplication', $application->id)->assertSet('viewingApplication', $application->id)
-            ->set('tab', 'workers')->call('sortWorkers', 'nationality')->set('workerSearch', 'x')
-            ->set('tab', 'documents')->assertDontSee('Upload document')->assertDontSeeHtml('wire:submit="uploadDocument"');
-
-        $page()->call('sendRenewalEmail')->assertForbidden();
-        $page()->call('cancelApplication', $application->id)->assertForbidden();
-        $page()->call('uploadDocument')->assertForbidden();
-        $page()->set('documentName', 'x')->assertForbidden();
-        $this->assertFalse($application->fresh()->cancelled);
-
-        // The breadcrumb doesn't link to All contractors, which Management can't open.
-        $this->actingAs($this->management())->get(route('contractors.show', $c))->assertOk()
-            ->assertDontSee('href="'.route('contractors.index').'"', false);
+        // With it: the same page staff have, actions and all.
+        $management = $this->management(['contractor', 'labour']);
+        Livewire::actingAs($management)->test(WorkerDetails::class, ['worker' => $worker])
+            ->assertSee('Apply for leave')->assertSee('Change status')->assertDontSee('View only');
+        Livewire::actingAs($management)->test(Show::class, ['contractor' => $c])
+            ->set('tab', 'status')->assertSee('Change status')->assertDontSee('View only');
+        $this->actingAs($management)->get(route('labour.workers.edit', $worker))->assertOk();
+        $this->get(route('contractors.show', $c))->assertOk()->assertSee('href="'.route('contractors.index').'"', false);
     }
 }

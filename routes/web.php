@@ -6,7 +6,11 @@ use App\Http\Controllers\LocalTransferContractController;
 use App\Http\Controllers\SpecialPassLetterController;
 use App\Http\Controllers\VdrBatchLetterController;
 use App\Http\Controllers\WorkerPhotoController;
+use App\Livewire\ActivityLogs\Index as ActivityLogs;
+use App\Livewire\Auth\ForgotPassword;
 use App\Livewire\Auth\Login;
+use App\Livewire\Auth\SetPassword;
+use App\Livewire\Configuration\Index as Configuration;
 use App\Livewire\Contractors\ChangeStatus as ContractorChangeStatus;
 use App\Livewire\Contractors\Dashboard as ContractorDashboard;
 use App\Livewire\Contractors\Index as ContractorIndex;
@@ -17,7 +21,10 @@ use App\Livewire\Dashboard;
 use App\Livewire\Home;
 use App\Livewire\Labour\ChangeStatus as LabourChangeStatus;
 use App\Livewire\Labour\Dashboard as LabourDashboard;
+use App\Livewire\Labour\EditWorker as LabourEditWorker;
+use App\Livewire\Labour\LeaveApplicationForm as LabourLeaveForm;
 use App\Livewire\Labour\LeaveApplications as LabourLeave;
+use App\Livewire\Labour\UploadWorkerDocuments as LabourUploadDocuments;
 use App\Livewire\Labour\WorkerDetails as LabourWorkerDetails;
 use App\Livewire\Labour\Workers as LabourWorkers;
 use App\Livewire\LocalTransfers\Create as LocalTransferCreate;
@@ -29,12 +36,19 @@ use App\Livewire\Profile;
 use App\Livewire\Renewals\Create as RenewalCreate;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
 use App\Livewire\Renewals\Index as RenewalIndex;
+use App\Livewire\Renewals\RecordJimResult as RenewalJimResult;
 use App\Livewire\Renewals\Show as RenewalShow;
 use App\Livewire\Settings;
+use App\Livewire\Users\AccessOverview as UserAccessOverview;
+use App\Livewire\Users\Form as UserForm;
+use App\Livewire\Users\Index as UserIndex;
+use App\Livewire\Vdr\Batches\AddWorkers as VdrBatchAddWorkers;
 use App\Livewire\Vdr\Batches\Create as VdrBatchCreate;
 use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
+use App\Livewire\Vdr\Batches\RecordStage as VdrBatchRecordStage;
 use App\Livewire\Vdr\Batches\Show as VdrBatchShow;
 use App\Livewire\Vdr\Dashboard as VdrDashboard;
+use App\Livewire\Vdr\Quotas\Form as VdrQuotaForm;
 use App\Livewire\Vdr\Quotas\Index as VdrQuotaIndex;
 use App\Livewire\Vdr\Workorders\Create as VdrWorkorderCreate;
 use App\Livewire\Vdr\Workorders\Index as VdrWorkorderIndex;
@@ -46,61 +60,117 @@ Route::redirect('/', '/home');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', Login::class)->name('login');
+    Route::get('/forgot-password', ForgotPassword::class)->name('password.request');
+    // The link emailed by Super Admin > Users or Forgot password (SetPasswordLink): a new user's first password, or a new one.
+    Route::get('/set-password/{token}', SetPassword::class)->name('password.set');
 });
 
 Route::middleware('auth')->group(function () {
-    // Staff land on Home; Management land on Dashboard (Home redirects them there).
+    // Everyone has Home; Management with the sidebar land on the Dashboard (User::homeRoute).
     Route::get('/home', Home::class)->name('home');
     Route::get('/dashboard', Dashboard::class)->middleware('can:management')->name('dashboard');
-    // Staff pages: Management can only view the Dashboard.
-    Route::middleware('can:staff')->group(function () {
+
+    // Each module's pages need the module (Super Admin > Users), for Staff and Management alike.
+    Route::middleware("can:module,'contractor'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'contractor'")->group(function () {
+            Route::get('/contractors/{contractor}/special-passes/create', SpecialPassCreate::class)->name('contractors.special-passes.create');
+        });
+
         Route::get('/contractors/dashboard', ContractorDashboard::class)->name('contractors.dashboard');
         Route::get('/contractors', ContractorIndex::class)->name('contractors.index');
         Route::get('/contractors/change-status', ContractorChangeStatus::class)->name('contractors.change-status');
         Route::get('/contractors/{contractor}/workers', ContractorWorkers::class)->name('contractors.workers');
-        Route::get('/contractors/{contractor}/special-passes/create', SpecialPassCreate::class)->name('contractors.special-passes.create');
         Route::get('/special-pass-applications/{application}/warning-letter', [SpecialPassLetterController::class, 'warning'])->name('special-passes.warning-letter');
+    });
+
+    Route::middleware("can:module,'labour'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'labour'")->group(function () {
+            Route::get('/labour/workers/{worker}/edit', LabourEditWorker::class)->name('labour.workers.edit');
+            Route::get('/labour/workers/{worker}/documents/upload', LabourUploadDocuments::class)->name('labour.workers.upload-documents');
+            Route::get('/labour/leave/create', LabourLeaveForm::class)->name('labour.leave.create');
+            Route::get('/labour/leave/{leave}/edit', LabourLeaveForm::class)->name('labour.leave.edit');
+        });
+
         Route::get('/labour/dashboard', LabourDashboard::class)->name('labour.dashboard');
         Route::get('/labour/workers', LabourWorkers::class)->name('labour.workers');
         Route::get('/labour/change-status', LabourChangeStatus::class)->name('labour.change-status');
         Route::get('/labour/leave', LabourLeave::class)->name('labour.leave');
         Route::get('/leave-applications/{leave}/letter', LeaveLetterController::class)->name('leave-applications.letter');
+    });
+
+    Route::middleware("can:module,'local-transfer'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'local-transfer'")->group(function () {
+            Route::get('/local-transfers/create', LocalTransferCreate::class)->name('local-transfers.create');
+        });
+
         Route::get('/local-transfers/dashboard', LocalTransferDashboard::class)->name('local-transfers.dashboard');
         Route::get('/local-transfers', LocalTransferIndex::class)->name('local-transfers.index');
-        Route::get('/local-transfers/create', LocalTransferCreate::class)->name('local-transfers.create');
         Route::get('/local-transfers/{transfer}', LocalTransferShow::class)->name('local-transfers.show');
         Route::get('/local-transfers/{transfer}/contract', LocalTransferContractController::class)->name('local-transfers.contract');
+    });
+
+    Route::middleware("can:module,'vdr'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'vdr'")->group(function () {
+            Route::get('/vdr/quotas/create', VdrQuotaForm::class)->name('vdr.quotas.create');
+            Route::get('/vdr/quotas/{quota}/edit', VdrQuotaForm::class)->name('vdr.quotas.edit');
+            Route::get('/vdr/workorders/create', VdrWorkorderCreate::class)->name('vdr.workorders.create');
+            Route::get('/vdr/workorders/{workorder}/batches/create', VdrBatchCreate::class)->name('vdr.batches.create');
+            Route::get('/vdr/batches/{batch}/add-workers', VdrBatchAddWorkers::class)->name('vdr.batches.add-workers');
+            Route::get('/vdr/batches/{batch}/record/{stage}', VdrBatchRecordStage::class)->name('vdr.batches.record');
+        });
 
         Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
         Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
         Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
-        Route::get('/vdr/workorders/create', VdrWorkorderCreate::class)->name('vdr.workorders.create');
         Route::get('/vdr/workorders/{workorder}', VdrWorkorderShow::class)->name('vdr.workorders.show');
-        Route::get('/vdr/workorders/{workorder}/batches/create', VdrBatchCreate::class)->name('vdr.batches.create');
         Route::get('/vdr/batches/{batch}', VdrBatchShow::class)->name('vdr.batches.show');
         Route::get('/vdr/batches/{batch}/full-page', VdrBatchFullPage::class)->name('vdr.batches.full-page');
         Route::get('/vdr/batches/{batch}/letters/lampiran-a.csv', [VdrBatchLetterController::class, 'lampiranAExcel'])->name('vdr.batches.lampiran-a-excel');
         Route::get('/vdr/batches/{batch}/letters/{letter}', [VdrBatchLetterController::class, 'show'])->name('vdr.batches.letter');
+    });
+
+    Route::middleware("can:module,'renewal'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'renewal'")->group(function () {
+            Route::get('/renewals/create', RenewalCreate::class)->name('renewals.create');
+            Route::get('/renewals/{renewal}/jim-result', RenewalJimResult::class)->name('renewals.jim-result');
+        });
 
         Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
         Route::get('/renewals', RenewalIndex::class)->name('renewals.index');
-        Route::get('/renewals/create', RenewalCreate::class)->name('renewals.create');
         Route::get('/renewals/{renewal}', RenewalShow::class)->name('renewals.show');
     });
 
-    // Staff, and Management view only (found through search): contractor and labour details. Registered after
-    // the staff pages so /contractors/change-status isn't taken for a contractor. The view-only rule for
-    // Management is enforced in App\Livewire\Hooks\EnforceViewOnly.
-    Route::get('/contractors/{contractor}', ContractorShow::class)->name('contractors.show');
-    Route::get('/labour/workers/{worker}', LabourWorkerDetails::class)->name('labour.workers.show');
-    Route::get('/labour/workers/{worker}/photo', WorkerPhotoController::class)->name('labour.workers.photo');
-    Route::get('/special-pass-applications/{application}/approval-letter', [SpecialPassLetterController::class, 'approval'])->name('special-passes.approval-letter');
+    // Contractor and labour details, for those who open the module. Registered after the module's pages, so
+    // /contractors/change-status isn't taken for a contractor.
+    Route::get('/contractors/{contractor}', ContractorShow::class)->middleware("can:module,'contractor'")->name('contractors.show');
+    Route::get('/labour/workers/{worker}', LabourWorkerDetails::class)->middleware("can:module,'labour'")->name('labour.workers.show');
+    Route::get('/labour/workers/{worker}/photo', WorkerPhotoController::class)->middleware("can:module,'labour'")->name('labour.workers.photo');
+    Route::get('/special-pass-applications/{application}/approval-letter', [SpecialPassLetterController::class, 'approval'])->middleware("can:module,'contractor'")->name('special-passes.approval-letter');
 
-    // Everyone: approvals (Management decide, staff follow their requests), alerts and messages.
+    // Everyone: approvals (the CEO decides, Management see them all, staff follow their requests), alerts and messages.
     Route::get('/notifications', Notifications::class)->name('notifications');
     Route::get('/profile', Profile::class)->name('profile');
     Route::get('/settings', Settings::class)->name('settings');
     Route::post('/accounts/{user}/switch', AccountSwitchController::class)->name('accounts.switch');
+
+    // Super Admin: what SKIM offers staff (the sign-in page's CLAB systems, each module's lists), one section at a time.
+    Route::get('/configuration/{section?}', Configuration::class)->middleware('can:super-admin')->name('configuration');
+
+    // Super Admin: who added, changed, deleted, exported or downloaded what, with each change before and after.
+    Route::get('/activity-logs', ActivityLogs::class)->middleware('can:super-admin')->name('activity-logs');
+
+    // Super Admin: who signs in to SKIM, their rank, role and modules, and all of it at a glance (Super Admin > Users).
+    Route::middleware('can:super-admin')->group(function () {
+        Route::get('/users', UserIndex::class)->name('users.index');
+        Route::get('/users/create', UserForm::class)->name('users.create');
+        Route::get('/users/access', UserAccessOverview::class)->name('users.access');
+        Route::get('/users/{user}/edit', UserForm::class)->name('users.edit');
+    });
 
     Route::post('/logout', function () {
         Auth::logout();

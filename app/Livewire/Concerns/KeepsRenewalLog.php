@@ -25,6 +25,7 @@ trait KeepsRenewalLog
 
     public function startLog(): void
     {
+        $this->logOwner()->ensureNotDone();
         $this->reset('logRemarks');
         $this->resetValidation();
         Flux::modal('tracking-log-new')->show();
@@ -32,6 +33,7 @@ trait KeepsRenewalLog
 
     public function addLog(): void
     {
+        $this->logOwner()->ensureNotDone();
         $this->validate(['logRemarks' => ['required', 'string', 'max:1000']], [], ['logRemarks' => 'remarks']);
 
         PermitRenewalLog::create([
@@ -49,6 +51,7 @@ trait KeepsRenewalLog
 
     public function startComplete(int $logId): void
     {
+        $this->logOwner()->ensureNotDone();
         abort_unless($this->logOwner()->logs()->findOrFail($logId)->isOpen(), 400);
 
         $this->completingLogId = $logId;
@@ -61,6 +64,7 @@ trait KeepsRenewalLog
     /** Mark a note done: what was done about it, by whom (whoever marks it) and when. */
     public function completeLog(): void
     {
+        $this->logOwner()->ensureNotDone();
         $log = $this->logOwner()->logs()->findOrFail($this->completingLogId);
         abort_unless($log->isOpen(), 400);
 

@@ -140,7 +140,7 @@ class RenewalSeeder extends Seeder
         $this->eclabNo = mt_rand(1800, 2200);
         $this->clear();
 
-        $this->staff = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position)->orderBy('id')->first())->filter()->all();
+        $this->staff = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, PermitRenewal::MODULE)->orderBy('id')->first())->filter()->all();
         $ceo = User::approvers()->orderBy('id')->first();
         if (count($this->staff) < count(User::POSITIONS) || ! $ceo) {
             $this->command?->warn('RenewalSeeder needs a staff member in every position and a Management user (see DatabaseSeeder).');

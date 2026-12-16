@@ -30,7 +30,16 @@ class UserFactory extends Factory
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
             'remember_token' => Str::random(10),
+            'role' => User::ROLE_STAFF,
+            // Staff open every module unless a test says otherwise; Management none, until Super Admin tick some.
+            'modules' => fn (array $attributes) => $attributes['role'] === User::ROLE_MANAGEMENT ? null : array_keys(User::MODULES),
         ];
+    }
+
+    /** The CEO: Management whose position is CEO, who decide approval requests. */
+    public function ceo(): static
+    {
+        return $this->state(fn (array $attributes) => ['role' => User::ROLE_MANAGEMENT, 'rank' => 'ceo', 'modules' => null]);
     }
 
     /**

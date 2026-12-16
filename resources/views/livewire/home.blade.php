@@ -4,7 +4,7 @@
 
 @if ($boxes)
     {{-- Settings > Menu: Boxes. A box per module (App\Support\Menu); a group's box opens its pages here. --}}
-    {{-- Number keys open the numbered boxes (Main), as a click would; not while typing, with a modifier (Cmd+1 switches
+    {{-- Number keys open the numbered boxes (Configuration > Home > Boxes), as a click would; not while typing, with a modifier (Cmd+1 switches
          browser tabs) or with a dialog open. A placeholder module (no page yet) only shows the press. --}}
     <div
         class="menu-page"
@@ -113,7 +113,7 @@
         <flux:heading size="lg">Quick access</flux:heading>
 
         <div class="module-grid">
-            @foreach ($modules as $module)
+            @foreach ($quickLinks as $module)
                 <a href="{{ isset($module['route']) ? route($module['route']) : '#' }}" @isset($module['route']) wire:navigate @endisset class="module-link">
                     <flux:card size="sm" class="module-card">
                         <flux:icon :icon="$module['icon']" class="module-icon" />

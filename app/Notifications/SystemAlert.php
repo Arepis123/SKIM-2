@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Models\User;
 use Illuminate\Notifications\Notification;
 
 /**
@@ -19,6 +20,26 @@ class SystemAlert extends Notification
         public string $kind = 'alert',
         public string $color = 'amber',
     ) {}
+
+    /**
+     * Sends it to each of $users not yet sent an alert with its key.
+     *
+     * @param  iterable<User>  $users
+     * @return int The alerts sent.
+     */
+    public function sendTo(iterable $users): int
+    {
+        $sent = 0;
+
+        foreach ($users as $user) {
+            if (! $user->notifications()->where('data->key', $this->key)->exists()) {
+                $user->notify($this);
+                $sent++;
+            }
+        }
+
+        return $sent;
+    }
 
     public function via(object $notifiable): array
     {

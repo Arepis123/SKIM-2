@@ -2,13 +2,19 @@
 
 namespace App\Livewire\Contractors;
 
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\Contractor;
+use App\Models\StatusChange;
 use App\Support\SpreadsheetReader;
 use Flux\Flux;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
@@ -16,19 +22,35 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Contractor > Change Status: change the registration status of many contractors at once.
+ * Contractor > Change Status: change the status of many contractors at once. It opens on History, every
+ * contractor's status changes, whoever made them, newest first.
  * Step 1 picks the changes (tick contractors, or import a CSV/Excel file).
  * Step 2 reviews every row, and only rows without a problem are applied.
  */
 #[Layout('layouts.app')]
-class ChangeStatus extends Component
+class ChangeStatus extends Component implements ViewOnlyInModule
 {
     use WithFileUploads;
     use WithPagination;
 
     public const MAX_ROWS = 500;
 
-    public string $mode = 'select';
+    private const MODES = ['history', 'select', 'import'];
+
+    /** History's sortable columns => what each sorts by. */
+    private const HISTORY_SORTS = [
+        'date' => 'contractor_status_changes.changed_at',
+        'clab_id' => 'contractors.clab_id',
+        'company' => 'contractors.name',
+        'from' => 'contractor_status_changes.from_status',
+        'to' => 'contractor_status_changes.to_status',
+        'reason' => 'contractor_status_changes.reason',
+        'changed_by' => 'contractor_status_changes.changed_by',
+    ];
+
+    /** The tab: history, select or import. */
+    #[Url(except: 'history')]
+    public string $mode = 'history';
 
     /** "Select contractors" */
     public string $search = '';
@@ -55,10 +77,42 @@ class ChangeStatus extends Component
 
     public bool $applied = false;
 
+    /** "History" */
+    public string $historySearch = '';
+
+    public string $historyStatus = '';
+
+    public string $historySortBy = 'date';
+
+    public string $historySortDirection = 'desc';
+
+    public function viewOnlyModule(): string
+    {
+        return 'contractor';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['sortHistory', 'clearHistoryFilters', 'gotoPage', 'nextPage', 'previousPage', 'setPage'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['historySearch', 'historyStatus'];
+    }
+
     /** "Change status" on Contractor details > Status arrives with ?contractor=ID ticked. */
     public function mount(): void
     {
+        // View only: History alone
+        if (! in_array($this->mode, self::MODES, true) || ! auth()->user()->canEdit($this->viewOnlyModule())) {
+            $this->mode = 'history';
+
+            return;
+        }
+
         if (($id = (int) request()->query('contractor')) && ($contractor = Contractor::find($id))) {
+            $this->mode = 'select';
             $this->selected = [$contractor->id];
             $this->search = $contractor->clab_id;
         }
@@ -72,6 +126,66 @@ class ChangeStatus extends Component
     public function updatedStatusFilter(): void
     {
         $this->resetPage();
+    }
+
+    public function updatedHistorySearch(): void
+    {
+        $this->resetPage('historyPage');
+    }
+
+    public function updatedHistoryStatus(): void
+    {
+        $this->resetPage('historyPage');
+    }
+
+    public function clearHistoryFilters(): void
+    {
+        $this->reset('historySearch', 'historyStatus');
+        $this->resetPage('historyPage');
+    }
+
+    /** Sort History by $column (a HISTORY_SORTS key): again to reverse it. */
+    public function sortHistory(string $column): void
+    {
+        if (! array_key_exists($column, self::HISTORY_SORTS)) {
+            return;
+        }
+
+        if ($this->historySortBy === $column) {
+            $this->historySortDirection = $this->historySortDirection === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->historySortBy = $column;
+            $this->historySortDirection = 'asc';
+        }
+
+        $this->resetPage('historyPage');
+    }
+
+    /**
+     * Every contractor's status changes, newest first unless sorted otherwise: by CLAB ID, company, reason or who
+     * made it, and the status it went to.
+     */
+    #[Computed]
+    public function history(): LengthAwarePaginator
+    {
+        $term = trim($this->historySearch);
+        $like = '%'.$term.'%';
+        $column = self::HISTORY_SORTS[$this->historySortBy] ?? self::HISTORY_SORTS['date'];
+
+        return StatusChange::query()
+            ->select('contractor_status_changes.*')
+            ->leftJoin('contractors', 'contractors.id', '=', 'contractor_status_changes.contractor_id')
+            ->with('contractor:id,clab_id,name')
+            ->when($term !== '', fn (Builder $q) => $q->where(fn (Builder $q) => $q
+                ->where('contractor_status_changes.reason', 'like', $like)
+                ->orWhere('contractor_status_changes.changed_by', 'like', $like)
+                ->orWhere('contractors.clab_id', 'like', $like)
+                ->orWhere('contractors.name', 'like', $like)))
+            ->when(isset(Contractor::STATUSES[$this->historyStatus]), fn (Builder $q) => $q->where('contractor_status_changes.to_status', $this->historyStatus))
+            ->orderBy($column, $this->historySortDirection === 'asc' ? 'asc' : 'desc')
+            ->orderByDesc('contractor_status_changes.changed_at')
+            ->orderByDesc('contractor_status_changes.id')
+            ->paginate(15, pageName: 'historyPage');
     }
 
     #[Computed]
@@ -192,7 +306,7 @@ class ChangeStatus extends Component
             $clabId === '' => 'CLAB ID is missing.',
             ! $contractor => 'No contractor with this CLAB ID.',
             Str::squish(Str::lower($name)) !== Str::squish(Str::lower($contractor->name)) => "Company name doesn't match CLAB records ({$contractor->name}).",
-            ! $to => $rawStatus === '' ? 'Status is missing.' : "Unknown status \"{$rawStatus}\". Use Active, Pending, Suspended or Expired.",
+            ! $to => $rawStatus === '' ? 'Status is missing.' : "Unknown status \"{$rawStatus}\". Use ".Arr::join(array_column(Contractor::STATUSES, 'label'), ', ', ' or ').'.',
             trim($reason) === '' => 'Reason is missing.',
             mb_strlen($reason) > 500 => 'Reason is longer than 500 characters.',
             default => $contractor->statusChangeProblem($to),

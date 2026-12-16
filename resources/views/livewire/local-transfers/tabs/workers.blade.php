@@ -16,7 +16,7 @@
         </flux:select>
 
         @if ($workerSearch !== '' || $workerStatus !== '')
-            <flux:button variant="ghost" icon="x" wire:click="clearFilters('workersPage')">Clear filters</flux:button>
+            <flux:button variant="filled" icon="x" wire:click="clearFilters('workersPage')">Clear filters</flux:button>
         @endif
     </div>
 </div>
@@ -49,6 +49,7 @@
                     </flux:table.cell>
                     <flux:table.cell>
                         <flux:badge size="sm" :color="$transfer->stageColor()" inset="top bottom">{{ $transfer->stageLabel() }}</flux:badge>
+                        <x-done-badge :record="$transfer" inset="top bottom" />
                     </flux:table.cell>
                     <flux:table.cell>{{ $transfer->submitted_at->format('d M Y') }}</flux:table.cell>
                     <flux:table.cell>{{ $transfer->completed_at?->format('d M Y') ?? '—' }}</flux:table.cell>

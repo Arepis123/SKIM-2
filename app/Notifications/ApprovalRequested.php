@@ -5,7 +5,7 @@ namespace App\Notifications;
 use App\Models\ApprovalRequest;
 use Illuminate\Notifications\Notification;
 
-/** To Management: staff are asking for approval. */
+/** To the CEO (users ranked CEO): staff are asking for approval. */
 class ApprovalRequested extends Notification
 {
     public function __construct(public ApprovalRequest $request) {}

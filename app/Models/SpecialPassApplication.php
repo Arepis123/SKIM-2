@@ -26,9 +26,6 @@ class SpecialPassApplication extends Model
         ];
     }
 
-    /** Standard reasons offered on the form (free text is also allowed). */
-    public const REASONS = ['Pending repatriation', 'Change of employer', 'Pending permit renewal', 'Court proceedings', 'Medical treatment'];
-
     /** Days a special pass is valid from approval. */
     public const VALID_DAYS = 30;
 

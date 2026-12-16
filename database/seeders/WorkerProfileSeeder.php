@@ -7,6 +7,7 @@ use App\Models\LocalTransfer;
 use App\Models\Recruiter;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use App\Support\OptionLists;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 
@@ -94,10 +95,14 @@ class WorkerProfileSeeder extends Seeder
     /** Running number for transfers created here (LT-YYMM-9xxxx, clear of OperationsSeeder's numbers). */
     private int $newTransfers = 0;
 
+    /** @var list<string> Work trade codes from Configuration > Labour > Work trades. */
+    private array $tradeCodes = [];
+
     public function run(): void
     {
         $contractors = Contractor::whereIn('status', ['active', 'suspended'])->get()->keyBy('id');
         $transfers = LocalTransfer::where('status', 'completed')->orderBy('completed_at')->get()->groupBy('to_contractor_id');
+        $this->tradeCodes = array_keys(OptionLists::codes('work-trades'));
 
         Worker::with('contractor')->orderBy('id')->each(function (Worker $w) use ($contractors, $transfers) {
             $this->profile($w);
@@ -121,7 +126,7 @@ class WorkerProfileSeeder extends Seeder
         $c = $w->contractor;
         $entered = $w->entered_at ?? today()->subYears(2);
         $family = str($w->name)->afterLast(' ')->toString();
-        $trade = $this->chance(55) ? 'GW' : $this->pick(array_keys(Worker::WORK_TRADES));
+        $trade = $this->chance(55) ? 'GW' : $this->pick($this->tradeCodes);
         $scc = $trade !== 'GW' && $this->chance(70) || $this->chance(15);
         $sccAt = $scc ? $this->between($entered, today()->subDays(10)) : null;
         $greenCardAt = $this->chance(88) ? $this->between($entered, today()->subDays(30)) : null;

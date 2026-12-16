@@ -13,8 +13,8 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Current employment</flux:heading>
-        @can('staff')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" wire:click="edit('employment')" aria-label="Edit current employment">Edit</flux:button>
+        @can('edit-module', 'labour')
+            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'employment'])" wire:navigate aria-label="Edit current employment">Edit</flux:button>
         @endcan
     </div>
     <div>
@@ -112,7 +112,7 @@
         <div>
             <flux:text>Workorder</flux:text>
             <flux:heading>
-                @if ($vdrBatch && auth()->user()->can('staff'))
+                @if ($vdrBatch && auth()->user()->canOpen('vdr'))
                     <flux:link :href="route('vdr.workorders.show', $vdrBatch->workorder)" wire:navigate>{{ $vdrBatch->workorder->workorder_no }}</flux:link>
                 @else
                     {{ $vdrBatch?->workorder->workorder_no ?? '—' }}
@@ -123,7 +123,7 @@
         <div>
             <flux:text>Batch</flux:text>
             <flux:heading>
-                @if ($vdrBatch && auth()->user()->can('staff'))
+                @if ($vdrBatch && auth()->user()->canOpen('vdr'))
                     <flux:link :href="route('vdr.batches.show', $vdrBatch)" wire:navigate>{{ $vdrBatch->batch_no }}</flux:link>
                 @else
                     {{ $vdrBatch?->batch_no ?? '—' }}
@@ -210,7 +210,7 @@
                     </flux:table.cell>
                     <flux:table.cell>
                         {{-- The Local Transfer page is for staff; Management see the reference only --}}
-                        @if ($employment->localTransfer && auth()->user()->can('staff'))
+                        @if ($employment->localTransfer && auth()->user()->canOpen('local-transfer'))
                             <flux:link :href="route('local-transfers.show', $employment->local_transfer_id)" variant="ghost" wire:navigate>{{ $employment->localTransfer->reference_no }}</flux:link>
                         @else
                             {{ $employment->localTransfer?->reference_no ?? '—' }}
@@ -267,17 +267,9 @@
                         <flux:table.cell>
                             {{-- The source pages are for staff; Management see the reference only --}}
                             @if ($contract->localTransfer)
-                                @can('staff')
-                                    <flux:link :href="route('local-transfers.show', $contract->local_transfer_id)" variant="ghost" wire:navigate>{{ $contract->localTransfer->reference_no }}</flux:link>
-                                @else
-                                    {{ $contract->localTransfer->reference_no }}
-                                @endcan
+                                <flux:link :href="route('local-transfers.show', $contract->local_transfer_id)" variant="ghost" wire:navigate>{{ $contract->localTransfer->reference_no }}</flux:link>
                             @elseif ($contract->batch)
-                                @can('staff')
-                                    <flux:link :href="route('vdr.batches.show', $contract->vdr_batch_id)" variant="ghost" wire:navigate>VDR batch {{ $contract->batch->batch_no }}</flux:link>
-                                @else
-                                    VDR batch {{ $contract->batch->batch_no }}
-                                @endcan
+                                <flux:link :href="route('vdr.batches.show', $contract->vdr_batch_id)" variant="ghost" wire:navigate>VDR batch {{ $contract->batch->batch_no }}</flux:link>
                             @else
                                 —
                             @endif

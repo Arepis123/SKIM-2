@@ -1,4 +1,6 @@
-{{-- Documents (KeepsVdrDocuments): files kept on this workorder or batch. Needs $documents (newest first) and $what ("workorder" or "batch"). --}}
+{{-- Documents (KeepsVdrDocuments): files kept on this workorder or batch. Needs $documents (newest first) and $what ("workorder" or "batch").
+     $locked: marked as done (CanBeMarkedDone), so none added or deleted; nor by those with VDR view only (Super Admin > Users). --}}
+@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', 'vdr'); @endphp
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
@@ -11,9 +13,11 @@
                 @endif
             </flux:text>
         </div>
-        <flux:modal.trigger name="vdr-documents-upload">
-            <flux:button size="sm" icon="upload">Upload</flux:button>
-        </flux:modal.trigger>
+        @unless ($locked)
+            <flux:modal.trigger name="vdr-documents-upload">
+                <flux:button size="sm" icon="upload">Upload</flux:button>
+            </flux:modal.trigger>
+        @endunless
     </div>
 
     <flux:table bleed container:class="directors-table" class="table-compact">
@@ -43,7 +47,9 @@
                                 <flux:button variant="ghost" size="sm" icon="download" inset="top bottom" disabled aria-label="Download {{ $document->file_name }}" />
                             </flux:tooltip>
                         @endif
-                        <flux:button variant="ghost" size="sm" icon="trash" inset="top bottom" wire:click="confirmDeleteDocument({{ $document->id }})" aria-label="Delete {{ $document->file_name }}" />
+                        @unless ($locked)
+                            <flux:button variant="ghost" size="sm" icon="trash" inset="top bottom" wire:click="confirmDeleteDocument({{ $document->id }})" aria-label="Delete {{ $document->file_name }}" />
+                        @endunless
                     </flux:table.cell>
                 </flux:table.row>
             @empty

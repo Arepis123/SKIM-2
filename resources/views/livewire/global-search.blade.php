@@ -1,6 +1,7 @@
 {{--
     ⌘K search: records, actions and menus, found on the server (Flux's own filtering is off).
     After each update the input is focused again so Flux highlights the first result: Enter opens it.
+    A result's link is written with {{ }}: Blade directives such as @js are not run inside a component's attributes.
 --}}
 <div
     x-data
@@ -20,7 +21,7 @@
                 </div>
 
                 @foreach ($group['items'] as $item)
-                    <flux:command.item :icon="$item['icon']" wire:key="item-{{ $item['key'] }}" x-on:click="Livewire.navigate(@js($item['url']))">
+                    <flux:command.item :icon="$item['icon']" wire:key="item-{{ $item['key'] }}" x-on:click="Livewire.navigate({{ \Illuminate\Support\Js::from($item['url']) }})">
                         <span class="search-result">
                             <span class="search-title">{{ $item['title'] }}</span>
                             @if (! empty($item['meta']))
@@ -37,7 +38,7 @@
                 @endforeach
 
                 @if ($group['more'])
-                    <flux:command.item icon="search" wire:key="more-{{ $group['key'] }}" x-on:click="Livewire.navigate(@js($group['more']['url']))">
+                    <flux:command.item icon="search" wire:key="more-{{ $group['key'] }}" x-on:click="Livewire.navigate({{ \Illuminate\Support\Js::from($group['more']['url']) }})">
                         <span class="search-more">{{ $group['more']['label'] }}</span>
                     </flux:command.item>
                 @endif

@@ -11,7 +11,7 @@ use Illuminate\Support\Str;
  * A police report CLAB lodges for workers it can't trace: usually two months after their work permit expired
  * (Worker::POLICE_REPORT_AFTER_MONTHS), as they are likely to have run away. One report names many workers, so its
  * file is kept once and each worker named in it gets a Police report document linking to that file.
- * It is recorded in Labour > Change Status, which sets those workers to Cancel Permit (Inactive).
+ * It is recorded in Labour > Change Status, which sets those workers to Runaway (Inactive).
  */
 class PoliceReport extends Model
 {

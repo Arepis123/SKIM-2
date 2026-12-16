@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasOperationStages;
+use App\Notifications\LocalTransferNotice;
 use App\Support\OutsourceContract;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -11,13 +13,16 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification as Notifier;
 
 /**
- * Local transfer: moving workers from one CLAB contractor to another. Staff request it, Management
- * approve it (ApprovalRequest), then staff do the handover: each worker's employment with the sending
- * contractor ends and one with the receiving contractor starts. Staff may cancel it until then.
+ * Local transfer: moving workers from one CLAB contractor to another. Staff request it, HOU Operation verify it on
+ * its page, then the CEO approves it (ApprovalRequest, APPROVAL_STEPS); either may reject it, which ends it. Then staff
+ * do the handover: each worker's employment with the sending contractor ends and one with the receiving contractor
+ * starts. Staff may cancel it until then.
  *
  * Worker type: Normal workers are the contractor's own and move for good. Outsource workers go on CLAB's contract
  * with the receiving contractor (usually a year, see OutsourceContract), whose salary it pays through e-Salary: staff
@@ -28,9 +33,21 @@ use Illuminate\Support\Facades\DB;
  */
 class LocalTransfer extends Model
 {
-    use HasOperationStages;
+    use CanBeMarkedDone, HasOperationStages;
 
     protected $guarded = [];
+
+    /** The module (User::MODULES) whose staff do the approval step. */
+    public const MODULE = 'local-transfer';
+
+    /**
+     * The approval of a requested transfer, in order: approval_step is the one waiting. position: the staff position
+     * whose step it is (User::POSITIONS); the CEO's step is an ApprovalRequest, decided by the CEO in Notifications.
+     */
+    public const APPROVAL_STEPS = [
+        'hou_verified' => ['label' => 'Verified by HOU Operation', 'holder' => 'HOU Operation', 'position' => 'hou_operation', 'action' => 'Verify'],
+        'ceo_approved' => ['label' => 'Approved by CEO', 'holder' => 'the CEO', 'position' => null, 'action' => 'Approve'],
+    ];
 
     /** Placeholder stages until the Local Transfer module confirms CLAB's actual steps. */
     public const STAGES = [
@@ -47,17 +64,27 @@ class LocalTransfer extends Model
     /** What can happen to a transfer, for the Activity tab and timeline. step orders events on the same day. */
     public const EVENTS = [
         'requested' => ['label' => 'Requested', 'icon' => 'send', 'color' => 'amber', 'step' => 1],
-        'approved' => ['label' => 'Approved', 'icon' => 'circle-check', 'color' => 'blue', 'step' => 2],
-        'rejected' => ['label' => 'Rejected', 'icon' => 'circle-x', 'color' => 'red', 'step' => 2],
-        'contract' => ['label' => 'Contract generated', 'icon' => 'file-text', 'color' => 'sky', 'step' => 3],
-        'transferred' => ['label' => 'Transferred', 'icon' => 'arrow-left-right', 'color' => 'green', 'step' => 4],
-        'cancelled' => ['label' => 'Cancelled', 'icon' => 'undo-2', 'color' => 'zinc', 'step' => 4],
+        'verified' => ['label' => 'Verified by HOU Operation', 'icon' => 'user-check', 'color' => 'sky', 'step' => 2],
+        'approved' => ['label' => 'Approved', 'icon' => 'circle-check', 'color' => 'blue', 'step' => 3],
+        'rejected' => ['label' => 'Rejected', 'icon' => 'circle-x', 'color' => 'red', 'step' => 3],
+        'contract' => ['label' => 'Contract generated', 'icon' => 'file-text', 'color' => 'sky', 'step' => 4],
+        'transferred' => ['label' => 'Transferred', 'icon' => 'handshake', 'color' => 'green', 'step' => 5],
+        'cancelled' => ['label' => 'Cancelled', 'icon' => 'undo-2', 'color' => 'zinc', 'step' => 5],
+    ];
+
+    /** Marked as done for audit, or undone by a Super Admin (CanBeMarkedDone): on the transfer's own Activity tab. */
+    /** Transferred, rejected or cancelled: the end of it, which ticks it as done (CanBeMarkedDone). */
+    public const ENDED_STAGES = ['completed', 'rejected', 'cancelled'];
+
+    private const DONE_EVENTS = [
+        'done' => ['label' => 'Marked as done', 'icon' => 'lock', 'color' => 'green', 'step' => 6],
+        'undone' => ['label' => 'Done undone', 'icon' => 'lock-open', 'color' => 'amber', 'step' => 6],
     ];
 
     protected function casts(): array
     {
         return [
-            'submitted_at' => 'date', 'completed_at' => 'date', 'cancelled_at' => 'datetime',
+            'submitted_at' => 'date', 'completed_at' => 'date', 'cancelled_at' => 'datetime', 'hou_at' => 'datetime',
             'contract_starts_at' => 'date', 'contract_ends_at' => 'date', 'contract_generated_at' => 'datetime',
         ];
     }
@@ -65,6 +92,12 @@ class LocalTransfer extends Model
     public function approvalRequest(): MorphOne
     {
         return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
+    }
+
+    /** Who asked for it: the CEO's decision goes back to them. */
+    public function requestedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'requested_by_id');
     }
 
     public function fromContractor(): BelongsTo
@@ -110,7 +143,194 @@ class LocalTransfer extends Model
         return Worker::TYPES[$this->worker_type] ?? ucfirst($this->worker_type);
     }
 
-    /** Waiting for Management, or approved and waiting for handover. */
+    // ----- Approval: HOU Operation, then the CEO -----
+
+    /** While requested, who it is waiting for: "Waiting for HOU Operation", "Waiting for the CEO". */
+    public function stageLabel(): string
+    {
+        if ($this->status === 'requested' && isset(self::APPROVAL_STEPS[$this->approval_step])) {
+            return 'Waiting for '.self::APPROVAL_STEPS[$this->approval_step]['holder'];
+        }
+
+        return static::STAGES[$this->status]['label'] ?? ucfirst($this->status);
+    }
+
+    /** HOU Operation's step is waiting. */
+    public function isWaitingForHou(): bool
+    {
+        return $this->status === 'requested' && $this->approval_step === 'hou_verified';
+    }
+
+    /** Whether $user can verify or reject it now: HOU Operation (who may change Local Transfer, not view only), or Super Admin. */
+    public function canActOnStep(User $user): bool
+    {
+        return $this->isWaitingForHou()
+            && ($user->isSuperAdmin() || ($user->position === 'hou_operation' && $user->canEdit(self::MODULE)));
+    }
+
+    /** Transfers waiting for $user's step. */
+    public function scopeWaitingFor(Builder $query, User $user): Builder
+    {
+        $mine = $user->isSuperAdmin() || ($user->position === 'hou_operation' && $user->canEdit(self::MODULE));
+
+        return $query->where('local_transfers.status', 'requested')->where('local_transfers.approval_step', 'hou_verified')
+            ->when(! $mine, fn (Builder $q) => $q->whereRaw('1 = 0'));
+    }
+
+    /** Just asked for: HOU Operation are told it is waiting for them. */
+    public function sendToHou(User $by): void
+    {
+        $users = User::inPosition('hou_operation', self::MODULE)->whereKeyNot($by->id)->get();
+        Notifier::send($users, new LocalTransferNotice($this, "Transfer {$this->reference_no} is waiting for you: verify it",
+            $this->summaryLine().' Requested by '.$by->name.'.'));
+    }
+
+    /** HOU Operation verified it: on to the CEO, asked on behalf of whoever requested it. */
+    public function verify(User $by, ?string $note = null): void
+    {
+        abort_unless($this->canActOnStep($by), 403);
+
+        DB::transaction(fn () => $this->recordHou('verified', $by, $note, ['approval_step' => 'ceo_approved']));
+
+        $this->closeNotices();
+        ApprovalRequest::submit($this, $this->requestedBy ?? $by);
+    }
+
+    /** HOU Operation rejected it: it ends here (ticked as done), and whoever requested it is told why. */
+    public function rejectAtStep(User $by, string $reason): void
+    {
+        abort_unless($this->canActOnStep($by), 403);
+
+        DB::transaction(function () use ($by, $reason) {
+            $this->recordHou('rejected', $by, $reason, ['status' => 'rejected', 'approval_step' => null]);
+            $this->closeOff($by, $this->endingRemark());
+        });
+
+        $this->closeNotices();
+        if ($this->requestedBy && ! $this->requestedBy->is($by)) {
+            $this->requestedBy->notify(new LocalTransferNotice($this, "Transfer {$this->reference_no} rejected by HOU Operation",
+                'Rejected by '.$by->name.': '.trim($reason), 'red'));
+        }
+    }
+
+    /** The CEO decided (called by ApprovalRequest, before the request records it). A rejection ends it: ticked as done. */
+    public function ceoDecided(User $by, string $status, ?string $note): void
+    {
+        $this->update(['status' => $status, 'approval_step' => null]);
+        if ($status === 'rejected') {
+            $this->closeOff($by, $this->endingRemark($note));
+        }
+    }
+
+    /**
+     * The Approval tab: each step in order and where it stands, as on VDR and Renewal. A transfer asked for before HOU
+     * Operation verified transfers has no HOU step on record. Needs approvalRequest.decider.
+     *
+     * @return array<string, array{label: string, status: string, color: string, by: ?string, at: ?Carbon, comment: ?string}>
+     */
+    public function approvalRows(): array
+    {
+        $request = $this->approvalRequest;
+        $ended = in_array($this->status, ['rejected', 'cancelled'], true);
+        $pastHou = $request !== null || in_array($this->status, ['approved', 'completed'], true);
+        $cancelledAtHou = $this->status === 'cancelled' && $this->hou_outcome === null && ! $pastHou;
+
+        [$houStatus, $houColor] = match (true) {
+            $this->hou_outcome === 'verified' => ['Done', 'green'],
+            $this->hou_outcome === 'rejected' => ['Rejected', 'red'],
+            $this->isWaitingForHou() => ['Waiting', 'amber'],
+            $cancelledAtHou => ['Cancelled', 'zinc'],
+            $pastHou => ['Not on record', 'zinc'],
+            $ended => ['Not reached', 'zinc'],
+            default => ['Not yet', 'zinc'],
+        };
+
+        [$ceoStatus, $ceoColor] = match (true) {
+            $request?->status === 'approved' => ['Done', 'green'],
+            $request?->status === 'rejected' => ['Rejected', 'red'],
+            $request?->status === 'pending' => ['Waiting', 'amber'],
+            $request?->status === 'withdrawn' => ['Cancelled', 'zinc'],
+            $request === null && $pastHou => ['Not on record', 'zinc'],
+            $ended => ['Not reached', 'zinc'],
+            default => ['Not yet', 'zinc'],
+        };
+        $ceoDecided = in_array($request?->status, ['approved', 'rejected'], true);
+
+        return [
+            'hou_verified' => [
+                'label' => self::APPROVAL_STEPS['hou_verified']['label'], 'status' => $houStatus, 'color' => $houColor,
+                'by' => $this->hou_by ?? ($houStatus === 'Waiting' ? 'HOU Operation' : null),
+                'at' => $this->hou_at,
+                'comment' => $this->hou_note ?? ($houStatus === 'Not on record' && $request ? 'Sent for approval before this step was added.' : null),
+            ],
+            'ceo_approved' => [
+                'label' => self::APPROVAL_STEPS['ceo_approved']['label'], 'status' => $ceoStatus, 'color' => $ceoColor,
+                'by' => $ceoDecided ? ($request->decider?->name ?? 'The CEO') : ($ceoStatus === 'Waiting' ? 'The CEO' : null),
+                'at' => $ceoDecided ? $request->decided_at : null,
+                'comment' => $ceoDecided ? $request->decision_note : null,
+            ],
+        ];
+    }
+
+    /** "2 normal workers from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd." Needs fromContractor and toContractor. */
+    public function summaryLine(): string
+    {
+        return $this->workersLabel().' ('.mb_strtolower($this->workerTypeLabel()).') from '.$this->fromContractor->name.' to '.$this->toContractor->name.'.';
+    }
+
+    private function recordHou(string $outcome, User $by, ?string $note, array $changes): void
+    {
+        $this->update($changes + [
+            'hou_outcome' => $outcome, 'hou_user_id' => $by->id, 'hou_by' => $by->name, 'hou_at' => now(), 'hou_note' => trim((string) $note) ?: null,
+        ]);
+    }
+
+    /** Once HOU Operation act, or it is cancelled, the notices that it was waiting for them are done with. */
+    private function closeNotices(): void
+    {
+        DatabaseNotification::query()->where('type', LocalTransferNotice::class)->where('data->local_transfer_id', $this->id)
+            ->whereNull('read_at')->update(['read_at' => now()]);
+    }
+
+    /** Transferred, rejected or cancelled: it is ticked as done. */
+    public function hasEnded(): bool
+    {
+        return in_array($this->status, self::ENDED_STAGES, true);
+    }
+
+    public function doneName(): string
+    {
+        return "Transfer {$this->reference_no}";
+    }
+
+    /** @return array{by: User|string|null, at: ?Carbon, remark: ?string} */
+    protected function endingStep(): array
+    {
+        $request = $this->approvalRequest;
+
+        return match (true) {
+            // completed_at is the handover date; the step was taken when the transfer last changed.
+            $this->status === 'completed' => ['by' => $this->completed_by, 'at' => $this->updated_at],
+            $this->status === 'cancelled' => ['by' => $this->cancelled_by, 'at' => $this->cancelled_at],
+            $this->hou_outcome === 'rejected' => ['by' => User::find($this->hou_user_id) ?? $this->hou_by, 'at' => $this->hou_at],
+            default => ['by' => $request?->decider, 'at' => $request?->decided_at],
+        } + ['remark' => $this->endingRemark()];
+    }
+
+    /** What the step that ended it said, for its done mark. $ceoNote: the CEO's note, while the request is being decided. */
+    private function endingRemark(?string $ceoNote = null): string
+    {
+        $ceoNote ??= $this->approvalRequest?->decision_note;
+
+        return match (true) {
+            $this->status === 'completed' => $this->workersLabel().($this->isReturn() ? ' returned to CLAB.' : str(" handed over to {$this->toContractor->name}")->finish('.')),
+            $this->status === 'cancelled' => "Cancelled: {$this->cancel_reason}",
+            $this->hou_outcome === 'rejected' => "Rejected by HOU Operation: {$this->hou_note}",
+            default => 'Rejected by the CEO'.($ceoNote ? ": {$ceoNote}" : '.'),
+        };
+    }
+
+    /** Waiting for HOU Operation or the CEO, or approved and waiting for handover. */
     public function isOpen(): bool
     {
         return in_array($this->status, ['requested', 'approved'], true);
@@ -245,7 +465,7 @@ class LocalTransfer extends Model
         return null;
     }
 
-    /** The earliest handover date: the day Management approved it. */
+    /** The earliest handover date: the day the CEO approved it. */
     public function earliestHandoverDate(): Carbon
     {
         return ($this->approvalRequest?->decided_at ?? $this->submitted_at)->copy()->startOfDay();
@@ -290,12 +510,13 @@ class LocalTransfer extends Model
             // An outsource contract runs from the handover date.
             $contract = $contractEnd ? ['contract_starts_at' => $on, 'contract_ends_at' => $contractEnd] : [];
             $this->update(['status' => 'completed', 'completed_at' => $on, 'completed_by' => $by, 'workers_count' => $this->workers->count()] + $contract);
+            $this->closeOff($by, $this->endingRemark());
         });
     }
 
     // ----- Outsource contract -----
 
-    /** Staff generate the contract once Management approve an outsource transfer to a contractor, before the handover. */
+    /** Staff generate the contract once the CEO approves an outsource transfer to a contractor, before the handover. */
     public function canGenerateContract(): bool
     {
         return $this->needsContract() && $this->status === 'approved';
@@ -382,29 +603,44 @@ class LocalTransfer extends Model
             ->whereHas('workers', fn ($q) => $q->whereColumn('workers.contractor_id', 'local_transfers.to_contractor_id')->where('workers.status', 'active'));
     }
 
-    /** Called off before the handover. A request still waiting for Management is withdrawn. */
+    /** Called off before the handover (ticked as done). A request still waiting for the CEO is withdrawn. */
     public function cancel(string $reason, string $by): void
     {
-        $this->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason]);
-        $this->approvalRequest?->withdraw();
+        DB::transaction(function () use ($reason, $by) {
+            $this->update(['status' => 'cancelled', 'approval_step' => null, 'cancelled_at' => now(), 'cancelled_by' => $by, 'cancel_reason' => $reason]);
+            $this->approvalRequest?->withdraw();
+            $this->closeOff($by, $this->endingRemark());
+        });
+        $this->closeNotices();
     }
 
     /**
-     * What has happened to the transfer, oldest first: the request, Management's decision, the contract
-     * (outsource), then handed over or cancelled. Needs fromContractor, toContractor and approvalRequest (with requester and decider) loaded.
+     * What has happened to the transfer, oldest first: the request, HOU Operation's step, the CEO's decision, the
+     * contract (outsource), then handed over or cancelled. Needs requestedBy, fromContractor, toContractor and
+     * approvalRequest (with requester and decider) loaded.
      *
      * @return array<int, array{type: string, at: Carbon, timed: bool, by: ?string, text: ?string, label: string, icon: string, color: string, step: int, transfer: LocalTransfer}>
      */
     public function activity(): array
     {
         $request = $this->approvalRequest;
+        // Asked for before HOU Operation had a step: the request to Management was sent there and then.
+        $requestedAt = match (true) {
+            $request && $this->hou_outcome === null => $request->requested_at,
+            $this->requested_by_id !== null => $this->created_at,
+            default => null,
+        };
         $events = [[
             'type' => 'requested',
-            'at' => $request?->requested_at ?? $this->submitted_at,
-            'timed' => (bool) $request,
-            'by' => $request?->requester?->name,
+            'at' => $requestedAt ?? $this->submitted_at,
+            'timed' => $requestedAt !== null,
+            'by' => $this->requestedBy?->name ?? $request?->requester?->name,
             'text' => $this->workersLabel().($this->reason ? ' · '.$this->reason : ''),
         ]];
+
+        if ($this->hou_outcome) {
+            $events[] = ['type' => $this->hou_outcome, 'at' => $this->hou_at, 'timed' => true, 'by' => $this->hou_by, 'text' => $this->hou_note];
+        }
 
         if ($request && in_array($request->status, ['approved', 'rejected'], true)) {
             $events[] = ['type' => $request->status, 'at' => $request->decided_at, 'timed' => true, 'by' => $request->decider?->name, 'text' => $request->decision_note];
@@ -420,7 +656,11 @@ class LocalTransfer extends Model
             $events[] = ['type' => 'cancelled', 'at' => $this->cancelled_at, 'timed' => true, 'by' => $this->cancelled_by, 'text' => $this->cancel_reason];
         }
 
-        return array_map(fn (array $event) => $event + self::EVENTS[$event['type']] + ['transfer' => $this], $events);
+        foreach ($this->doneMarks->reverse() as $mark) {
+            $events[] = ['type' => $mark->action, 'at' => $mark->created_at, 'timed' => true, 'by' => $mark->by, 'text' => $mark->note];
+        }
+
+        return array_map(fn (array $event) => $event + (self::EVENTS[$event['type']] ?? self::DONE_EVENTS[$event['type']]) + ['transfer' => $this], $events);
     }
 
     /**
@@ -469,24 +709,31 @@ class LocalTransfer extends Model
             return $query;
         };
 
+        // As activity(): asked for before HOU Operation had a step, the request to Management was sent there and then.
+        $requestedAt = 'case when ar.id is not null and t.hou_outcome is null then ar.requested_at when t.requested_by_id is not null then t.created_at end';
+
         $branches = [
-            'requested' => fn () => $branch("'requested'", 'coalesce(ar.requested_at, t.submitted_at)',
-                "case when ar.id is null then time('00:00:00') else time(ar.requested_at) end", 1, ['requester.name', 't.reason'], fromRequest: true)
-                ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as requester', 'requester.id', '=', 'ar.requested_by')),
-            'decided' => fn () => $branch('ar.status', 'ar.decided_at', 'time(ar.decided_at)', 2, ['decider.name', 'ar.decision_note'], fromRequest: true)
+            'requested' => fn () => $branch("'requested'", "coalesce({$requestedAt}, t.submitted_at)",
+                "coalesce(time({$requestedAt}), time('00:00:00'))", 1, ['requester.name', 't.reason'], fromRequest: true)
+                ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as requester', 'requester.id', '=', DB::raw('coalesce(t.requested_by_id, ar.requested_by)'))),
+            'hou' => fn () => $branch('t.hou_outcome', 't.hou_at', 'time(t.hou_at)', 2, ['t.hou_by', 't.hou_note'])
+                ->whereIn('t.hou_outcome', in_array($event, ['verified', 'rejected'], true) ? [$event] : ['verified', 'rejected']),
+            'decided' => fn () => $branch('ar.status', 'ar.decided_at', 'time(ar.decided_at)', 3, ['decider.name', 'ar.decision_note'], fromRequest: true)
                 ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as decider', 'decider.id', '=', 'ar.decided_by'))
-                ->whereIn('ar.status', isset(self::EVENTS[$event]) && in_array($event, ['approved', 'rejected'], true) ? [$event] : ['approved', 'rejected']),
-            'contract' => fn () => $branch("'contract'", 't.contract_generated_at', 'time(t.contract_generated_at)', 3, ['t.contract_generated_by', 't.contract_no'])
+                ->whereIn('ar.status', in_array($event, ['approved', 'rejected'], true) ? [$event] : ['approved', 'rejected']),
+            'contract' => fn () => $branch("'contract'", 't.contract_generated_at', 'time(t.contract_generated_at)', 4, ['t.contract_generated_by', 't.contract_no'])
                 ->whereNotNull('t.contract_generated_at'),
-            'transferred' => fn () => $branch("'transferred'", 't.completed_at', "time('23:59:59')", 4, ['t.completed_by'])
+            'transferred' => fn () => $branch("'transferred'", 't.completed_at', "time('23:59:59')", 5, ['t.completed_by'])
                 ->where('t.status', 'completed'),
-            'cancelled' => fn () => $branch("'cancelled'", 't.cancelled_at', 'time(t.cancelled_at)', 4, ['t.cancelled_by', 't.cancel_reason'])
+            'cancelled' => fn () => $branch("'cancelled'", 't.cancelled_at', 'time(t.cancelled_at)', 5, ['t.cancelled_by', 't.cancel_reason'])
                 ->where('t.status', 'cancelled'),
         ];
 
         $wanted = match (true) {
             ! isset(self::EVENTS[$event]) => array_keys($branches),
-            in_array($event, ['approved', 'rejected'], true) => ['decided'],
+            $event === 'approved' => ['decided'],
+            $event === 'verified' => ['hou'],
+            $event === 'rejected' => ['hou', 'decided'],
             default => [$event],
         };
 

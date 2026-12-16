@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Approval requests behind the sample leave, special pass and local transfer records, and the
- * notifications they sent: requests to Management, decisions back to staff. Then today's alerts and
+ * notifications they sent: requests to the CEO, decisions back to staff. Local transfers are verified by HOU
+ * Operation first; the newest still wait for them. Then today's alerts and
  * two messages from SKIM. Redzuan sends about half the requests, so their bell has decisions to show.
  */
 class NotificationSeeder extends Seeder
@@ -110,9 +111,25 @@ class NotificationSeeder extends Seeder
 
     private function localTransfers(): void
     {
+        $hou = User::inPosition('hou_operation', LocalTransfer::MODULE)->orderBy('id')->first();
+
         foreach (LocalTransfer::orderBy('submitted_at')->orderBy('id')->get() as $transfer) {
             $by = $this->requester();
             $requestedAt = $transfer->submitted_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59));
+            $transfer->update(['requested_by_id' => $by->id, 'created_at' => $requestedAt]);
+
+            // The newest requests still wait for HOU Operation; the rest were verified a few hours after.
+            if (! $hou || ($transfer->status === 'requested' && $transfer->submitted_at->gt(today()->subDays(3)))) {
+                $transfer->update(['approval_step' => $transfer->status === 'requested' ? 'hou_verified' : null]);
+
+                continue;
+            }
+
+            $requestedAt = $requestedAt->copy()->addHours(mt_rand(1, 4))->min($this->now->copy()->subHours(2));
+            $transfer->update([
+                'approval_step' => $transfer->status === 'requested' ? 'ceo_approved' : null,
+                'hou_outcome' => 'verified', 'hou_user_id' => $hou->id, 'hou_by' => $hou->name, 'hou_at' => $requestedAt,
+            ]);
             $status = match ($transfer->status) {
                 'requested' => 'pending',
                 'rejected' => 'rejected',
@@ -156,7 +173,7 @@ class NotificationSeeder extends Seeder
             return;
         }
 
-        // To Management when it was asked for: read once decided.
+        // To the CEO when it was asked for: read once decided.
         Carbon::setTestNow($requestedAt);
         $this->management->notify(new ApprovalRequested($request));
         if ($decidedAt) {
@@ -189,7 +206,7 @@ class NotificationSeeder extends Seeder
         };
 
         $send(now()->subDays(6)->setTime(9, 15), 'Welcome to notifications',
-            "Approval requests, Management's decisions, and alerts from SKIM now appear under the bell at the top of every page. Select View all notifications to see them in full.", true);
+            "Approval requests, the CEO's decisions, and alerts from SKIM now appear under the bell at the top of every page. Select View all notifications to see them in full.", true);
         $send(now()->subDay()->setTime(16, 40), 'Planned maintenance: Saturday 12 December, 10 pm to 2 am',
             'SKIM will be unavailable during this time while the servers are upgraded. Save your work before 10 pm. Applications made in the legacy system are not affected.', false);
     }

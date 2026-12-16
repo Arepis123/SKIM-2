@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Str;
 
 /**
@@ -93,6 +94,26 @@ class WorkerDocument extends Model
     public static function nextSequence(Worker $worker, string $type): int
     {
         return (int) static::where('worker_id', $worker->id)->where('type', $type)->max('sequence') + 1;
+    }
+
+    /** Store a file as the worker's next version of its type, named like E2087904-PLKS-2.pdf. */
+    public static function store(Worker $worker, UploadedFile $file, string $type, string $by, ?string $fileNo = null, ?string $description = null): self
+    {
+        $sequence = self::nextSequence($worker, $type);
+        $name = self::storedName($worker, $type, $sequence, $file->getClientOriginalExtension() ?: (string) $file->extension());
+
+        return $worker->documents()->create([
+            'type' => $type,
+            'sequence' => $sequence,
+            'file_name' => $name,
+            'original_name' => $file->getClientOriginalName(),
+            'file_no' => strtoupper(trim((string) $fileNo)) ?: null,
+            'description' => trim((string) $description) ?: null,
+            'size' => $file->getSize(),
+            'path' => $file->storeAs("worker-documents/{$worker->id}", $name),
+            'uploaded_by' => $by,
+            'uploaded_at' => now(),
+        ]);
     }
 
     /** Stored file name: passport no., type code and version, e.g. E2087904-PLKS-2.pdf. */

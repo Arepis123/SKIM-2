@@ -11,7 +11,9 @@
             <flux:subheading>Applications to renew Normal workers' work permits: from e-CLAB through its API (with an eCLAB no.), or at the counter when e-CLAB won't take them, usually because the permit has expired or has fewer than {{ \App\Models\PermitRenewal::COUNTER_WITHIN_DAYS }} days left.</flux:subheading>
         </div>
 
-        <flux:button variant="primary" icon="plus" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
+        @can('edit-module', 'renewal')
+            <flux:button variant="primary" icon="plus" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
+        @endcan
     </div>
 
     {{-- Steps of the approval chain that are yours to do --}}
@@ -44,8 +46,33 @@
                 @endforeach
             </flux:select>
 
+            <flux:dropdown position="bottom" align="start">
+                <flux:button icon="sliders-horizontal">
+                    Filters
+                    @if ($this->advancedFilterCount())
+                        <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
+                    @endif
+                </flux:button>
+
+                <flux:popover class="filter-popover">
+                    <div class="filter-popover-body">
+                        <flux:select wire:model.live="followUp" variant="listbox" label="To follow up" placeholder="Any" clearable>
+                            @foreach (\App\Models\PermitRenewal::FOLLOW_UPS as $key => $label)
+                                <flux:select.option :value="$key">{{ $label }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
+                        <flux:separator variant="subtle" />
+
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals at an approval step that is yours." />
+                    </div>
+                </flux:popover>
+            </flux:dropdown>
+
+            <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
             @if ($this->hasFilters())
-                <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -95,6 +122,7 @@
                         <flux:table.cell align="end" class="tabular">{{ $renewal->renewed_count ?? '—' }}</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$renewal->stageColor()" inset="top bottom">{{ $renewal->stageLabel() }}</flux:badge>
+                            <x-done-badge :record="$renewal" inset="top bottom" />
                         </flux:table.cell>
                         <flux:table.cell>{{ $renewal->submitted_at->format('d M Y') }}</flux:table.cell>
                         <flux:table.cell sticky align="end" class="sticky-col">
@@ -119,4 +147,6 @@
             </flux:table.rows>
         </flux:table>
     </flux:card>
+
+    <x-save-view-modal example="e-CLAB, with JIM" />
 </div>

@@ -2,32 +2,30 @@
 
 namespace App\Livewire\Labour;
 
-use App\Models\ApprovalRequest;
+use App\Livewire\Concerns\SavesViews;
+use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ActivityLog;
 use App\Models\LeaveApplication;
-use App\Models\Worker;
 use Flux\Flux;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
-use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 
 /**
  * Labour > Leave application: workers applying for leave to return to their home country.
- * Staff record the application and it goes to Management, who approve or reject it from their approval
- * list (confirmed by CLAB, 7 Dec 2026). Once approved, staff print CLAB's letter for Immigration.
- * Any staff user may edit a pending application, mark a worker returned or cancel.
+ * Staff record the application on its own page (LeaveApplicationForm) and it goes to Management, who approve or
+ * reject it from their approval list (confirmed by CLAB, 7 Dec 2026). Once approved, staff print CLAB's letter for
+ * Immigration. Any staff user may edit a pending application, mark a worker returned or cancel.
  */
 #[Layout('layouts.app')]
 #[Title('Leave applications')]
-class LeaveApplications extends Component
+class LeaveApplications extends Component implements ViewOnlyInModule
 {
-    use WithFileUploads;
+    use SavesViews;
     use WithPagination;
 
     private const SORTABLE = [
@@ -38,9 +36,6 @@ class LeaveApplications extends Component
     private const ADVANCED_FILTERS = ['reason', 'upcoming'];
 
     private const FILTERS = ['search', 'status', 'reason', 'upcoming'];
-
-    /** Workers listed in the worker picker. */
-    private const WORKER_OPTIONS = 20;
 
     #[Url(except: '')]
     public string $search = '';
@@ -60,31 +55,6 @@ class LeaveApplications extends Component
     #[Url(except: 'desc')]
     public string $sortDirection = 'desc';
 
-    /** Leave form (new application, or editing a pending one: $editingId). */
-    public ?int $editingId = null;
-
-    public string $workerQuery = '';
-
-    public ?int $workerId = null;
-
-    public string $leaveReason = '';
-
-    public string $destination = '';
-
-    public string $leaveFrom = '';
-
-    public string $returnBy = '';
-
-    public string $transport = '';
-
-    public string $exitPoint = '';
-
-    /** Ticket or other supporting file (PDF or image). */
-    public $attachment = null;
-
-    /** Editing: drop the file already on the application. */
-    public bool $removeAttachment = false;
-
     /** Application open in the "View" flyout, or being approved / rejected / returned / cancelled. */
     public ?int $viewingId = null;
 
@@ -94,20 +64,30 @@ class LeaveApplications extends Component
 
     public string $returnedOn = '';
 
-    /**
-     * "Apply for leave" from All labours arrives with ?apply=WORKER_ID (search: ?apply=new, no worker yet);
-     * a notification or search result with ?view=APPLICATION_ID.
-     */
+    public function viewOnlyModule(): string
+    {
+        return 'labour';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['sort', 'removeFilter', 'clearFilters', 'showApplication', 'downloadAttachment', 'saveView', 'applyView', 'deleteView', 'gotoPage', 'nextPage', 'previousPage', 'setPage'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['search', 'status', 'reason', 'upcoming', 'viewName'];
+    }
+
+    /** A notification or search result arrives with ?view=APPLICATION_ID; the leave form page, with a toast. */
     public function mount(): void
     {
-        if (($id = (int) request()->query('apply')) && Worker::whereKey($id)->exists()) {
-            $this->startApplication($id);
-        } elseif (request()->query('apply') === 'new') {
-            $this->startApplication();
-        }
-
         if (($id = (int) request()->query('view')) && LeaveApplication::whereKey($id)->exists()) {
             $this->showApplication($id);
+        }
+
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
         }
     }
 
@@ -146,6 +126,12 @@ class LeaveApplications extends Component
     {
         $this->reset(...self::FILTERS);
         $this->resetPage();
+    }
+
+    /** @return list<string> */
+    protected function savedViewFields(): array
+    {
+        return self::FILTERS;
     }
 
     public function hasFilters(): bool
@@ -202,183 +188,12 @@ class LeaveApplications extends Component
         return LeaveApplication::countsByShownStatus();
     }
 
-    // ----- New application -----
-
-    private const FORM_FIELDS = ['editingId', 'workerQuery', 'workerId', 'leaveReason', 'destination', 'leaveFrom', 'returnBy', 'transport', 'exitPoint', 'attachment', 'removeAttachment'];
-
-    public function startApplication(?int $workerId = null): void
-    {
-        $this->resetValidation();
-        $this->reset(...self::FORM_FIELDS);
-
-        if ($workerId && ($worker = Worker::find($workerId))) {
-            $this->workerId = $worker->id;
-            $this->destination = $worker->nationality;
-        }
-
-        Flux::modal('leave-form')->show();
-    }
-
-    /** Open a pending application in the same form. */
-    public function editApplication(int $id): void
-    {
-        $leave = LeaveApplication::findOrFail($id);
-        abort_unless($leave->canEdit(), 400);
-
-        $this->resetValidation();
-        $this->reset(...self::FORM_FIELDS);
-        $this->fill([
-            'editingId' => $leave->id,
-            'workerId' => $leave->worker_id,
-            'leaveReason' => $leave->reason,
-            'destination' => $leave->destination,
-            'leaveFrom' => $leave->leave_from->toDateString(),
-            'returnBy' => $leave->return_by->toDateString(),
-            'transport' => (string) $leave->transport,
-            'exitPoint' => (string) $leave->exit_point,
-        ]);
-
-        Flux::modal('leave-details')->close();
-        Flux::modal('leave-form')->show();
-    }
-
-    #[Computed]
-    public function editing(): ?LeaveApplication
-    {
-        return $this->editingId ? LeaveApplication::find($this->editingId) : null;
-    }
-
-    /** A different transport has different exit points. */
-    public function updatedTransport(): void
-    {
-        if (! in_array($this->exitPoint, LeaveApplication::TRANSPORTS[$this->transport]['exit_points'] ?? [], true)) {
-            $this->exitPoint = '';
-        }
-    }
-
-    /**
-     * Workers matching the search in the worker picker, active workers first. Active and other workers are
-     * fetched separately, each in name order, so neither query has to sort every worker on record.
-     */
-    #[Computed]
-    public function workerOptions()
-    {
-        $term = '%'.trim($this->workerQuery).'%';
-        $matching = fn () => Worker::with('contractor')
-            ->when(trim($this->workerQuery) !== '', fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', $term)->orWhere('passport_no', 'like', $term)->orWhere('permit_no', 'like', $term)))
-            ->orderBy('name');
-
-        $options = $matching()->where('status', 'active')->limit(self::WORKER_OPTIONS)->get();
-
-        if ($options->count() < self::WORKER_OPTIONS) {
-            $options = $options->concat($matching()->where('status', '!=', 'active')->limit(self::WORKER_OPTIONS - $options->count())->get());
-        }
-
-        return $options
-            ->when($this->workerId && ! trim($this->workerQuery), fn ($list) => $list->prepend(Worker::with('contractor')->find($this->workerId))->unique('id'));
-    }
-
-    #[Computed]
-    public function selectedWorker(): ?Worker
-    {
-        return $this->workerId ? Worker::with('contractor')->find($this->workerId) : null;
-    }
-
-    public function updatedWorkerId(): void
-    {
-        if ($this->selectedWorker && $this->destination === '') {
-            $this->destination = $this->selectedWorker->nationality;
-        }
-    }
-
-    /** The problem with the leave as entered so far, shown live in the modal. */
-    #[Computed]
-    public function leaveProblem(): ?string
-    {
-        if (! $this->selectedWorker || ! $this->leaveFrom || ! $this->returnBy) {
-            return null;
-        }
-
-        return LeaveApplication::problemFor($this->selectedWorker, Carbon::parse($this->leaveFrom), Carbon::parse($this->returnBy), $this->editingId);
-    }
-
-    /** Save the leave form: a new application, or changes to a pending one. */
-    public function submitApplication(): void
-    {
-        $editing = $this->editing;
-        abort_if($this->editingId && ! $editing?->canEdit(), 400);
-
-        $this->validate([
-            'workerId' => ['required', 'exists:workers,id'],
-            'leaveReason' => ['required', Rule::in(LeaveApplication::REASONS)],
-            'destination' => ['required', 'string', 'max:120'],
-            'leaveFrom' => ['required', 'date', 'after_or_equal:today'],
-            'returnBy' => ['required', 'date', 'after_or_equal:leaveFrom'],
-            'transport' => ['required', Rule::in(array_keys(LeaveApplication::TRANSPORTS))],
-            'exitPoint' => ['required', Rule::in(LeaveApplication::TRANSPORTS[$this->transport]['exit_points'] ?? [])],
-            'attachment' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
-        ], [
-            'leaveFrom.after_or_equal' => 'The leave date cannot be in the past.',
-        ], [
-            'workerId' => 'worker', 'leaveReason' => 'reason', 'leaveFrom' => 'leave date', 'returnBy' => 'return date',
-            'transport' => 'transportation', 'exitPoint' => 'exit terminal',
-        ]);
-
-        if ($problem = $this->leaveProblem) {
-            $this->addError('returnBy', $problem);
-
-            return;
-        }
-
-        $worker = $this->selectedWorker;
-        $details = [
-            'worker_id' => $worker->id,
-            'contractor_id' => $worker->contractor_id,
-            'reason' => $this->leaveReason,
-            'destination' => trim($this->destination),
-            'leave_from' => $this->leaveFrom,
-            'return_by' => $this->returnBy,
-            'transport' => $this->transport,
-            'exit_point' => $this->exitPoint,
-        ];
-
-        if ($editing) {
-            if ($this->attachment || $this->removeAttachment) {
-                $editing->attachment_path && Storage::delete($editing->attachment_path);
-                $details += ['attachment_path' => null, 'attachment_name' => null];
-            }
-            $editing->update($details);
-            $application = $editing;
-        } else {
-            $application = LeaveApplication::create($details + [
-                'status' => 'pending',
-                'applied_by' => auth()->user()->name,
-                'applied_at' => now(),
-            ]);
-            $application->assignReferenceNo();
-            ApprovalRequest::submit($application, auth()->user());
-        }
-
-        if ($this->attachment) {
-            $application->update([
-                'attachment_path' => $this->attachment->store("leave-attachments/{$application->id}"),
-                'attachment_name' => $this->attachment->getClientOriginalName(),
-            ]);
-        }
-
-        Flux::modal('leave-form')->close();
-        Flux::toast(variant: 'success', text: $editing
-            ? "Leave application {$application->reference_no} updated."
-            : "Leave application {$application->reference_no} for {$worker->name} sent to Management for approval.");
-        $this->reset(...self::FORM_FIELDS);
-        $this->resetPage();
-    }
-
     /** Download the ticket or supporting file. */
     public function downloadAttachment(int $id)
     {
         $leave = LeaveApplication::findOrFail($id);
         abort_unless($leave->attachment_path && Storage::exists($leave->attachment_path), 404);
+        ActivityLog::recordDownload('downloaded', "Leave attachment: {$leave->attachment_name}", $leave);
 
         return Storage::download($leave->attachment_path, $leave->attachment_name);
     }

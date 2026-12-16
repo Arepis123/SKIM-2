@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Listeners\RecordModelActivity;
 use App\Livewire\Hooks\EnforceViewOnly;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
@@ -10,6 +11,7 @@ use App\Models\SpecialPassApplication;
 use App\Models\User;
 use App\Models\VdrBatch;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
@@ -29,8 +31,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        // Contractor and Labour details are view only for Management, enforced on every Livewire request.
-        Livewire::componentHook(EnforceViewOnly::class);
+        // Every add, change and delete of a record, for Super Admin > Activity Logs.
+        Event::listen(['eloquent.created: *', 'eloquent.updated: *', 'eloquent.deleted: *'], RecordModelActivity::class);
 
         // Short names for what can be sent to Management for approval (approval_requests.subject_type).
         Relation::morphMap([
@@ -41,13 +43,19 @@ class AppServiceProvider extends ServiceProvider
             'permit_renewal' => PermitRenewal::class,
         ]);
 
-        // Dashboard: Management (who see nothing else) and Super Admin.
+        // Dashboard: Management and Super Admin. It is all that sets Management apart from Staff.
         Gate::define('management', fn (User $user) => $user->isManagement() || $user->isSuperAdmin());
-
-        // Everything else (Home, Contractor, ...): staff and Super Admin, never Management.
-        Gate::define('staff', fn (User $user) => ! $user->isManagement());
 
         // Super Admin menu (Report, Configuration, Activity Logs, Users).
         Gate::define('super-admin', fn (User $user) => $user->isSuperAdmin());
+
+        // A module (User::MODULES): the Staff and Management given it in Super Admin > Users, and Super Admin.
+        Gate::define('module', fn (User $user, string $module) => $user->canOpen($module));
+
+        // Adding, changing or deleting in a module: not for those Super Admin set to view only there.
+        Gate::define('edit-module', fn (User $user, string $module) => $user->canEdit($module));
+
+        // The pages that both show and change a module keep it view only on the server, whatever the browser sends.
+        Livewire::componentHook(EnforceViewOnly::class);
     }
 }

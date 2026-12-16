@@ -3,6 +3,7 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\LocalTransferFigures;
+use App\Livewire\Concerns\SavesViews;
 use App\Models\ApprovalRequest;
 use App\Models\LocalTransfer;
 use App\Models\LocalTransferWorker;
@@ -27,7 +28,7 @@ use Livewire\WithPagination;
 #[Title('All local transfers')]
 class Index extends Component
 {
-    use LocalTransferFigures, WithPagination;
+    use LocalTransferFigures, SavesViews, WithPagination;
 
     public const TABS = ['contractors', 'workers', 'activity'];
 
@@ -140,6 +141,12 @@ class Index extends Component
             $this->reset(...self::FILTERS[$pageName]);
             $this->resetPage($pageName);
         }
+    }
+
+    /** @return list<string> the Contractors tab's filters: saved views are on that tab only */
+    protected function savedViewFields(): array
+    {
+        return self::FILTERS['page'];
     }
 
     /** How many transfers are in each stage (for the status filters). */
@@ -266,7 +273,7 @@ class Index extends Component
         $onPage = (clone $rows)->orderByDesc('day')->orderByDesc('time')->orderByDesc('step')->orderBy('transfer_id')
             ->forPage($page, 20)->get();
 
-        $transfers = LocalTransfer::with('fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')
+        $transfers = LocalTransfer::with('requestedBy', 'fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')
             ->findMany($onPage->pluck('transfer_id'))->keyBy('id');
         $events = $onPage->map(fn (object $row) => collect($transfers[$row->transfer_id]->activity())->firstWhere('type', $row->type));
 
@@ -281,10 +288,13 @@ class Index extends Component
             ->whereHasMorph('subject', [LocalTransfer::class])
             ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
 
+        $hou = LocalTransfer::whereNotNull('hou_outcome')->selectRaw('hou_outcome, count(*) as total')->groupBy('hou_outcome')->pluck('total', 'hou_outcome');
+
         return [
             'requested' => array_sum($this->statusCounts),
+            'verified' => $hou['verified'] ?? 0,
             'approved' => $decisions['approved'] ?? 0,
-            'rejected' => $decisions['rejected'] ?? 0,
+            'rejected' => ($decisions['rejected'] ?? 0) + ($hou['rejected'] ?? 0),
             'contract' => LocalTransfer::whereNotNull('contract_generated_at')->count(),
             'transferred' => $this->statusCounts['completed'] ?? 0,
             'cancelled' => $this->statusCounts['cancelled'] ?? 0,

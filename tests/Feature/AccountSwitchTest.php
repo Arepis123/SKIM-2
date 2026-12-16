@@ -11,6 +11,7 @@ class AccountSwitchTest extends TestCase
     use RefreshDatabase;
 
     private User $redzuan;
+
     private User $management;
 
     protected function setUp(): void
@@ -30,6 +31,17 @@ class AccountSwitchTest extends TestCase
             ->assertSee('Management')
             ->assertSee(route('accounts.switch', $this->management), false)
             ->assertDontSee('Add another account');
+    }
+
+    public function test_the_second_ceo_is_listed_after_management_with_their_rank_and_can_be_switched_to(): void
+    {
+        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid', 'email' => 'ceo@example.com']);
+
+        $this->actingAs($this->redzuan)->get('/home')->assertOk()
+            ->assertSeeInOrder(['Switch account', 'Management', 'Datuk Hamid · CEO']);
+
+        $this->post(route('accounts.switch', $ceo))->assertRedirect(route('dashboard'));
+        $this->assertAuthenticatedAs($ceo);
     }
 
     public function test_can_switch_between_linked_accounts(): void

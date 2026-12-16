@@ -2,7 +2,9 @@
 
 namespace App\Support;
 
+use App\Models\HomeBox;
 use App\Models\User;
+use Illuminate\Support\Collection;
 
 /**
  * The main menu, in one place. The sidebar and the Home boxes (Settings > Menu: Boxes) are both
@@ -12,44 +14,48 @@ class Menu
 {
     /**
      * An item has a route, children (a group, such as Contractor), or neither yet (a placeholder that
-     * links to "#"). "can" is the gate the user must pass; "current" is the route pattern (or patterns) that
-     * marks the item current, when it is wider than the route itself.
+     * links to "#"). "can" is the gate the user must pass, with its argument if it has one (a module: the staff
+     * given it in Super Admin > Users); "current" is the route pattern (or patterns) that marks the item current,
+     * when it is wider than the route itself.
      */
     private const SECTIONS = [
         [
             'heading' => 'Main',
             'items' => [
-                ['key' => 'home', 'label' => 'Home', 'icon' => 'house', 'route' => 'home', 'can' => 'staff'],
+                ['key' => 'home', 'label' => 'Home', 'icon' => 'house', 'route' => 'home'],
                 ['key' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'chart-column', 'route' => 'dashboard', 'can' => 'management'],
-                ['key' => 'contractor', 'label' => 'Contractor', 'icon' => 'building', 'can' => 'staff', 'children' => [
+                ['key' => 'contractor', 'label' => 'Contractor', 'icon' => 'building', 'can' => ['module', 'contractor'], 'children' => [
                     ['key' => 'contractor-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'contractors.dashboard'],
                     ['key' => 'contractors', 'label' => 'All contractors', 'icon' => 'building', 'route' => 'contractors.index'],
                     ['key' => 'contractor-status', 'label' => 'Change Status', 'icon' => 'refresh-cw', 'route' => 'contractors.change-status'],
                 ]],
-                ['key' => 'labour', 'label' => 'Labour', 'icon' => 'users', 'can' => 'staff', 'children' => [
+                ['key' => 'labour', 'label' => 'Labour', 'icon' => 'users', 'can' => ['module', 'labour'], 'children' => [
                     ['key' => 'labour-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'labour.dashboard'],
-                    ['key' => 'labours', 'label' => 'All labours', 'icon' => 'users', 'route' => 'labour.workers'],
+                    ['key' => 'labours', 'label' => 'All labours', 'icon' => 'users', 'route' => 'labour.workers',
+                        'current' => ['labour.workers', 'labour.workers.*']],
                     ['key' => 'labour-status', 'label' => 'Change Status', 'icon' => 'refresh-cw', 'route' => 'labour.change-status'],
-                    ['key' => 'leave', 'label' => 'Leave application', 'icon' => 'calendar', 'route' => 'labour.leave'],
+                    ['key' => 'leave', 'label' => 'Leave application', 'icon' => 'calendar', 'route' => 'labour.leave',
+                        'current' => ['labour.leave', 'labour.leave.create', 'labour.leave.edit']],
                 ]],
-                ['key' => 'local-transfer', 'label' => 'Local Transfer', 'icon' => 'arrow-left-right', 'can' => 'staff', 'children' => [
+                ['key' => 'local-transfer', 'label' => 'Local Transfer', 'icon' => 'handshake', 'can' => ['module', 'local-transfer'], 'children' => [
                     ['key' => 'local-transfer-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'local-transfers.dashboard'],
-                    ['key' => 'local-transfers', 'label' => 'All local transfers', 'icon' => 'arrow-left-right', 'route' => 'local-transfers.index',
+                    ['key' => 'local-transfers', 'label' => 'All local transfers', 'icon' => 'handshake', 'route' => 'local-transfers.index',
                         'current' => ['local-transfers.index', 'local-transfers.create', 'local-transfers.show']],
                 ]],
-                ['key' => 'vdr', 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'can' => 'staff', 'children' => [
+                ['key' => 'vdr', 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'can' => ['module', 'vdr'], 'children' => [
                     ['key' => 'vdr-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'vdr.dashboard'],
                     ['key' => 'vdr-workorders', 'label' => 'All VDRs', 'icon' => 'id-card-lanyard', 'route' => 'vdr.workorders.index',
                         'current' => ['vdr.workorders.*', 'vdr.batches.*']],
-                    ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index'],
+                    ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index',
+                        'current' => ['vdr.quotas.index', 'vdr.quotas.create', 'vdr.quotas.edit']],
                 ]],
-                ['key' => 'g1g3', 'label' => 'G1G3', 'icon' => 'id-card', 'can' => 'staff'],
-                ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'repeat-2', 'can' => 'staff', 'children' => [
+                ['key' => 'g1g3', 'label' => 'G1G3', 'icon' => 'id-card', 'can' => ['module', 'g1g3']],
+                ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'repeat-2', 'can' => ['module', 'renewal'], 'children' => [
                     ['key' => 'renewal-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'renewals.dashboard'],
                     ['key' => 'plks-renewals', 'label' => 'PLKS renewal', 'icon' => 'repeat-2', 'route' => 'renewals.index',
-                        'current' => ['renewals.index', 'renewals.create', 'renewals.show']],
+                        'current' => ['renewals.index', 'renewals.create', 'renewals.show', 'renewals.jim-result']],
                 ]],
-                ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => 'staff'],
+                ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => ['module', 'finance']],
             ],
         ],
         [
@@ -57,31 +63,11 @@ class Menu
             'can' => 'super-admin',
             'items' => [
                 ['key' => 'report', 'label' => 'Report', 'icon' => 'file-text'],
-                ['key' => 'configuration', 'label' => 'Configuration', 'icon' => 'cog'],
-                ['key' => 'activity-logs', 'label' => 'Activity Logs', 'icon' => 'clipboard-list'],
-                ['key' => 'users', 'label' => 'Users', 'icon' => 'user'],
+                ['key' => 'configuration', 'label' => 'Configuration', 'icon' => 'cog', 'route' => 'configuration'],
+                ['key' => 'activity-logs', 'label' => 'Activity Logs', 'icon' => 'clipboard-list', 'route' => 'activity-logs'],
+                ['key' => 'users', 'label' => 'Users', 'icon' => 'user', 'route' => 'users.index', 'current' => 'users.*'],
             ],
         ],
-    ];
-
-    /**
-     * Photos on the Home boxes, by menu key: public/images/boxes/<key>.jpg, a 1400px-wide web copy of the photo in
-     * public/images. Each with the point to keep in view (CSS background-position) when a narrow box crops it.
-     * A box without a photo keeps the teal box.
-     */
-    private const PHOTOS = [
-        'dashboard' => '40% 45%',
-        'contractor' => '50% 30%',
-        'labour' => '74% 30%',
-        'local-transfer' => '52% 55%',
-        'vdr' => '45% 50%',
-        'g1g3' => '55% 45%',
-        'renewal' => '66% 35%',
-        'finance' => '45% 65%',
-        'report' => '76% 35%',
-        'configuration' => '38% 35%',
-        'activity-logs' => '50% 55%',
-        'users' => '55% 72%',
     ];
 
     /**
@@ -91,7 +77,7 @@ class Menu
      */
     public static function for(User $user): array
     {
-        $allowed = fn (array $entry): bool => ! isset($entry['can']) || $user->can($entry['can']);
+        $allowed = fn (array $entry): bool => ! isset($entry['can']) || $user->can(...(array) $entry['can']);
 
         return collect(self::SECTIONS)
             ->filter($allowed)
@@ -106,9 +92,10 @@ class Menu
 
     /**
      * What the boxes on Home show: the user's modules, or the pages of one group once it is opened.
-     * A group's box opens the group on Home; Home itself has no box. The modules in Main are numbered
-     * 1 to 9 ("shortcut"): pressing the number opens the box. Other sections and a group's pages are not.
-     * Each box has a "size" in the mosaic (see mosaic()) and a "photo" (see PHOTOS), or none.
+     * A group's box opens the group on Home; Home itself has no box. How the top-level boxes look is kept in
+     * Configuration > Home > Boxes (HomeBox): their order within their section, the number key (1 to 9, "shortcut")
+     * that opens each, and the photo with the point kept in view. A group's pages keep the menu's order, with no
+     * number and no photo. Each box has a "size" in the mosaic (see mosaic()) and a "photo", or none (the teal box).
      *
      * @return array{group: ?array<string, mixed>, sections: list<array{heading: string, items: list<array<string, mixed>>}>}
      */
@@ -119,29 +106,73 @@ class Menu
             ->first(fn (array $item): bool => $item['key'] === $groupKey && $item['children'] !== []);
 
         if ($group) {
-            return ['group' => $group, 'sections' => [['heading' => $group['label'], 'items' => self::laidOut($group['children'])]]];
+            return ['group' => $group, 'sections' => [['heading' => $group['label'], 'items' => self::laidOut(
+                array_map(fn (array $item): array => $item + ['shortcut' => null, 'photo' => null], $group['children']),
+            )]]];
         }
 
-        return ['group' => null, 'sections' => array_map(fn (array $section, int $index): array => [
+        $settings = HomeBox::all()->keyBy('key');
+
+        return ['group' => null, 'sections' => array_map(fn (array $section): array => [
             'heading' => $section['heading'],
-            'items' => self::laidOut(collect($section['items'])
-                ->reject(fn (array $item): bool => $item['key'] === 'home')
-                ->map(fn (array $item): array => $item['children'] ? ['url' => route('home', ['group' => $item['key']])] + $item : $item)
-                ->values()
-                ->map(fn (array $item, int $position): array => $item + ['shortcut' => $index === 0 && $position < 9 ? (string) ($position + 1) : null])
-                ->all()),
-        ], $sections, array_keys($sections))];
+            'items' => self::laidOut(self::inBoxOrder(
+                collect($section['items'])->reject(fn (array $item): bool => $item['key'] === 'home'),
+                $settings,
+            )->map(fn (array $item): array => ($item['children'] ? ['url' => route('home', ['group' => $item['key']])] + $item : $item) + [
+                'shortcut' => ($shortcut = $settings->get($item['key'])?->shortcut) ? (string) $shortcut : null,
+                'photo' => $settings->get($item['key'])?->boxPhoto(),
+            ])->values()->all()),
+        ], $sections)];
     }
 
     /**
-     * One section's boxes with their size in the mosaic and their photo.
+     * Every top-level box Super Admin arrange in Configuration, by section, in box order, whoever may see it.
+     * "onlyFor": who alone have it as a box, when staff don't (the Dashboard is Management's and Super Admin's).
+     *
+     * @return array<string, list<array{key: string, label: string, icon: string, onlyFor: ?string}>>
+     */
+    public static function boxSections(): array
+    {
+        $settings = HomeBox::all()->keyBy('key');
+
+        return collect(self::SECTIONS)->mapWithKeys(fn (array $section): array => [
+            $section['heading'] => self::inBoxOrder(
+                collect($section['items'])->reject(fn (array $item): bool => $item['key'] === 'home'),
+                $settings,
+            )->map(fn (array $item): array => [
+                'key' => $item['key'],
+                'label' => $item['label'],
+                'icon' => $item['icon'],
+                'onlyFor' => match ($section['can'] ?? $item['can'] ?? null) {
+                    'super-admin' => 'Super Admin',
+                    'management' => 'Management and Super Admin',
+                    default => null,
+                },
+            ])->all(),
+        ])->all();
+    }
+
+    /**
+     * Items in the order set in Configuration; one with no setting yet (a module added since) goes last, in menu order.
+     *
+     * @param  Collection<int, array<string, mixed>>  $items
+     * @param  Collection<string, HomeBox>  $settings
+     * @return Collection<int, array<string, mixed>>
+     */
+    private static function inBoxOrder(Collection $items, Collection $settings): Collection
+    {
+        return $items->sortBy(fn (array $item): int => $settings->get($item['key'])?->sort_order ?? PHP_INT_MAX)->values();
+    }
+
+    /**
+     * One section's boxes with their size in the mosaic.
      *
      * @param  list<array<string, mixed>>  $items
      * @return list<array<string, mixed>>
      */
     private static function laidOut(array $items): array
     {
-        return array_map(fn (array $item, string $size): array => $item + ['size' => $size, 'photo' => self::photo($item['key'])], $items, self::mosaic(count($items)));
+        return array_map(fn (array $item, string $size): array => $item + ['size' => $size], $items, self::mosaic(count($items)));
     }
 
     /**
@@ -170,18 +201,6 @@ class Menu
         }
 
         return $sizes;
-    }
-
-    /** @return array{url: string, focus: string}|null the box's photo, "?v=" so browsers fetch a replaced one */
-    private static function photo(string $key): ?array
-    {
-        $path = "images/boxes/{$key}.jpg";
-
-        if (! isset(self::PHOTOS[$key]) || ! is_file(public_path($path))) {
-            return null;
-        }
-
-        return ['url' => asset($path).'?v='.filemtime(public_path($path)), 'focus' => self::PHOTOS[$key]];
     }
 
     /** The key of the group with this label ("Contractor" gives "contractor"), or null. */

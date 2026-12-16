@@ -11,22 +11,6 @@
         </div>
     </div>
 
-    {{-- Saved views --}}
-    <div class="saved-views">
-        <flux:icon.bookmark variant="micro" class="saved-views-icon" />
-
-        @foreach ($this->savedViews as $view)
-            <flux:badge wire:key="view-{{ $view['id'] }}" :color="$this->activeViewId === $view['id'] ? 'teal' : 'zinc'">
-                <button type="button" wire:click="applyView('{{ $view['id'] }}')" aria-pressed="{{ $this->activeViewId === $view['id'] ? 'true' : 'false' }}">{{ $view['name'] }}</button>
-                <flux:badge.close wire:click="deleteView('{{ $view['id'] }}')" aria-label="Delete view {{ $view['name'] }}" />
-            </flux:badge>
-        @endforeach
-
-        <flux:modal.trigger name="save-view">
-            <flux:button variant="ghost" size="sm" icon="plus" :disabled="! $this->hasFilters()">Save view</flux:button>
-        </flux:modal.trigger>
-    </div>
-
     <div class="filter-area">
         {{-- Filter bar --}}
         <div class="list-filters">
@@ -57,10 +41,18 @@
 
                 <flux:popover class="filter-popover">
                     <div class="filter-popover-body">
-                    <flux:select wire:model.live="membership" variant="listbox" label="Membership" placeholder="Any membership" clearable>
+                    <flux:select wire:model.live="membership" variant="listbox" label="CLAB membership" placeholder="Any CLAB membership" clearable>
                         @foreach (\App\Models\Contractor::MEMBERSHIP_STATUSES as $key => $meta)
                             <flux:select.option :value="$key">
                                 {{ $meta['label'] }} ({{ $this->membershipCounts[$key] ?? 0 }})
+                            </flux:select.option>
+                        @endforeach
+                    </flux:select>
+
+                    <flux:select wire:model.live="cidb" variant="listbox" label="CIDB membership" placeholder="Any CIDB membership" clearable>
+                        @foreach (\App\Models\Contractor::CIDB_STATUSES as $key => $meta)
+                            <flux:select.option :value="$key">
+                                {{ $meta['label'] }} ({{ $this->cidbCounts[$key] }})
                             </flux:select.option>
                         @endforeach
                     </flux:select>
@@ -84,8 +76,11 @@
                 </flux:popover>
             </flux:dropdown>
 
+            {{-- Saved views, beside the filters they keep --}}
+            <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
             @if ($this->hasFilters())
-                <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -150,7 +145,9 @@
                                 <flux:menu>
                                     <flux:menu.item icon="eye" :href="route('contractors.show', $contractor)" wire:navigate>View details</flux:menu.item>
                                     <flux:menu.item icon="users">View workers</flux:menu.item>
-                                    <flux:menu.item icon="refresh-cw">Change status</flux:menu.item>
+                                    @can('edit-module', 'contractor')
+                                        <flux:menu.item icon="refresh-cw">Change status</flux:menu.item>
+                                    @endcan
                                 </flux:menu>
                             </flux:dropdown>
                         </flux:table.cell>
@@ -170,22 +167,5 @@
         </flux:table>
     </flux:card>
 
-    {{-- Save view --}}
-    <flux:modal name="save-view" class="save-view-modal">
-        <form wire:submit="saveView" class="modal-form">
-            <div>
-                <flux:heading size="lg">Save view</flux:heading>
-                <flux:text class="card-header-text">Keep the current search and filters so you can reapply them in one click.</flux:text>
-            </div>
-
-            <flux:input wire:model="viewName" label="View name" placeholder="e.g. Selangor G7 expiring" autofocus />
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary">Save view</flux:button>
-            </div>
-        </form>
-    </flux:modal>
+    <x-save-view-modal example="Selangor G7 expiring" />
 </div>

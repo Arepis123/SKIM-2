@@ -29,8 +29,6 @@ class Settings extends Component
     /** Saves the menu layout, then reloads the page so the sidebar goes or comes back. */
     public function updatedMenuLayout(): void
     {
-        abort_unless(auth()->user()->can('staff'), 403);
-
         $this->validate(['menuLayout' => ['required', Rule::in(array_keys(User::MENU_LAYOUTS))]]);
 
         auth()->user()->update(['menu_layout' => $this->menuLayout]);

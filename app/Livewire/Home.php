@@ -4,6 +4,7 @@ namespace App\Livewire;
 
 use App\Support\Menu;
 use App\Support\MenuAlerts;
+use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -11,31 +12,31 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
- * Landing page for staff. Management are sent to the Dashboard instead.
- * With the box menu (Settings > Menu), Home is the menu: a box per module, and a group's pages once opened.
+ * Landing page for Staff and Super Admin; Management with the sidebar land on the Dashboard (User::homeRoute), and have
+ * Home too. With the box menu (Settings > Menu), Home is the menu: a box per module, and a group's pages once opened.
  */
 #[Layout('layouts.app')]
 #[Title('Home')]
 class Home extends Component
 {
-    /** Quick links to the main modules (placeholders until their pages exist). */
+    /** Quick links to the main modules (placeholders until their pages exist); each user sees the modules they open. */
     public array $modules = [
-        ['icon' => 'building', 'label' => 'Contractor', 'description' => 'Register and manage contractors.', 'route' => 'contractors.index'],
-        ['icon' => 'users', 'label' => 'Labour', 'description' => 'Labour records and placements.'],
-        ['icon' => 'arrow-left-right', 'label' => 'Local Transfer', 'description' => 'Transfer workers between contractors.', 'route' => 'local-transfers.index'],
-        ['icon' => 'id-card-lanyard', 'label' => 'VDR', 'description' => 'Visa with reference applications.'],
-        ['icon' => 'id-card', 'label' => 'G1G3', 'description' => 'G1G3 worker applications.'],
-        ['icon' => 'repeat-2', 'label' => 'Renewal', 'description' => 'Permit and pass renewals.'],
+        ['module' => 'contractor', 'icon' => 'building', 'label' => 'Contractor', 'description' => 'Register and manage contractors.', 'route' => 'contractors.index'],
+        ['module' => 'labour', 'icon' => 'users', 'label' => 'Labour', 'description' => 'Labour records and placements.'],
+        ['module' => 'local-transfer', 'icon' => 'handshake', 'label' => 'Local Transfer', 'description' => 'Transfer workers between contractors.', 'route' => 'local-transfers.index'],
+        ['module' => 'vdr', 'icon' => 'id-card-lanyard', 'label' => 'VDR', 'description' => 'Visa with reference applications.'],
+        ['module' => 'g1g3', 'icon' => 'id-card', 'label' => 'G1G3', 'description' => 'G1G3 worker applications.'],
+        ['module' => 'renewal', 'icon' => 'repeat-2', 'label' => 'Renewal', 'description' => 'Permit and pass renewals.'],
     ];
 
     /** Box menu: the group opened (Contractor, Labour), by its key in App\Support\Menu. */
     #[Url(except: '')]
     public string $group = '';
 
-    public function mount()
+    public function mount(): void
     {
-        if (auth()->user()->isManagement()) {
-            return $this->redirectRoute('dashboard', navigate: true);
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
         }
     }
 
@@ -49,6 +50,7 @@ class Home extends Component
 
         return view('livewire.home', [
             'boxes' => $boxes,
+            'quickLinks' => array_filter($this->modules, fn (array $module): bool => $user->canOpen($module['module'])),
             // Live counts: badges on a group's boxes (Contractor, Labour); on the top-level boxes, one line under the greeting
             'alerts' => $opened ? MenuAlerts::for($user) : [],
             'summary' => $boxes && ! $opened ? MenuAlerts::summary($user) : [],

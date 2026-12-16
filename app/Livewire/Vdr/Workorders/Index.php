@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Vdr\Workorders;
 
+use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\VdrFigures;
 use App\Models\VdrBatch;
 use App\Models\VdrWorkorder;
@@ -24,6 +25,7 @@ use Livewire\WithPagination;
 #[Title('All VDRs')]
 class Index extends Component
 {
+    use SavesViews;
     use VdrFigures;
     use WithPagination;
 
@@ -105,6 +107,18 @@ class Index extends Component
     {
         $this->reset(...self::FILTERS);
         $this->resetPage();
+    }
+
+    /** @return list<string> the tab (worker type) and its filters */
+    protected function savedViewFields(): array
+    {
+        return ['workerType', ...self::FILTERS];
+    }
+
+    /** Filters set in the Filters popover (for its badge). */
+    public function advancedFilterCount(): int
+    {
+        return count(array_filter([$this->waiting, $this->dueBack]));
     }
 
     public function hasFilters(): bool

@@ -10,7 +10,7 @@
 
     <div>
         <flux:heading size="xl" level="1">New local transfer</flux:heading>
-        <flux:subheading>Move workers from one contractor to another, or return them to CLAB. Management approve the transfer before the handover.</flux:subheading>
+        <flux:subheading>Move workers from one contractor to another, or return them to CLAB. HOU Operation verify it and the CEO approves it before the handover.</flux:subheading>
     </div>
 
     <form wire:submit="submit" class="application-form">

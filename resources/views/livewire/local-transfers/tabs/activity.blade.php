@@ -16,7 +16,7 @@
         </flux:select>
 
         @if ($activitySearch !== '' || $event !== '')
-            <flux:button variant="ghost" icon="x" wire:click="clearFilters('activityPage')">Clear filters</flux:button>
+            <flux:button variant="filled" icon="x" wire:click="clearFilters('activityPage')">Clear filters</flux:button>
         @endif
     </div>
 </div>

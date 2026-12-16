@@ -27,6 +27,7 @@ trait KeepsVdrLog
 
     public function startLog(): void
     {
+        $this->refuseIfLogLocked();
         $this->reset('logRemarks');
         $this->resetValidation();
         Flux::modal('tracking-log-new')->show();
@@ -34,6 +35,7 @@ trait KeepsVdrLog
 
     public function addLog(): void
     {
+        $this->refuseIfLogLocked();
         $this->validate(['logRemarks' => ['required', 'string', 'max:1000']], [], ['logRemarks' => 'remarks']);
 
         $owner = $this->logOwner();
@@ -53,6 +55,7 @@ trait KeepsVdrLog
 
     public function startComplete(int $logId): void
     {
+        $this->refuseIfLogLocked();
         abort_unless($this->ownLogs()->findOrFail($logId)->isOpen(), 400);
 
         $this->completingLogId = $logId;
@@ -65,6 +68,7 @@ trait KeepsVdrLog
     /** Mark a note done: what was done about it, by whom (whoever marks it) and when. */
     public function completeLog(): void
     {
+        $this->refuseIfLogLocked();
         $log = $this->ownLogs()->findOrFail($this->completingLogId);
         abort_unless($log->isOpen(), 400);
 
@@ -85,5 +89,14 @@ trait KeepsVdrLog
     private function ownLogs(): HasMany
     {
         return $this->logOwner()->logs();
+    }
+
+    /** A batch marked as done is locked: no more notes (CanBeMarkedDone). */
+    private function refuseIfLogLocked(): void
+    {
+        $owner = $this->logOwner();
+        if ($owner instanceof VdrBatch) {
+            $owner->ensureNotDone();
+        }
     }
 }

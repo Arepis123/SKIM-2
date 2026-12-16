@@ -30,7 +30,7 @@
                 <flux:button variant="primary" size="sm" icon:trailing="chevron-down">Actions</flux:button>
                 <flux:menu>
                     <flux:menu.item icon="download" wire:click="exportWorkers">Export</flux:menu.item>
-                    @if (! $standalone && auth()->user()->can('staff'))
+                    @if (! $standalone)
                         <flux:menu.item icon="external-link" :href="route('contractors.workers', $contractor)" target="_blank">Open in new tab</flux:menu.item>
                     @endif
                 </flux:menu>

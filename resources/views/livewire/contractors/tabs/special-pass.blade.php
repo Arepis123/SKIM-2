@@ -19,7 +19,7 @@
             </flux:text>
         </div>
 
-        @can('staff')
+        @can('edit-module', 'contractor')
             <flux:button size="sm" variant="primary" icon="plus" :href="route('contractors.special-passes.create', $contractor)" wire:navigate>
                 New application
             </flux:button>
@@ -60,18 +60,20 @@
                             <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $application->reference_no }}" />
                             <flux:menu>
                                 <flux:menu.item icon="eye" wire:click="viewApplication({{ $application->id }})">View workers</flux:menu.item>
-                                @if (! $application->cancelled && auth()->user()->can('staff'))
+                                @if (! $application->cancelled)
                                     <flux:menu.item icon="printer" :href="route('special-passes.warning-letter', $application)" target="_blank">Print warning letter</flux:menu.item>
                                 @endif
 
-                                {{-- Management approve in SKIM; the CEO's signed letter then issues the passes --}}
-                                @if ($status === 'awaiting_letter' && auth()->user()->can('staff'))
-                                    <flux:menu.item icon="upload" wire:click="startApprovalLetter({{ $application->id }})">Upload approval letter</flux:menu.item>
+                                {{-- The CEO approves in SKIM; the CEO's signed letter then issues the passes --}}
+                                @if ($status === 'awaiting_letter')
+                                    @can('edit-module', 'contractor')
+                                        <flux:menu.item icon="upload" wire:click="startApprovalLetter({{ $application->id }})">Upload approval letter</flux:menu.item>
+                                    @endcan
                                 @elseif ($application->hasApprovalLetter())
                                     <flux:menu.item icon="file-text" :href="route('special-passes.approval-letter', $application)" target="_blank">View approval letter</flux:menu.item>
                                 @endif
 
-                                @if ($application->isOpen() && auth()->user()->can('staff'))
+                                @if ($application->isOpen() && auth()->user()->can('edit-module', 'contractor'))
                                     <flux:menu.separator />
                                     <flux:menu.item icon="x" variant="danger" wire:click="cancelApplication({{ $application->id }})" wire:confirm="Cancel application {{ $application->reference_no }}? All its passes will be cancelled.">
                                         {{ in_array($status, ['pending', 'awaiting_letter'], true) ? 'Withdraw application' : 'Cancel passes' }}
@@ -139,11 +141,13 @@
 
         <x-approval-callout :request="$viewing->approvalRequest" :next="$viewing->status() === 'awaiting_letter'" />
 
-        @if (! $viewing->cancelled && auth()->user()->can('staff'))
+        @if (! $viewing->cancelled)
             <div class="flyout-actions">
                 <flux:button size="sm" icon="printer" :href="route('special-passes.warning-letter', $viewing)" target="_blank">Print warning letter</flux:button>
                 @if ($viewing->status() === 'awaiting_letter')
-                    <flux:button size="sm" variant="primary" icon="upload" wire:click="startApprovalLetter({{ $viewing->id }})">Upload approval letter</flux:button>
+                    @can('edit-module', 'contractor')
+                        <flux:button size="sm" variant="primary" icon="upload" wire:click="startApprovalLetter({{ $viewing->id }})">Upload approval letter</flux:button>
+                    @endcan
                 @endif
             </div>
         @endif
@@ -174,7 +178,6 @@
     @endif
 </flux:modal>
 
-@can('staff')
 {{-- Upload approval letter (from CLAB's CEO) --}}
 <flux:modal name="approval-letter" class="save-view-modal">
     @php $approving = $this->approvingApplicationModel; @endphp
@@ -211,4 +214,3 @@
         </div>
     </form>
 </flux:modal>
-@endcan

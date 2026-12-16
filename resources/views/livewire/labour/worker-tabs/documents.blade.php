@@ -24,10 +24,8 @@
                 </flux:select>
             </div>
 
-            @can('staff')
-                <flux:modal.trigger name="upload-documents">
-                    <flux:button variant="primary" size="sm" icon="upload">Upload</flux:button>
-                </flux:modal.trigger>
+            @can('edit-module', 'labour')
+                <flux:button variant="primary" size="sm" icon="upload" :href="route('labour.workers.upload-documents', $worker)" wire:navigate>Upload</flux:button>
             @endcan
         </div>
     </div>
@@ -65,7 +63,7 @@
                                 <flux:button variant="ghost" size="sm" icon="download" inset="top bottom" disabled aria-label="Download {{ $document->file_name }}" />
                             </flux:tooltip>
                         @endif
-                        @can('staff')
+                        @can('edit-module', 'labour')
                             <flux:button variant="ghost" size="sm" icon="trash" inset="top bottom" wire:click="confirmDelete({{ $document->id }})" aria-label="Delete {{ $document->file_name }}" />
                         @endcan
                     </flux:table.cell>
@@ -79,9 +77,7 @@
                                 <flux:button size="sm" wire:click="$set('docType', '')">Show all types</flux:button>
                             @else
                                 <flux:heading>No documents yet</flux:heading>
-                                @can('staff')
-                                    <flux:text>Upload the passport, work permit, contract and other documents for this worker.</flux:text>
-                                @endcan
+                                <flux:text>Upload the passport, work permit, contract and other documents for this worker.</flux:text>
                             @endif
                         </div>
                     </flux:table.cell>
@@ -90,101 +86,6 @@
         </flux:table.rows>
     </flux:table>
 </flux:card>
-
-@can('staff')
-{{-- Upload several documents at once (the legacy "Attach Multiple Files") --}}
-<flux:modal name="upload-documents" class="w-full max-w-4xl" wire:close="resetUploads">
-    <form wire:submit="uploadDocuments" class="modal-form">
-        <div>
-            <flux:heading size="lg">Upload documents</flux:heading>
-            <flux:text class="card-header-text">
-                For {{ $worker->name }} · {{ $worker->passport_no }} · {{ $worker->nationality }}. Each file is kept as the next version of its type and renamed, e.g. {{ $worker->passport_no }}-PLKS-{{ ($counts['permit'] ?? 0) + 1 }}.pdf.
-                A new work permit (PLKS) or passport also becomes the worker's current permit no. or passport no.; the previous passport no. is kept as the old passport no.
-            </flux:text>
-        </div>
-
-        <div>
-            <flux:file-upload wire:model="incoming" multiple accept=".pdf,.jpg,.jpeg,.png,.webp">
-                <flux:file-upload.dropzone heading="Drop files or click to browse" text="PDF, JPG or PNG, up to 10 MB each and {{ \App\Livewire\Labour\WorkerDetails::MAX_UPLOADS }} files at a time" inline with-progress />
-            </flux:file-upload>
-            <flux:error name="incoming" />
-            <flux:error name="incoming.*" />
-            <flux:error name="files" />
-        </div>
-
-        @if ($files)
-            <flux:table class="table-compact">
-                <flux:table.columns>
-                    <flux:table.column>File</flux:table.column>
-                    <flux:table.column>Type</flux:table.column>
-                    <flux:table.column>Document no.</flux:table.column>
-                    <flux:table.column>Description</flux:table.column>
-                    <flux:table.column><span class="sr-only">Remove</span></flux:table.column>
-                </flux:table.columns>
-
-                <flux:table.rows>
-                    @foreach ($files as $i => $file)
-                        @php $rowType = $uploads[$i]['type'] ?? ''; @endphp
-                        <flux:table.row :key="'upload-'.$i.'-'.$file->getFilename()">
-                            <flux:table.cell>
-                                <div class="max-w-48 truncate" title="{{ $file->getClientOriginalName() }}">
-                                    <flux:text variant="strong">{{ $file->getClientOriginalName() }}</flux:text>
-                                </div>
-                                <flux:text size="sm">{{ \Illuminate\Support\Number::fileSize($file->getSize()) }}</flux:text>
-                            </flux:table.cell>
-                            <flux:table.cell>
-                                <div class="w-48">
-                                    <flux:select wire:model.live="uploads.{{ $i }}.type" variant="listbox" size="sm">
-                                        @foreach ($types as $key => $meta)
-                                            <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
-                                        @endforeach
-                                    </flux:select>
-                                </div>
-                            </flux:table.cell>
-                            <flux:table.cell>
-                                <div class="w-52">
-                                    <flux:input wire:model="uploads.{{ $i }}.file_no" size="sm" :disabled="! isset(\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType])"
-                                        :placeholder="\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType] ?? 'Not applicable'" />
-                                    <flux:error name="uploads.{{ $i }}.file_no" />
-                                </div>
-                            </flux:table.cell>
-                            <flux:table.cell>
-                                <div class="w-56">
-                                    @if ($rowType === 'other')
-                                        {{-- Suggestions for Others; another document can still be typed --}}
-                                        <flux:autocomplete wire:model="uploads.{{ $i }}.description" size="sm" placeholder="Specify, e.g. Visa">
-                                            @foreach (\App\Models\WorkerDocument::OTHER_KINDS as $kind)
-                                                <flux:autocomplete.item>{{ $kind }}</flux:autocomplete.item>
-                                            @endforeach
-                                        </flux:autocomplete>
-                                    @else
-                                        <flux:input wire:model="uploads.{{ $i }}.description" size="sm" placeholder="Optional" />
-                                    @endif
-                                    <flux:error name="uploads.{{ $i }}.description" />
-                                </div>
-                            </flux:table.cell>
-                            <flux:table.cell align="end">
-                                <flux:button variant="ghost" size="sm" icon="x" inset="top bottom" wire:click="removeUpload({{ $i }})" aria-label="Remove {{ $file->getClientOriginalName() }}" />
-                            </flux:table.cell>
-                        </flux:table.row>
-                    @endforeach
-                </flux:table.rows>
-            </flux:table>
-        @endif
-
-        <div class="modal-actions">
-            @if ($files)
-                <flux:button variant="ghost" wire:click="resetUploads">Reset all</flux:button>
-            @endif
-            <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
-            </flux:modal.close>
-            <flux:button type="submit" variant="primary" :disabled="! $files">
-                Upload {{ count($files) ?: '' }} {{ Str::plural('document', count($files) ?: 2) }}
-            </flux:button>
-        </div>
-    </form>
-</flux:modal>
 
 {{-- Delete a document --}}
 <flux:modal name="delete-document" class="save-view-modal">
@@ -206,4 +107,3 @@
         </div>
     @endif
 </flux:modal>
-@endcan

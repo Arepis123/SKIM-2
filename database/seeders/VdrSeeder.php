@@ -17,6 +17,7 @@ use App\Models\Worker;
 use App\Notifications\ApprovalDecided;
 use App\Notifications\ApprovalRequested;
 use App\Notifications\VdrBatchNotice;
+use App\Support\OptionLists;
 use App\Support\OutsourceContract;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
@@ -207,10 +208,14 @@ class VdrSeeder extends Seeder
     /** @var list<array{quota: VdrQuota, left: int}> CLAB's quotas and the places each has left as batches go to FWCMS. */
     private array $clabQuotas = [];
 
+    /** @var list<string> Work trade codes from Configuration > Labour > Work trades. */
+    private array $tradeCodes = [];
+
     public function run(): void
     {
         mt_srand(1405);
         $this->now = now();
+        $this->tradeCodes = array_keys(OptionLists::codes('work-trades'));
         $requests = ApprovalRequest::where('subject_type', 'vdr_batch')->pluck('id');
         DB::table('notifications')->whereIn('data->approval_request_id', $requests)->delete();
         DB::table('notifications')->where('type', VdrBatchNotice::class)->delete();
@@ -223,7 +228,7 @@ class VdrSeeder extends Seeder
             DB::table($table)->delete();
         }
 
-        $this->holders = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position)->orderBy('id')->first())->all();
+        $this->holders = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, VdrBatch::MODULE)->orderBy('id')->first())->all();
         $this->ceo = User::approvers()->orderBy('id')->first();
         $this->anyStaff = User::where('role', User::ROLE_STAFF)->orderBy('id')->first();
 
@@ -937,7 +942,7 @@ class VdrSeeder extends Seeder
         }
 
         Carbon::setTestNow($at);
-        $users = User::inPosition($position)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
+        $users = User::inPosition($position, VdrBatch::MODULE)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
         foreach ($users as $user) {
             $user->notify(new VdrBatchNotice($batch, $title, $text, $color));
         }
@@ -1064,7 +1069,7 @@ class VdrSeeder extends Seeder
             'next_of_kin_name' => $this->pick(WorkerProfileSeeder::KIN[$country]).' '.Str::afterLast($name, ' '),
             'next_of_kin_relationship' => $this->pick(WorkerProfileSeeder::RELATIONSHIPS),
             'recruiter_id' => Recruiter::named($this->pick(self::RECRUITERS[$country]), $country)->id,
-            'trade' => $this->chance(55) ? 'GW' : $this->pick(array_keys(Worker::WORK_TRADES)),
+            'trade' => $this->chance(55) ? 'GW' : $this->pick($this->tradeCodes),
             'salary' => $this->pick([1700, 1700, 1800, 1900, 2000]),
             'received_at' => $receivedAt,
         ]);

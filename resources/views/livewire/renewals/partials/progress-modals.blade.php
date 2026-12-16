@@ -22,60 +22,6 @@
     @endif
 </flux:modal>
 
-{{-- Submitted: JIM's result for each worker --}}
-<flux:modal name="renewal-jim-result" class="picker-modal">
-    @if ($renewal->status === 'submitted')
-        <form wire:submit="recordJimResult" class="modal-form">
-            <div>
-                <flux:heading size="lg">Record JIM result for renewal {{ $renewal->workorder_no }}</flux:heading>
-                <flux:text class="card-header-text">For each worker, the new permit date, or that JIM did not renew it. A renewed permit{{ $workers->whereNotNull('new_passport_no')->isNotEmpty() ? ' and the new passport' : '' }} is saved on the worker's record.</flux:text>
-            </div>
-
-            <div class="modal-fields">
-                <flux:date-picker wire:model="actionDate" label="Date received from JIM" :max="today()->toDateString()" :min="$renewal->jim_submitted_at?->toDateString()" />
-                <flux:input wire:model="actionNote" label="Ref. no." badge="Optional" />
-            </div>
-
-            <div class="worker-entries">
-                @foreach ($workers as $worker)
-                    <div class="worker-entry" wire:key="result-{{ $worker->id }}">
-                        <div class="worker-entry-name">
-                            <flux:text variant="strong">{{ $worker->name }}</flux:text>
-                            <flux:text size="sm">{{ $worker->new_passport_no ?? $worker->passport_no }} · last permit date {{ $worker->permit_expires_at?->format('d M Y') ?? 'not on record' }}</flux:text>
-                        </div>
-                        <div class="worker-entry-fields">
-                            <div>
-                                <flux:select wire:model.live="outcomes.{{ $worker->id }}" :aria-label="'JIM result for '.$worker->name">
-                                    @foreach (\App\Models\PermitRenewalWorker::OUTCOMES as $key => $outcome)
-                                        <flux:select.option :value="$key">{{ $outcome['label'] }}</flux:select.option>
-                                    @endforeach
-                                </flux:select>
-                                <flux:error name="outcomes.{{ $worker->id }}" />
-                            </div>
-                            <div>
-                                @if (($outcomes[$worker->id] ?? 'renewed') === 'renewed')
-                                    <flux:date-picker wire:model="permitExpiry.{{ $worker->id }}" :aria-label="'New permit date for '.$worker->name" />
-                                    <flux:error name="permitExpiry.{{ $worker->id }}" />
-                                @else
-                                    <flux:input wire:model="outcomeNotes.{{ $worker->id }}" placeholder="Why it was not renewed" :aria-label="'Why the permit of '.$worker->name.' was not renewed'" />
-                                    <flux:error name="outcomeNotes.{{ $worker->id }}" />
-                                @endif
-                            </div>
-                        </div>
-                    </div>
-                @endforeach
-            </div>
-
-            <div class="modal-actions">
-                <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
-                </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="stamp">Record JIM result</flux:button>
-            </div>
-        </form>
-    @endif
-</flux:modal>
-
 {{-- Received from JIM: the CIDB temporary pass (TP CIDB), from CIDB CIMS once the green card renewal is paid --}}
 <flux:modal name="renewal-tp" class="save-view-modal">
     @if ($renewal->status === 'jim_received')

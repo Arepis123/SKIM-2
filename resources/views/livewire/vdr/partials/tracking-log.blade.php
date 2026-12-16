@@ -1,11 +1,15 @@
-{{-- Tracking log (KeepsVdrLog, KeepsRenewalLog): what happened, and notes to follow up. Needs $logs (newest first) and $what ("workorder", "batch" or "renewal"). --}}
+{{-- Tracking log (KeepsVdrLog, KeepsRenewalLog): what happened, and notes to follow up. Needs $logs (newest first) and $what ("workorder", "batch" or "renewal").
+     $locked: marked as done (CanBeMarkedDone), so no more notes; nor for those with the module view only (Super Admin > Users). --}}
+@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', $what === 'renewal' ? 'renewal' : 'vdr'); @endphp
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
             <flux:heading>Tracking log</flux:heading>
             <flux:text class="card-header-text">What happened to this {{ $what }}, and notes to follow up. Mark a note done once it has been acted on.</flux:text>
         </div>
-        <flux:button size="sm" icon="plus" wire:click="startLog">New log</flux:button>
+        @unless ($locked)
+            <flux:button size="sm" icon="plus" wire:click="startLog">New log</flux:button>
+        @endunless
     </div>
 
     <flux:table bleed container:class="directors-table" class="table-compact">
@@ -36,7 +40,7 @@
                     <flux:table.cell>{{ $log->action_by ?? '—' }}</flux:table.cell>
                     <flux:table.cell>{{ $log->completed_at?->format('d M Y') ?? '—' }}</flux:table.cell>
                     <flux:table.cell align="end">
-                        @if ($log->isOpen())
+                        @if ($log->isOpen() && ! $locked)
                             <flux:button size="xs" icon="check" inset="top bottom" wire:click="startComplete({{ $log->id }})">Mark done</flux:button>
                         @endif
                     </flux:table.cell>

@@ -21,12 +21,12 @@
             Of {{ $count($stats['total'], 'registered contractor') }}
         </x-stat>
 
-        <x-stat label="Workers placed" icon="users" color="blue" :value="number_format($stats['workers'])" :href="route('labour.workers', ['status' => 'active'])">
-            Active, with {{ $count($stats['employers'], 'contractor') }}
+        <x-stat label="Active workers" icon="users" color="blue" :value="number_format($stats['workers'])" :href="route('labour.workers', ['status' => 'active'])">
+            With {{ $count($stats['employers'], 'contractor') }}
         </x-stat>
 
-        <x-stat label="Pending approval" icon="clock" color="amber" :value="number_format($stats['pending'])" :href="route('contractors.index', ['status' => 'pending'])">
-            New registrations waiting
+        <x-stat label="Suspended" icon="circle-x" color="amber" :value="number_format($stats['suspended'])" :href="route('contractors.index', ['status' => 'suspended'])">
+            {{ number_format($stats['suspended_for_permits']) }} for expired worker permits
         </x-stat>
 
         <x-stat label="Expiring in 60 days" icon="triangle-exclamation-point" color="violet" :value="number_format($stats['expiring'])" :tone="$stats['expiring'] ? 'soon' : null" :href="route('contractors.index', ['expiring' => 1])">
@@ -38,12 +38,16 @@
         <flux:card size="sm" class="flex flex-col gap-3">
             <flux:heading>Status</flux:heading>
             <div>
-                <flux:text size="sm">Registration</flux:text>
+                <flux:text size="sm">Contractor status</flux:text>
                 <x-breakdown :rows="$this->statusRows" />
             </div>
             <div>
                 <flux:text size="sm">CLAB membership</flux:text>
                 <x-breakdown :rows="$this->membershipRows" />
+            </div>
+            <div>
+                <flux:text size="sm">CIDB membership</flux:text>
+                <x-breakdown :rows="$this->cidbRows" />
             </div>
         </flux:card>
 

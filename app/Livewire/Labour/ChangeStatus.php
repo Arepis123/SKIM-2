@@ -2,16 +2,22 @@
 
 namespace App\Livewire\Labour;
 
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\PoliceReport;
 use App\Models\Worker;
+use App\Models\WorkerStatusChange;
+use App\Support\OptionLists;
 use App\Support\SpreadsheetReader;
 use Flux\Flux;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
@@ -19,18 +25,19 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Labour > Change Status: change many workers' substatus at once (status follows the substatus).
+ * Labour > Change Status: change many workers' substatus at once (status follows the substatus). It opens on
+ * History, every worker's status changes, whoever made them, newest first, as Contractor > Change Status does.
  * Same two steps as Contractor > Change Status: pick the changes (tick workers or import a file),
  * then review every row; only rows without a problem are applied.
  *
- * Cancel Permit may come from CLAB's police report (PoliceReport) for workers it can't trace, usually two months
+ * Runaway may come from CLAB's police report (PoliceReport) for workers it can't trace, usually two months
  * after their permit expired ("Police report due" lists them), but not always: staff tick "From a police report"
- * when it does. The report is then uploaded once, and each worker set to Cancel Permit gets a link to it in their
+ * when it does. The report is then uploaded once, and each worker set to Runaway gets a link to it in their
  * documents.
  */
 #[Layout('layouts.app')]
 #[Title('Change worker status')]
-class ChangeStatus extends Component
+class ChangeStatus extends Component implements ViewOnlyInModule
 {
     use WithFileUploads;
     use WithPagination;
@@ -47,7 +54,22 @@ class ChangeStatus extends Component
         'reportFile' => 'police report', 'reportNo' => 'report no.', 'reportDate' => 'report date', 'reportStation' => 'police station',
     ];
 
-    public string $mode = 'select';
+    private const MODES = ['history', 'select', 'import'];
+
+    /** History's sortable columns => what each sorts by. */
+    private const HISTORY_SORTS = [
+        'date' => 'worker_status_changes.changed_at',
+        'passport' => 'workers.passport_no',
+        'worker' => 'workers.name',
+        'from' => 'worker_status_changes.from_substatus',
+        'to' => 'worker_status_changes.to_substatus',
+        'reason' => 'worker_status_changes.reason',
+        'changed_by' => 'worker_status_changes.changed_by',
+    ];
+
+    /** The tab: history, select or import. */
+    #[Url(except: 'history')]
+    public string $mode = 'history';
 
     /** "Select workers" */
     public string $search = '';
@@ -67,10 +89,10 @@ class ChangeStatus extends Component
     /** "Import file" */
     public $file;
 
-    /** Ticked when the change to Cancel Permit comes from a police report: the report is then needed. */
+    /** Ticked when the change to Runaway comes from a police report: the report is then needed. */
     public bool $fromPoliceReport = false;
 
-    /** The police report, for workers set to Cancel Permit: its file, no., date and the station it was lodged at. */
+    /** The police report, for workers set to Runaway: its file, no., date and the station it was lodged at. */
     public $reportFile;
 
     public string $reportNo = '';
@@ -84,11 +106,46 @@ class ChangeStatus extends Component
 
     public bool $applied = false;
 
+    /** "History" */
+    public string $historySearch = '';
+
+    public string $historySubstatus = '';
+
+    public string $historySortBy = 'date';
+
+    public string $historySortDirection = 'desc';
+
+    /** @var ?list<string> See substatusChoices(). Private, so it's read again on every request. */
+    private ?array $substatusChoices = null;
+
+    public function viewOnlyModule(): string
+    {
+        return 'labour';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['sortHistory', 'clearHistoryFilters', 'gotoPage', 'nextPage', 'previousPage', 'setPage'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['historySearch', 'historySubstatus'];
+    }
+
     /** "Change status" from All labours arrives with ?worker=ID ticked. */
     public function mount(): void
     {
+        // View only: History alone
+        if (! in_array($this->mode, self::MODES, true) || ! auth()->user()->canEdit($this->viewOnlyModule())) {
+            $this->mode = 'history';
+
+            return;
+        }
+
         if ($id = (int) request()->query('worker')) {
             if ($worker = Worker::find($id)) {
+                $this->mode = 'select';
                 $this->selected = [$worker->id];
                 $this->search = $worker->passport_no;
             }
@@ -110,7 +167,67 @@ class ChangeStatus extends Component
         $this->resetPage();
     }
 
-    /** A police report only goes with Cancel Permit. */
+    public function updatedHistorySearch(): void
+    {
+        $this->resetPage('historyPage');
+    }
+
+    public function updatedHistorySubstatus(): void
+    {
+        $this->resetPage('historyPage');
+    }
+
+    public function clearHistoryFilters(): void
+    {
+        $this->reset('historySearch', 'historySubstatus');
+        $this->resetPage('historyPage');
+    }
+
+    /** Sort History by $column (a HISTORY_SORTS key): again to reverse it. */
+    public function sortHistory(string $column): void
+    {
+        if (! array_key_exists($column, self::HISTORY_SORTS)) {
+            return;
+        }
+
+        if ($this->historySortBy === $column) {
+            $this->historySortDirection = $this->historySortDirection === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->historySortBy = $column;
+            $this->historySortDirection = 'asc';
+        }
+
+        $this->resetPage('historyPage');
+    }
+
+    /**
+     * Every worker's status changes, newest first unless sorted otherwise: by passport no., worker, reason or who
+     * made it, and the substatus it went to.
+     */
+    #[Computed]
+    public function history(): LengthAwarePaginator
+    {
+        $term = trim($this->historySearch);
+        $like = '%'.$term.'%';
+        $column = self::HISTORY_SORTS[$this->historySortBy] ?? self::HISTORY_SORTS['date'];
+
+        return WorkerStatusChange::query()
+            ->select('worker_status_changes.*')
+            ->leftJoin('workers', 'workers.id', '=', 'worker_status_changes.worker_id')
+            ->with('worker:id,name,passport_no')
+            ->when($term !== '', fn (Builder $q) => $q->where(fn (Builder $q) => $q
+                ->where('worker_status_changes.reason', 'like', $like)
+                ->orWhere('worker_status_changes.changed_by', 'like', $like)
+                ->orWhere('workers.passport_no', 'like', $like)
+                ->orWhere('workers.name', 'like', $like)))
+            ->when(in_array($this->historySubstatus, OptionLists::filterValues('substatuses'), true), fn (Builder $q) => $q->where('worker_status_changes.to_substatus', $this->historySubstatus))
+            ->orderBy($column, $this->historySortDirection === 'asc' ? 'asc' : 'desc')
+            ->orderByDesc('worker_status_changes.changed_at')
+            ->orderByDesc('worker_status_changes.id')
+            ->paginate(15, pageName: 'historyPage');
+    }
+
+    /** A police report only goes with Runaway. */
     public function updatedNewSubstatus(): void
     {
         if ($this->newSubstatus !== Worker::POLICE_REPORT_SUBSTATUS) {
@@ -165,7 +282,7 @@ class ChangeStatus extends Component
         $this->updatedNewSubstatus();
         $this->validate([
             'selected' => ['required', 'array', 'max:'.self::MAX_ROWS],
-            'newSubstatus' => ['required', Rule::in(Worker::SUBSTATUSES)],
+            'newSubstatus' => ['required', Rule::in($this->substatusChoices())],
             'reason' => ['required', 'string', 'max:500'],
         ] + ($this->fromPoliceReport ? $this->policeReportRules() : []), [
             'selected.required' => 'Tick at least one worker.',
@@ -234,12 +351,12 @@ class ChangeStatus extends Component
             $rows[] = $row;
         }
 
-        // From a police report: it goes to the workers the file sets to Cancel Permit
+        // From a police report: it goes to the workers the file sets to Runaway
         if ($this->fromPoliceReport) {
             $this->validate($this->policeReportRules(), self::POLICE_REPORT_MESSAGES, self::POLICE_REPORT_ATTRIBUTES);
 
             if (! collect($rows)->contains(fn (array $row) => ! $row['problem'] && $row['to'] === Worker::POLICE_REPORT_SUBSTATUS)) {
-                $this->addError('fromPoliceReport', 'No row sets a worker to Cancel Permit, so the police report would go to no one. Untick "From a police report", or check the file.');
+                $this->addError('fromPoliceReport', 'No row sets a worker to Runaway, so the police report would go to no one. Untick "From a police report", or check the file.');
 
                 return;
             }
@@ -259,7 +376,7 @@ class ChangeStatus extends Component
         ];
     }
 
-    /** From a police report: how many of the rows ready to apply set a worker to Cancel Permit (each gets the report). */
+    /** From a police report: how many of the rows ready to apply set a worker to Runaway (each gets the report). */
     #[Computed]
     public function reportCount(): int
     {
@@ -323,10 +440,20 @@ class ChangeStatus extends Component
         return $columns;
     }
 
-    /** "RUNAWAY", "runaway" or "Runaway" => "Runaway"; anything else => null. */
+    /**
+     * The substatuses staff may choose (Configuration > Labour > Substatuses, hidden ones left out), read once a request.
+     *
+     * @return list<string>
+     */
+    private function substatusChoices(): array
+    {
+        return $this->substatusChoices ??= OptionLists::values('substatuses');
+    }
+
+    /** "RUNAWAY", "runaway" or "Runaway" => "Runaway"; anything else (a hidden substatus too) => null. */
     private function substatusFor(string $value): ?string
     {
-        foreach (Worker::SUBSTATUSES as $substatus) {
+        foreach ($this->substatusChoices() as $substatus) {
             if (strcasecmp(Str::squish($value), $substatus) === 0) {
                 return $substatus;
             }
@@ -343,7 +470,7 @@ class ChangeStatus extends Component
 
     /**
      * Apply every row without a problem, re-checking each one in case it changed since the review. The police report
-     * is kept once, and linked to each worker set to Cancel Permit.
+     * is kept once, and linked to each worker set to Runaway.
      */
     public function applyChanges(): void
     {
@@ -362,8 +489,13 @@ class ChangeStatus extends Component
                 }
 
                 $worker = Worker::find($row['worker_id']);
-                if (! $worker || ($problem = $worker->substatusChangeProblem($row['to']))) {
-                    $this->rows[$i]['problem'] = $problem ?? 'Worker no longer exists.';
+                $problem = match (true) {
+                    ! $worker => 'Worker no longer exists.',
+                    ! in_array($row['to'], $this->substatusChoices(), true) => "{$row['to']} is no longer a substatus to choose.",
+                    default => $worker->substatusChangeProblem($row['to']),
+                };
+                if ($problem) {
+                    $this->rows[$i]['problem'] = $problem;
                     $this->rows[$i]['result'] = 'skipped';
 
                     continue;
@@ -404,7 +536,7 @@ class ChangeStatus extends Component
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, ['Passport no.', 'Worker name', 'Substatus', 'Reason'], escape: '');
             fputcsv($out, ['A1234567', 'Budi Santoso', 'Runaway', 'Did not report to site since 1 Dec.'], escape: '');
-            fputcsv($out, ['B7654321', 'Agus Wijaya', 'Cancel Permit', 'Permit expired over 2 months; police report lodged.'], escape: '');
+            fputcsv($out, ['B7654321', 'Agus Wijaya', 'Runaway', 'Permit expired over 2 months; police report lodged.'], escape: '');
             fclose($out);
         }, 'worker-status-template.csv', ['Content-Type' => 'text/csv']);
     }

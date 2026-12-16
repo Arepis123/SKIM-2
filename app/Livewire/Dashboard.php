@@ -10,6 +10,7 @@ use App\Models\VdrBatchWorker;
 use App\Models\Worker;
 use App\Support\Turnaround;
 use Carbon\CarbonInterface;
+use Flux\Flux;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
@@ -41,11 +42,18 @@ class Dashboard extends Component
     public const OPERATIONS = [
         'vdr' => ['model' => VdrBatch::class, 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'color' => 'teal', 'overdue_after' => 90],
         'renewal' => ['model' => PermitRenewal::class, 'label' => 'Permit renewal', 'icon' => 'repeat-2', 'color' => 'blue', 'overdue_after' => 45],
-        'transfer' => ['model' => LocalTransfer::class, 'label' => 'Local transfer', 'icon' => 'arrow-left-right', 'color' => 'amber', 'overdue_after' => 10],
+        'transfer' => ['model' => LocalTransfer::class, 'label' => 'Local transfer', 'icon' => 'handshake', 'color' => 'amber', 'overdue_after' => 10],
     ];
 
     #[Url(except: '30d')]
     public string $range = '30d';
+
+    public function mount(): void
+    {
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
+        }
+    }
 
     public function updatedRange(): void
     {
@@ -220,7 +228,6 @@ class Dashboard extends Component
             ['label' => 'Worker passports expiring in 30 days', 'count' => Worker::where('status', 'active')->whereBetween('passport_expires_at', [today()->toDateString(), $in30])->count(), 'color' => 'amber'],
             ['label' => 'CLAB memberships expiring in 30 days', 'count' => Contractor::whereBetween('membership_expires_at', [today()->toDateString(), $in30])->count(), 'color' => 'amber'],
             ['label' => 'CIDB registrations expiring in 30 days', 'count' => Contractor::whereBetween('cidb_expires_at', [today()->toDateString(), $in30])->count(), 'color' => 'amber'],
-            ['label' => 'Contractor registrations pending approval', 'count' => Contractor::where('status', 'pending')->count(), 'color' => 'zinc'],
         ];
     }
 

@@ -2,13 +2,16 @@
 
 namespace App\Livewire\Contractors;
 
+use App\Livewire\Concerns\ListsWorkers;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Mail\MembershipRenewalReminder;
+use App\Models\ActivityLog;
 use App\Models\Contractor;
 use App\Models\ContractorDocument;
 use App\Models\RecentView;
 use App\Models\SpecialPassApplication;
-use Illuminate\Support\Carbon;
 use Flux\Flux;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -17,16 +20,14 @@ use Livewire\Attributes\Layout;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithFileUploads;
-use App\Livewire\Concerns\ListsWorkers;
-use App\Livewire\Concerns\ViewOnlyForManagement;
 use Livewire\WithPagination;
 
-/** Contractor details. Management may open it from search, view only (confirmed by CLAB, 7 Dec 2026). */
+/** Contractor details, for those who open Contractor (Super Admin > Users). */
 #[Layout('layouts.app')]
-class Show extends Component implements ViewOnlyForManagement
+class Show extends Component implements ViewOnlyInModule
 {
-    use WithFileUploads;
     use ListsWorkers;
+    use WithFileUploads;
     use WithPagination;
 
     private const TABS = ['overview', 'membership', 'status', 'special-pass', 'workers', 'documents'];
@@ -53,6 +54,21 @@ class Show extends Component implements ViewOnlyForManagement
 
     public string $documentType = '';
 
+    public function viewOnlyModule(): string
+    {
+        return 'contractor';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['viewApplication', 'downloadDocument', 'sortWorkers', 'exportWorkers', 'gotoPage', 'nextPage', 'previousPage', 'setPage'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return ['tab', 'workerSearch'];
+    }
+
     public function mount(Contractor $contractor): void
     {
         $this->contractor = $contractor;
@@ -74,16 +90,6 @@ class Show extends Component implements ViewOnlyForManagement
         }
     }
 
-    public function viewOnlyActions(): array
-    {
-        return ['viewApplication', 'downloadDocument', 'sortWorkers', 'exportWorkers', 'gotoPage', 'nextPage', 'previousPage', 'setPage'];
-    }
-
-    public function viewOnlyProperties(): array
-    {
-        return ['tab', 'workerSearch'];
-    }
-
     public function viewApplication(int $id): void
     {
         $this->viewingApplication = $this->contractor->specialPassApplications()->findOrFail($id)->id;
@@ -94,7 +100,7 @@ class Show extends Component implements ViewOnlyForManagement
     public function sendRenewalEmail(): void
     {
         $c = $this->contractor;
-        abort_if($c->membership_status === 'pending' || ! $c->email || ! $c->membership_expires_at, 403);
+        abort_if(! $c->email || ! $c->membership_expires_at, 403);
 
         Mail::to($c->email)->send(new MembershipRenewalReminder($c));
 
@@ -213,6 +219,7 @@ class Show extends Component implements ViewOnlyForManagement
 
         // Prototype sample documents have no file behind them.
         abort_unless($document->path && Storage::exists($document->path), 404);
+        ActivityLog::recordDownload('downloaded', "Document: {$document->file_name}", $this->contractor);
 
         return Storage::download($document->path, $document->file_name);
     }
@@ -262,7 +269,7 @@ class Show extends Component implements ViewOnlyForManagement
             $events[] = ['date' => $application->applied_at, 'icon' => 'id-card-lanyard', 'title' => 'Special pass applied', 'text' => "{$application->reference_no} for {$workers}."];
 
             if ($application->approved_at) {
-                $events[] = ['date' => $application->approved_at, 'icon' => 'check', 'title' => 'Special pass approved', 'text' => "{$application->reference_no}, valid for ".\App\Models\SpecialPassApplication::VALID_DAYS.' days.'];
+                $events[] = ['date' => $application->approved_at, 'icon' => 'check', 'title' => 'Special pass approved', 'text' => "{$application->reference_no}, valid for ".SpecialPassApplication::VALID_DAYS.' days.'];
             }
         }
 
@@ -278,7 +285,6 @@ class Show extends Component implements ViewOnlyForManagement
 
         return collect($events)->filter(fn ($e) => $e['date']->lte(today()))->sortByDesc('date')->values()->all();
     }
-
 
     public function render()
     {

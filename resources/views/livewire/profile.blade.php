@@ -1,4 +1,9 @@
 <div class="settings-page">
+    @if (auth()->user()->usesBoxMenu())
+        {{-- No sidebar with the box menu: the way back to Home --}}
+        <x-breadcrumbs :items="[['label' => 'Profile']]" />
+    @endif
+
     <flux:heading size="xl" level="1">Profile</flux:heading>
 
     <flux:separator variant="subtle" class="settings-divider" />

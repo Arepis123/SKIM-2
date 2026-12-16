@@ -17,10 +17,8 @@ class LeaveApplication extends Model
 {
     protected $guarded = [];
 
-    /** Leave rules and reasons confirmed by CLAB (6 Dec 2026); maximum raised from 30 to 60 days. */
+    /** Leave rules confirmed by CLAB (6 Dec 2026); maximum raised from 30 to 60 days. Reasons: Configuration > Labour > Leave reasons. */
     public const MAX_DAYS = 60;
-
-    public const REASONS = ['Annual home leave', 'Family emergency', 'Death in the family', 'Wedding', 'Medical treatment', 'Others'];
 
     /**
      * How the worker leaves Malaysia, and the exit points (airports, ferry terminals, land checkpoints)

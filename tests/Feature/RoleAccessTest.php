@@ -6,6 +6,8 @@ use App\Livewire\Auth\Login;
 use App\Models\Contractor;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -13,9 +15,10 @@ class RoleAccessTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function management(): User
+    /** @param  list<string>|null  $modules  those Super Admin ticked: none yet by default */
+    private function management(?array $modules = null): User
     {
-        return User::factory()->create(['name' => 'Management', 'role' => User::ROLE_MANAGEMENT, 'password' => 'password']);
+        return User::factory()->create(['name' => 'Management', 'role' => User::ROLE_MANAGEMENT, 'modules' => $modules, 'password' => 'password']);
     }
 
     private function staff(): User
@@ -48,19 +51,38 @@ class RoleAccessTest extends TestCase
             ->assertRedirect(route('home'));
     }
 
-    public function test_management_only_sees_the_dashboard_in_the_menu(): void
+    public function test_remember_me_keeps_staff_signed_in_for_seven_days(): void
+    {
+        $this->freezeTime();
+        $user = $this->staff();
+
+        Livewire::test(Login::class)
+            ->set('email', $user->email)->set('password', 'password')->set('remember', true)
+            ->call('login');
+
+        $cookie = Cookie::queued(Auth::guard()->getRecallerName());
+        $this->assertSame(now()->addDays(7)->getTimestamp(), $cookie->getExpiresTime());
+    }
+
+    public function test_management_have_the_dashboard_and_home_in_the_menu_with_only_the_modules_ticked(): void
     {
         $this->actingAs($this->management())->get('/dashboard')
             ->assertOk()
             ->assertSee(route('dashboard'), false)
-            ->assertDontSee('>Home<', false)
+            ->assertSee(route('home'), false)
             ->assertDontSee(route('contractors.index'), false)
-            ->assertDontSee(route('contractors.change-status'), false)
             ->assertDontSee('Local Transfer')
+            ->assertDontSee('Super Admin');
+
+        $this->actingAs($this->management(['contractor']))->get('/dashboard')
+            ->assertSee(route('dashboard'), false)
+            ->assertSee(route('contractors.index'), false)
+            ->assertSee(route('contractors.change-status'), false)
+            ->assertDontSee(route('labour.workers'), false)
             ->assertDontSee('Super Admin');
     }
 
-    public function test_management_cannot_open_staff_pages(): void
+    public function test_management_open_only_the_modules_ticked_and_use_them_as_staff_do(): void
     {
         $contractor = Contractor::create([
             'clab_id' => 'CLAB000001', 'registration_no' => 'CLAB-2026-00001', 'name' => 'Any Sdn. Bhd.', 'ssm_no' => '202001000001',
@@ -68,24 +90,24 @@ class RoleAccessTest extends TestCase
             'pic_name' => 'Ahmad Faizal', 'phone' => '012-345 6789', 'workers' => 0, 'status' => 'active',
             'membership_status' => 'active', 'membership_expires_at' => now()->addYear(), 'registered_at' => '2026-01-01',
         ]);
-        $this->actingAs($this->management());
+        $contractorPages = [route('contractors.index'), route('contractors.change-status'), route('contractors.dashboard'),
+            route('contractors.workers', $contractor), route('contractors.special-passes.create', $contractor), route('contractors.show', $contractor)];
 
-        foreach ([route('contractors.index'), route('contractors.change-status'), route('contractors.dashboard'), route('labour.dashboard'),
-            route('contractors.workers', $contractor), route('contractors.special-passes.create', $contractor)] as $url) {
+        // None ticked yet: the Dashboard, Home and their account.
+        $this->actingAs($this->management());
+        foreach ([...$contractorPages, route('labour.dashboard')] as $url) {
             $this->get($url)->assertForbidden();
         }
+        foreach (['/dashboard', '/home', route('profile'), route('settings')] as $url) {
+            $this->get($url)->assertOk();
+        }
 
-        // Contractor details opens, view only (found through search).
-        $this->get(route('contractors.show', $contractor))->assertOk()->assertSee('View only');
-
-        // Account pages stay open to everyone.
-        $this->get(route('profile'))->assertOk();
-        $this->get(route('settings'))->assertOk();
-    }
-
-    public function test_management_visiting_home_is_sent_to_dashboard(): void
-    {
-        $this->actingAs($this->management())->get('/home')->assertRedirect(route('dashboard'));
+        // Contractor ticked: its pages, in full, as staff have them; the rest stay closed.
+        $this->actingAs($this->management(['contractor']));
+        foreach ($contractorPages as $url) {
+            $this->get($url)->assertOk();
+        }
+        $this->get(route('labour.dashboard'))->assertForbidden();
     }
 
     public function test_staff_see_home_without_super_admin_menu(): void
@@ -137,9 +159,12 @@ class RoleAccessTest extends TestCase
             ->assertSee('Linked Bina Sdn. Bhd.')
             ->assertSee(route('contractors.show', $contractor), false);
 
+        // Management link to it only if they open Contractor
         $this->actingAs($this->management())->get('/dashboard')
             ->assertSee('Linked Bina Sdn. Bhd.')
-            ->assertSee(route('contractors.show', $contractor), false) // view only
+            ->assertDontSee(route('contractors.show', $contractor), false)
             ->assertDontSee('Super Admin');
+        $this->actingAs($this->management(['contractor']))->get('/dashboard')
+            ->assertSee(route('contractors.show', $contractor), false);
     }
 }

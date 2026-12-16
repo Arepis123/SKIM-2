@@ -11,7 +11,9 @@
             <flux:subheading>Bring in new foreign workers for contractors, within the quota the government approved for each workorder.</flux:subheading>
         </div>
 
-        <flux:button variant="primary" icon="plus" :href="route('vdr.workorders.create')" wire:navigate>New workorder</flux:button>
+        @can('edit-module', 'vdr')
+            <flux:button variant="primary" icon="plus" :href="route('vdr.workorders.create')" wire:navigate>New workorder</flux:button>
+        @endcan
     </div>
 
     @include('livewire.vdr.partials.stat-strip')
@@ -86,8 +88,27 @@
                 @endforeach
             </flux:select>
 
+            <flux:dropdown position="bottom" align="start">
+                <flux:button icon="sliders-horizontal">
+                    Filters
+                    @if ($this->advancedFilterCount())
+                        <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
+                    @endif
+                </flux:button>
+
+                <flux:popover class="filter-popover">
+                    <div class="filter-popover-body">
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch is at an approval step that is yours." />
+
+                        <flux:switch wire:model.live="dueBack" label="Due back to CLAB" description="Outsourced workers whose contract ends within 60 days or has ended." />
+                    </div>
+                </flux:popover>
+            </flux:dropdown>
+
+            <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
+
             @if ($this->hasFilters())
-                <flux:button variant="ghost" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -156,6 +177,7 @@
                             @if ($latest)
                                 <span class="tabular">{{ $latest->batch_no }}</span>
                                 <flux:badge size="sm" :color="$latest->stageColor()" inset="top bottom">{{ $latest->stageLabel() }}</flux:badge>
+                                <x-done-badge :record="$latest" inset="top bottom" />
                             @else
                                 <flux:text>No batch yet</flux:text>
                             @endif
@@ -166,9 +188,9 @@
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $workorder->workorder_no }}" />
                                 <flux:menu>
                                     <flux:menu.item icon="eye" :href="route('vdr.workorders.show', $workorder)" wire:navigate>View details</flux:menu.item>
-                                    @unless ($workorder->quotaProblem())
+                                    @if (! $workorder->quotaProblem() && auth()->user()->can('edit-module', 'vdr'))
                                         <flux:menu.item icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:menu.item>
-                                    @endunless
+                                    @endif
                                 </flux:menu>
                             </flux:dropdown>
                         </flux:table.cell>
@@ -187,4 +209,6 @@
             </flux:table.rows>
         </flux:table>
     </flux:card>
+
+    <x-save-view-modal example="Waiting for me" />
 </div>

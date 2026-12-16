@@ -33,25 +33,110 @@
 body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased; }
 .dark body { background: #27272a; }
 
-/* Auth pages */
-.auth-shell {
-    /* CLAB theme colour #168B88 */
-    --skim: var(--color-accent);
-    --shader-base: #f4f4f5; --shader-accent: var(--skim); --shader-ink: #18181b;
+/* Sign-in (layouts.auth), as CLAB's other systems sign in (e-Tuntutan): its systems on the left, the form on the right */
+.auth-split { min-height: 100vh; display: grid; background: #fff; }
+.dark .auth-split { background: #18181b; }
+/* Two columns only while there is a system to show (Configuration > Sign-in page can hide them all) */
+@media (width >= 1024px) { .auth-split:has(> .systems) { grid-template-columns: minmax(0, 2fr) minmax(26rem, 1fr); } }
+.auth-side {
+    /* The flowing WebGL backdrop (resources/js/shader-art.js) runs behind the form only, in the CLAB teal (#168B88) */
+    --shader-base: #f4f4f5; --shader-accent: var(--color-accent); --shader-ink: #18181b;
     position: relative; isolation: isolate; contain: paint;
-    min-height: 100vh; display: grid; place-items: center; padding: 1.5rem;
+    display: flex; align-items: center; justify-content: center; padding: 3rem 1.5rem;
     background-color: var(--shader-base);
 }
-.dark .auth-shell { --shader-base: #09090b; --shader-accent: var(--skim); --shader-ink: #fafafa; }
-
-/* Animated WebGL backdrop (resources/js/shader-art.js) */
+.dark .auth-side { --shader-base: #09090b; --shader-ink: #fafafa; }
+/* Backdrop off (Configuration > Sign-in form): the form sits on plain white, near black in dark mode */
+.auth-side:not([data-shader-art]) { --shader-base: #fff; }
+.dark .auth-side:not([data-shader-art]) { --shader-base: #09090b; }
 .shader-art-canvas { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; }
+/* Without WebGL: a still teal glow instead */
 [data-shader-art][data-renderer="css"] {
     background-image: radial-gradient(120% 90% at 20% 0%, color-mix(in oklab, var(--shader-accent) 30%, transparent), transparent 70%);
 }
-.auth-panel { width: 100%; max-width: 26rem; }
-.auth-logo { display: block; width: 100%; max-width: 13rem; height: auto; margin-inline: auto; }
-.dark .auth-logo { background: #fff; border-radius: 0.5rem; } /* logo text is black: keep it legible in dark mode */
+.auth-panel { width: 100%; max-width: 22rem; }
+.auth-title { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; margin-bottom: 2.5rem; text-align: center; }
+.auth-status { margin-bottom: 1.5rem; }
+.auth-icon { width: 3.5rem; height: auto; margin-bottom: 0.5rem; }
+.dark .auth-icon { width: 4rem; padding: 0.375rem; border-radius: 0.75rem; background: #fff; } /* the teal icon would melt into the teal backdrop */
+.auth-back { text-align: center; }
+.auth-remember { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
+.auth-code-intro { display: flex; flex-direction: column; gap: 0.25rem; }
+.auth-code { margin-inline: auto; }
+.auth-code-error { justify-content: center; text-align: center; }
+.auth-notice { color: var(--color-green-700); }
+.dark .auth-notice { color: var(--color-green-400); }
+.auth-code-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1rem; }
+
+/* CLAB's systems (components/clab-systems): from 1024px, a slide each, the full height of the screen */
+.systems { display: none; }
+@media (width >= 1024px) {
+    .systems { position: sticky; top: 0; height: 100vh; display: block; overflow: hidden; isolation: isolate; background: #0b1f1e; color: #fff; }
+}
+.systems-brand { position: absolute; z-index: 2; top: 2rem; inset-inline-start: 3rem; display: flex; align-items: center; gap: 0.75rem; font-size: 1rem; font-weight: 600; }
+.systems-brand-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 0.625rem; background: #fff; }
+.systems-brand-icon img { width: 1.75rem; height: auto; }
+.systems-slides { position: absolute; inset: 0; }
+.systems-slide {
+    position: absolute; inset: 0; isolation: isolate; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2.25rem;
+    padding: 6.5rem 3rem 7rem;
+    opacity: 0; visibility: hidden; transition: opacity 0.8s ease, visibility 0.8s;
+}
+.systems-slide.is-current { opacity: 1; visibility: visible; }
+/* Behind each slide, its own picture blurred and darkened, so every system brings its colours; SKIM's is the teal box */
+.systems-backdrop { position: absolute; z-index: -2; inset: -3rem; width: calc(100% + 6rem); height: calc(100% + 6rem); object-fit: cover; filter: blur(28px) saturate(1.15); }
+.systems-backdrop-skim {
+    inset: 0; width: 100%; height: 100%; filter: none;
+    background: url('../images/menu-box-pattern.svg') center top / cover no-repeat, linear-gradient(160deg, #45aeab 0%, #168b88 35%, #11625f 70%, #133e3d 100%);
+}
+.systems-slide::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(8 20 19 / 0.55) 0%, rgb(8 20 19 / 0.3) 45%, rgb(8 20 19 / 0.85) 100%); }
+/* The system's sign-in page in a window, rising a little as its slide comes in */
+.systems-shot {
+    margin: 0; width: min(100%, 52rem, calc((100vh - 24rem) * 1.75));
+    border-radius: 0.75rem; overflow: hidden; background: #fff;
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14), 0 32px 64px -24px rgb(0 0 0 / 0.7);
+    transform: translateY(1rem) scale(0.98); transition: transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.systems-slide.is-current .systems-shot { transform: none; }
+.systems-shot > img { display: block; width: 100%; height: auto; }
+.systems-shot-bar { display: flex; gap: 0.375rem; padding: 0.5rem 0.75rem; background: #f4f4f5; border-bottom: 1px solid #e4e4e7; }
+.systems-shot-bar span { width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: #d4d4d8; }
+.systems-caption { max-width: 36rem; }
+.systems-number { font-size: 0.8125rem; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: rgb(255 255 255 / 0.7); }
+.systems-name { margin-top: 0.375rem; font-size: 2rem; font-weight: 600; line-height: 1.15; }
+.systems-description { margin-top: 0.5rem; font-size: 1.0625rem; line-height: 1.55; color: rgb(255 255 255 / 0.85); text-wrap: pretty; }
+/* The system's "Go to" button, when Configuration has its web address */
+.systems-open {
+    display: inline-flex; align-items: center; gap: 0.375rem; margin-top: 1.25rem; padding: 0.625rem 1rem;
+    border-radius: 0.5rem; background: #fff; color: #0b1f1e; font-size: 0.9375rem; font-weight: 600; transition: background-color 0.2s;
+}
+.systems-open:hover { background: rgb(255 255 255 / 0.85); }
+.systems-open:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+/* Bottom: the copyright, then a dot for each system */
+.systems-footer { position: absolute; z-index: 2; inset-inline: 3rem; bottom: 2rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: 0.8125rem; color: rgb(255 255 255 / 0.75); }
+.systems-dots { display: flex; align-items: center; }
+/* The button is the larger target; its ::before is the dot, a pill for the current system */
+.systems-dot { display: grid; place-items: center; padding: 0.5rem 0.1875rem; border-radius: 9999px; }
+.systems-dot::before { content: ''; width: 0.5rem; height: 0.5rem; border-radius: 9999px; background: rgb(255 255 255 / 0.4); transition: width 0.3s, background-color 0.3s; }
+.systems-dot:hover::before { background-color: rgb(255 255 255 / 0.7); }
+.systems-dot.is-current::before { width: 1.5rem; background-color: #fff; }
+.systems-dot:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .systems-slide, .systems-shot, .systems-dot::before { transition: none; } }
+/* SKIM's slide: its Home boxes, as the box menu shows them */
+.skim-preview { aspect-ratio: 16 / 9; display: flex; flex-direction: column; background: #fafafa; }
+.skim-preview-header { display: flex; align-items: center; gap: 0.5rem; padding: 0.625rem 1rem; border-bottom: 1px solid #e4e4e7; background: #fff; color: #18181b; font-size: 0.8125rem; font-weight: 600; }
+.skim-preview-header img { width: 1.25rem; height: auto; }
+.skim-preview-grid { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0.625rem; padding: 0.875rem 1rem 1rem; }
+.skim-preview-box {
+    position: relative; isolation: isolate; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 0.375rem;
+    padding: 0.625rem 0.75rem; border-radius: 0.375rem; color: #fff; font-size: 0.875rem; font-weight: 600; text-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+    background: var(--box-photo, linear-gradient(180deg, #45aeab, #133e3d)) var(--box-focus, center) / cover no-repeat;
+}
+.skim-preview-box[data-size='wide'] { grid-column: span 2; }
+.skim-preview-box::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, rgb(8 20 19 / 0.8) 0%, rgb(8 20 19 / 0.15) 70%); }
+.skim-preview-icon { width: 1.25rem; height: 1.25rem; }
 
 /* Vertical spacing between stacked Flux components */
 .stack > * + * { margin-top: 1.5rem; }
@@ -91,7 +176,84 @@ body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased;
 
 /* Settings-style pages (profile) — modelled on the Flux settings demo */
 [x-cloak] { display: none !important; }
+/* Configuration (Super Admin): its sections by area on the left, the open one on the right */
+.config-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; } /* minmax: a wide table scrolls in its card on a phone */
+@media (width >= 1024px) { .config-layout { grid-template-columns: 14rem minmax(0, 1fr); gap: 2.5rem; align-items: start; } }
+@media (width >= 1024px) { .config-nav { position: sticky; top: 1rem; } }
+/* Each area's name, as the sidebar's section headings, in bold */
+.config-nav-group + .config-nav-group { margin-top: 1rem; }
+.config-nav-group > div:first-child > div { font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #3f3f46; }
+.dark .config-nav-group > div:first-child > div { color: #d4d4d8; }
+.config-body { max-width: 52rem; }
+.config-section > * + * { margin-top: 1.25rem; }
+.config-section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.config-section [data-flux-heading] + [data-flux-text] { margin-top: 0.25rem; }
+.config-add { display: flex; gap: 0.5rem; max-width: 28rem; }
+/* A coded or grouped list adds Code and Counts as beside the name; wraps on a phone */
+.config-add-wide { max-width: 42rem; flex-wrap: wrap; }
+.config-add-wide > * { flex: 1 1 12rem; }
+.config-add-wide > .config-code-input { flex: 0 0 6.5rem; }
+.config-add-wide > .config-group-input { flex: 0 0 9rem; }
+.config-add-wide > button { flex: none; }
+.config-value { display: inline-flex; align-items: center; gap: 0.375rem; }
+.config-lock { color: #a1a1aa; }
+/* The drag handle: the row's first column */
+.config-handle-column { width: 2.25rem; padding-inline-end: 0 !important; }
+.config-handle { display: grid; place-items: center; width: 1.5rem; height: 1.75rem; border-radius: 0.375rem; color: #a1a1aa; cursor: grab; }
+.config-handle:hover { color: #52525b; background: #f4f4f5; }
+.dark .config-handle:hover { color: #d4d4d8; background: #27272a; }
+body.sorting, body.sorting .config-handle { cursor: grabbing; }
+.config-system { display: flex; align-items: center; gap: 0.875rem; }
+.config-system-text { min-width: 0; white-space: normal; }
+.config-system-url { display: inline-block; margin-top: 0.25rem; font-size: 0.8125rem; }
+.config-thumb { flex: none; width: 5.5rem; aspect-ratio: 16 / 10; border-radius: 0.375rem; object-fit: cover; object-position: top; background: #f4f4f5; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
+.config-thumb-skim { display: grid; place-items: center; background: linear-gradient(160deg, #45aeab 0%, #168b88 40%, #133e3d 100%); }
+.config-thumb-skim img { width: 1.75rem; height: auto; padding: 0.25rem; border-radius: 0.375rem; background: #fff; }
+.config-preview { display: block; width: 100%; max-height: 14rem; margin-block: 0.75rem; border-radius: 0.5rem; object-fit: cover; object-position: top; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
+/* Configuration > Home > Boxes: Home's mosaic, small (its boxes are the sign-in page's .skim-preview-box), each row's box as a
+   thumbnail, and the picture dialog: the photo to click for the point kept in view, and the crop as a wide and a narrow box */
+.config-mosaic-card > * + * { margin-top: 0.75rem; }
+.config-mosaic-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1rem; flex-wrap: wrap; }
+.config-mosaic { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 5.5rem; gap: 0.5rem; }
+.config-mosaic .skim-preview-box { gap: 0.25rem; padding: 0.5rem 0.625rem; font-size: 0.8125rem; line-height: 1.2; }
+.config-mosaic .skim-preview-box[data-size='full'] { grid-column: 1 / -1; }
+@media (width < 640px) {
+    .config-mosaic { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .config-mosaic .skim-preview-box[data-size='wide'] { grid-column: auto; }
+}
+.config-mosaic-key {
+    position: absolute; top: 0.375rem; inset-inline-end: 0.375rem; min-width: 1.25rem; padding-inline: 0.25rem; border-radius: 0.25rem;
+    background: rgb(255 255 255 / 0.92); color: #18181b; font-size: 0.6875rem; font-weight: 600; line-height: 1.25rem; text-align: center; text-shadow: none;
+}
+.config-box-section > [data-flux-heading] + [data-flux-text] { margin-top: 0.125rem; }
+.config-box-section > [data-flux-card] { margin-top: 0.75rem; }
+.config-box-thumb { flex: none; width: 5.5rem; aspect-ratio: 16 / 10; padding: 0; justify-content: center; align-items: center; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
+.config-key-column { width: 9rem; }
+.config-key-select { width: 6rem; }
+@media (width < 640px) { .config-box-thumb { width: 3.5rem; } .config-key-column { width: auto; } .config-key-select { width: 4.75rem; } }
+.config-focus { position: relative; width: fit-content; max-width: 100%; margin-inline: auto; overflow: hidden; border-radius: 0.5rem; cursor: crosshair; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
+.config-focus img { display: block; max-width: 100%; max-height: 16rem; user-select: none; }
+.config-focus:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.config-focus-marker {
+    position: absolute; width: 1.5rem; height: 1.5rem; border: 2px solid #fff; border-radius: 9999px; transform: translate(-50%, -50%); pointer-events: none;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.45);
+}
+.config-focus-marker::after { content: ''; position: absolute; inset: 0.375rem; border-radius: 9999px; background: #fff; }
+.config-focus-note { margin-top: 0.5rem; text-align: center; }
+/* Equal heights: each box's width in proportion to its shape on Home (wide about 12:5, narrow about 8:7) */
+.config-crops { display: flex; align-items: flex-start; gap: 0.75rem; }
+.config-crop { min-width: 0; margin: 0; }
+.config-crop[data-size='wide'] { flex: 2.4 1 0; }
+.config-crop[data-size='narrow'] { flex: 1.14 1 0; }
+.config-crop .skim-preview-box { aspect-ratio: 12 / 5; }
+.config-crop[data-size='narrow'] .skim-preview-box { aspect-ratio: 8 / 7; }
+.config-crop figcaption { margin-top: 0.375rem; color: #71717a; font-size: 0.75rem; }
+.dark .config-crop figcaption { color: #a1a1aa; }
+.config-photo-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
 .settings-page { max-width: 44rem; padding-top: 0.5rem; }
+.settings-page:has(> .page-breadcrumbs) { padding-top: 0; } /* the box menu's breadcrumbs: level with other pages' */
+.settings-page > .page-breadcrumbs + * { margin-top: 1rem; }
 .settings-divider { margin-top: 2rem; }
 .settings-section { display: grid; gap: 1.5rem 2.5rem; padding-block: 2.5rem; grid-template-columns: 1fr; }
 @media (width >= 768px) { .settings-section { grid-template-columns: 19rem 1fr; } }
@@ -151,45 +313,60 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .summary-chip-dot[data-color='green'] { background: #22c55e; }
 .menu-section { padding-top: 2rem; }
 /* The next section follows on as part of the same mosaic: the same gap as between the boxes */
-.menu-section + .menu-section { padding-top: 0.75rem; }
-@media (width >= 768px) { .menu-section + .menu-section { padding-top: 1.25rem; } }
+.menu-section + .menu-section { padding-top: 1rem; }
+@media (width >= 768px) { .menu-section + .menu-section { padding-top: 1.75rem; } }
 /* Phones: two equal columns. From 768px a mosaic on four columns: a wide box takes two, a box on its own the row (App\Support\Menu::mosaic) */
-.menu-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.menu-grid { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .menu-tile[data-size='full'] { grid-column: 1 / -1; }
 @media (width >= 768px) {
-    .menu-grid { gap: 1.25rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .menu-grid { gap: 1.75rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .menu-tile[data-size='wide'] { grid-column: span 2; }
 }
 /* A box: the module's photo, darkened towards the bottom, with its icon and name at the bottom left */
 .menu-box {
     position: relative; isolation: isolate; overflow: hidden;
     display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 0.75rem;
-    height: 10rem; padding: 1rem 1.125rem; border-radius: 0.75rem; color: #fff; background: #133e3d;
-    box-shadow: 0 8px 20px -12px rgb(0 0 0 / 0.45); transition: box-shadow 0.15s;
+    height: 10rem; padding: 1rem 1.125rem; border-radius: 0.375rem; color: #fff; background: #133e3d;
+    box-shadow: 0 8px 20px -12px rgb(0 0 0 / 0.45); transition: box-shadow 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @media (width >= 768px) { .menu-box { height: 14rem; gap: 1rem; padding: 1.5rem 1.75rem; } }
-/* The picture layer: the teal box with its pattern, or the photo, which zooms in a little on hover */
+/* The picture layer: the teal box with its pattern, or the photo. On hover it zooms in slowly; it settles back quicker. */
 .menu-box::before {
     content: ''; position: absolute; inset: 0; z-index: -2;
     background: url('../images/menu-box-pattern.svg') center top / cover no-repeat, linear-gradient(180deg, #45aeab 0%, #168b88 32%, #11625f 64%, #133e3d 100%);
-    transition: transform 0.4s ease;
+    transition: transform 0.6s ease-out, filter 0.3s ease;
 }
 .menu-box[data-photo]::before { background: var(--box-photo) var(--box-focus, center) / cover no-repeat; }
-.menu-box[data-photo]::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, rgb(8 20 19 / 0.82) 0%, rgb(8 20 19 / 0.45) 45%, rgb(8 20 19 / 0.15) 100%); }
-/* The tile holds the box and its badges, so both lift together on hover */
-.menu-tile { position: relative; transition: transform 0.15s; }
-.menu-tile:hover { transform: translateY(-2px); }
-.menu-tile:hover .menu-box { box-shadow: 0 14px 28px -12px rgb(0 0 0 / 0.55); }
-.menu-tile:hover .menu-box[data-photo]::before { transform: scale(1.05); }
+/* The shade over the photo, dark for the name. On hover it turns into the teal box's gradient, the photo showing through:
+   its colours are registered properties so the gradient fades from one to the other (without @property it simply switches). */
+@property --box-shade-bottom { syntax: '<color>'; inherits: false; initial-value: rgb(8 20 19 / 0.82); }
+@property --box-shade-middle { syntax: '<color>'; inherits: false; initial-value: rgb(8 20 19 / 0.45); }
+@property --box-shade-top { syntax: '<color>'; inherits: false; initial-value: rgb(8 20 19 / 0.15); }
+.menu-box[data-photo]::after {
+    content: ''; position: absolute; inset: 0; z-index: -1;
+    background: linear-gradient(0deg, var(--box-shade-bottom) 0%, var(--box-shade-middle) 45%, var(--box-shade-top) 100%);
+    transition: --box-shade-bottom 0.4s ease, --box-shade-middle 0.4s ease, --box-shade-top 0.4s ease;
+}
+.menu-tile:hover .menu-box[data-photo]::after {
+    --box-shade-bottom: rgb(17 98 95 / 0.85); --box-shade-middle: rgb(22 139 136 / 0.5); --box-shade-top: rgb(69 174 171 / 0);
+}
+/* The tile holds the box and its badges, so both lift together on hover, the shadow growing under it */
+.menu-tile { position: relative; transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.menu-tile:hover { transform: translateY(-6px); }
+.menu-tile:hover .menu-box { box-shadow: 0 22px 36px -14px rgb(0 0 0 / 0.55); }
+.menu-tile:hover .menu-box::before { transform: scale(1.08); transition: transform 2.4s cubic-bezier(0.25, 0.46, 0.45, 0.94), filter 0.3s ease; }
 .menu-tile:hover .menu-box:not([data-photo])::before { filter: brightness(1.06); }
-@media (prefers-reduced-motion: reduce) { .menu-box::before { transition: none; } .menu-tile:hover .menu-box[data-photo]::before { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .menu-tile, .menu-box::before, .menu-tile:hover .menu-box::before { transition: none; }
+    .menu-tile:hover, .menu-tile:hover .menu-box::before { transform: none; }
+}
 /* A group's boxes: the badge in the top corner, what needs attention, a link to the filtered list */
 .menu-alerts { position: absolute; top: 0.625rem; inset-inline-end: 0.625rem; }
 .menu-alert { display: block; border-radius: 0.375rem; }
 .menu-alert:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .menu-box:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; }
-/* Pressed with its number key (Main boxes, 1 to 9): the box dips and brightens for a moment */
-.menu-tile.is-pressed { transform: scale(0.97); }
+/* Pressed with its number key (1 to 9, set in Configuration): the box dips and brightens for a moment */
+.menu-tile.is-pressed { transform: scale(0.97); transition-duration: 0.12s; }
 .menu-tile.is-pressed .menu-box::before { filter: brightness(1.12); }
 .menu-box-icon { width: 2rem; height: 2rem; flex: none; }
 .menu-box-label { font-size: 1.125rem; font-weight: 600; line-height: 1.25; letter-spacing: 0.01em; text-wrap: balance; text-shadow: 0 1px 3px rgb(0 0 0 / 0.35); }
@@ -243,7 +420,7 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .dark .hover-row:hover > td { background: color-mix(in srgb, #fff 14%, #27272a); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
-/* List page: header, saved views, filter bar, chips, table container */
+/* List page: header, filter bar with the saved views, chips, table container */
 .list-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .list-header [data-flux-subheading] { margin-top: 0.25rem; }
 .saved-views { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
@@ -266,11 +443,25 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .modal-fields { display: grid; gap: 1rem; }
 @media (width >= 640px) { .modal-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .worker-entries { display: flex; flex-direction: column; gap: 0.75rem; max-height: 50vh; overflow-y: auto; }
+/* Notifications > Approval requests: confirming several ticked requests at once */
+.bulk-decision-modal { width: 34rem; max-width: calc(100vw - 2rem); }
+.bulk-list { max-height: 45vh; overflow-y: auto; border: 1px solid #e4e4e7; border-radius: 0.75rem; }
+.dark .bulk-list { border-color: #3f3f46; }
+.bulk-item { padding: 0.625rem 0.875rem; }
+.bulk-item + .bulk-item { border-top: 1px solid #e4e4e7; }
+.dark .bulk-item + .bulk-item { border-color: #3f3f46; }
+.bulk-item-title { font-size: 0.875rem; font-weight: 500; }
+.bulk-item-title span { font-weight: 400; color: #71717a; }
+.bulk-item-problem { margin-top: 0.25rem; color: #d97706; }
+.dark .bulk-item-problem { color: #fbbf24; }
 .worker-entry { display: grid; gap: 0.5rem; align-items: center; }
 @media (width >= 640px) { .worker-entry { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 1rem; } }
 .worker-entry-name { min-width: 0; }
 .worker-entry-fields { display: grid; gap: 0.5rem; }
 @media (width >= 640px) { .worker-entry-fields { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); } }
+/* VDR batch stage pages: one input per worker row, wide enough for a full FWCMS reference */
+.stage-entry-cell { min-width: 16rem; white-space: normal; }
+.stage-date-cell { min-width: 11rem; white-space: normal; }
 
 /* Contractor details page (compact) */
 .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.375rem; }
@@ -326,6 +517,12 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 /* Contractor detail tabs */
 .tab-panel { padding-top: 1rem; }
 .tab-panel > * + * { margin-top: 1rem; }
+/* Approval requests: the ticked-requests callout sticks under the sticky header (3rem, z-index 10) while the list scrolls.
+   The page colour around it (on the inner box, so the collapse can close fully) hides rows passing underneath; the
+   padding and margins keep its place when not stuck. */
+.tab-panel > .bulk-callout { position: sticky; top: 3rem; z-index: 9; margin-top: 0.5rem; margin-bottom: -0.5rem; }
+.bulk-callout-inner { padding-block: 0.5rem; background: #fff; transition: opacity 200ms ease; }
+.dark .bulk-callout-inner { background: #27272a; }
 
 /* Module dashboards (Contractor, Labour, Local Transfer): one screen, the stat strip then three cards of rows */
 .dashboard-grid { display: grid; gap: 1rem; }
@@ -349,8 +546,8 @@ a.breakdown-row:hover { background: #f4f4f5; }
 /* Local Transfer dashboard: outsource transfers due back to CLAB */
 .due-list { display: flex; flex-direction: column; margin-inline: -0.5rem; }
 .due-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.375rem 0.5rem; border-radius: 0.375rem; transition: background-color 0.12s; }
-.due-row:hover { background: #f4f4f5; }
-.dark .due-row:hover { background: rgb(255 255 255 / 0.06); }
+.due-row[href]:hover { background: #f4f4f5; }
+.dark .due-row[href]:hover { background: rgb(255 255 255 / 0.06); }
 .due-row-text { min-width: 0; }
 .tab-count { margin-inline-start: 0.375rem; }
 .tab-note { padding-top: 0.75rem; }
@@ -364,8 +561,32 @@ a.breakdown-row:hover { background: #f4f4f5; }
 @media (width < 640px) { .required-doc { flex-wrap: wrap; } .required-doc-date { width: 100%; } }
 .status-now { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .cell-wrap { white-space: normal; min-width: 16rem; }
+/* Approval requests: ticks, two date columns and the action share the row, so the summary wraps sooner */
+.cell-wrap.request-summary { min-width: 12rem; }
 /* Company names in a wide table: wrap rather than push the last columns off-screen. */
 .cell-name { white-space: normal; min-width: 10rem; }
+/* Super Admin > Users: each user's avatar beside their name and email; their role over what it gives */
+.user-cell { display: flex; align-items: center; gap: 0.75rem; }
+.user-cell .user-name { font-weight: 500; }
+.user-cell [data-flux-badge] { margin-inline-start: 0.375rem; }
+.user-access { white-space: normal; min-width: 12rem; max-width: 20rem; }
+.user-access [data-flux-text] { margin-top: 0.25rem; }
+.user-access-form > * + * { margin-top: 1.5rem; }
+.module-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 0.75rem 1rem; margin-top: 0.75rem; }
+/* Each tick box is in a field of its own (Flux): level in the grid, "All modules" on a line of its own above the rest */
+.module-checks > [data-flux-field] { margin-bottom: 0 !important; align-self: start; }
+.module-checks > [data-flux-field]:has(> .module-checks-all) { grid-column: 1 / -1; padding-bottom: 0.75rem; border-bottom: 1px solid #e4e4e7; }
+.dark .module-checks > [data-flux-field]:has(> .module-checks-all) { border-color: #3f3f46; }
+.user-position { max-width: 22rem; }
+.user-steps { margin-top: 0.5rem; font-size: 0.875rem; color: #52525b; list-style: disc; padding-left: 1.25rem; }
+.dark .user-steps { color: #a1a1aa; }
+.user-copied { margin-top: 0.5rem; }
+.user-until { margin-top: 0.25rem; }
+/* Access overview: who can do what in each module */
+.access-none { color: #a1a1aa; }
+.access-col, .access-col > div { white-space: normal; text-align: center; }
+.access-switch { align-self: center; }
+.access-switch [data-flux-field] { margin: 0; align-items: center; }
 .doc-icon { color: #a1a1aa; }
 .upload-preview { margin-top: 0.75rem; }
 .card-form { margin-top: 1rem; align-items: start; }
@@ -513,3 +734,12 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .dark .search-meta { color: #a1a1aa; }
 .search-note { flex: none; margin-inline: 0.5rem; font-size: 0.75rem; font-weight: 500; color: var(--color-accent-content); }
 .search-more { font-weight: 400; color: var(--color-accent-content); }
+
+/* Super Admin > Activity Logs */
+.activity-filters .list-search { flex-basis: 14rem; }
+.activity-filters .list-status { width: 11rem; }
+.activity-days { width: 14rem; }
+.activity-fields { margin-top: 0.5rem; }
+.activity-system { color: var(--color-zinc-500); font-style: italic; }
+.activity-what { white-space: normal; min-width: 12rem; max-width: 24rem; }
+.activity-value { white-space: normal; word-break: break-word; }

@@ -27,11 +27,11 @@ class NotificationBell extends Component
         return auth()->user()->notifications()->latest()->limit(self::LATEST)->get();
     }
 
-    /** Requests waiting for Management (shown to those who decide them). */
+    /** Requests waiting for the CEO (shown to those ranked CEO, who decide them). */
     #[Computed]
     public function pendingApprovals(): int
     {
-        return auth()->user()->can('management')
+        return auth()->user()->isCeo()
             ? ApprovalRequest::where('status', 'pending')->where('requested_by', '!=', auth()->id())->count()
             : 0;
     }

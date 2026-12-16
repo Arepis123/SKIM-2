@@ -159,9 +159,12 @@ class Contractor extends Model
         return $this->hasMany(MembershipRenewal::class)->orderByDesc('starts_at');
     }
 
+    /**
+     * The contractor's status in SKIM. No Pending: a contractor reaches SKIM from e-CLAB already approved, with its
+     * CLAB membership paid (approval happens in e-CLAB). Suspended is SKIM's own rule (suspendForExpiredPermits()).
+     */
     public const STATUSES = [
         'active' => ['label' => 'Active', 'color' => 'green'],
-        'pending' => ['label' => 'Pending', 'color' => 'amber'],
         'suspended' => ['label' => 'Suspended', 'color' => 'red'],
         'expired' => ['label' => 'Expired', 'color' => 'zinc'],
     ];
@@ -214,10 +217,30 @@ class Contractor extends Model
     }
 
     public const MEMBERSHIP_STATUSES = [
-        'active' => ['label' => 'Member', 'color' => 'green'],
-        'pending' => ['label' => 'Pending', 'color' => 'amber'],
-        'expired' => ['label' => 'Expired', 'color' => 'red'],
+        'active' => ['label' => 'Active', 'color' => 'green'],
+        'expired' => ['label' => 'Inactive', 'color' => 'red'],
     ];
+
+    /**
+     * CIDB membership as its expiry date (cidb_expires_at) puts it: active until the day it expires, that day included,
+     * then inactive. One coming up is active here; expiringSoon() finds those. Labelled like CLAB membership.
+     */
+    public const CIDB_STATUSES = [
+        'valid' => ['label' => 'Active', 'color' => 'green'],
+        'expired' => ['label' => 'Inactive', 'color' => 'red'],
+        'unknown' => ['label' => 'No expiry date', 'color' => 'zinc'],
+    ];
+
+    /** Contractors whose CIDB membership is $status, a key of CIDB_STATUSES. */
+    public function scopeCidbStatus(Builder $query, string $status): Builder
+    {
+        return match ($status) {
+            'valid' => $query->where('contractors.cidb_expires_at', '>=', today()),
+            'expired' => $query->where('contractors.cidb_expires_at', '<', today()),
+            'unknown' => $query->whereNull('contractors.cidb_expires_at'),
+            default => $query,
+        };
+    }
 
     public function membershipLabel(): string
     {

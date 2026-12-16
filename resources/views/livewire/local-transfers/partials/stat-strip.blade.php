@@ -12,7 +12,7 @@
         {{ $count($stats['approved']['workers'], 'worker') }}
     </x-stat>
 
-    <x-stat label="Workers transferred" icon="arrow-left-right" color="blue" :value="number_format($stats['moved'])" :href="route('local-transfers.index', ['status' => 'completed', 'sortBy' => 'completed_at'])">
+    <x-stat label="Workers transferred" icon="handshake" color="blue" :value="number_format($stats['moved'])" :href="route('local-transfers.index', ['status' => 'completed', 'sortBy' => 'completed_at'])">
         Last 30 days, in {{ $count($stats['moved_transfers'], 'transfer') }}
     </x-stat>
 

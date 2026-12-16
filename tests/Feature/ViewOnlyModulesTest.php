@@ -1,0 +1,155 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Livewire\GlobalSearch;
+use App\Livewire\Labour\ChangeStatus;
+use App\Livewire\Labour\LeaveApplications;
+use App\Livewire\Labour\WorkerDetails;
+use App\Livewire\LocalTransfers\Show as TransferShow;
+use App\Livewire\Users\Form;
+use App\Models\Contractor;
+use App\Models\LocalTransfer;
+use App\Models\User;
+use App\Models\Worker;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Livewire;
+use Tests\TestCase;
+
+class ViewOnlyModulesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /**
+     * Staff with every module, those in $viewOnly view only.
+     *
+     * @param  list<string>  $viewOnly
+     * @param  array<string, mixed>  $attributes
+     */
+    private function staff(array $viewOnly = [], array $attributes = []): User
+    {
+        return User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => $viewOnly ?: null, ...$attributes]);
+    }
+
+    private function contractor(): Contractor
+    {
+        static $n = 0;
+        $n++;
+
+        return Contractor::create([
+            'clab_id' => sprintf('CLAB0049%02d', $n), 'registration_no' => "R{$n}", 'name' => "Bina Jaya {$n} Sdn. Bhd.", 'ssm_no' => sprintf('2020010%05d', $n),
+            'cidb_grade' => 'G5', 'cidb_expires_at' => today()->addYears(2), 'state' => 'Johor', 'hq_city' => 'Johor Bahru',
+            'pic_name' => 'PIC', 'phone' => '012', 'workers' => 12, 'status' => 'active', 'registered_at' => today()->subYears(3),
+        ]);
+    }
+
+    private function worker(Contractor $contractor): Worker
+    {
+        return $contractor->workerRecords()->create([
+            'name' => 'Ram Bahadur Rai', 'passport_no' => 'L9103663', 'nationality' => 'Nepal', 'permit_no' => 'EP000000000000000001',
+            'permit_expires_at' => today()->addYear(), 'passport_expires_at' => today()->addYears(3), 'entered_at' => today()->subYears(2),
+        ])->fresh();
+    }
+
+    public function test_super_admin_sets_ticked_modules_to_view_only(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]);
+        $user = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['labour']]);
+
+        // VDR view only: no step in its approval chain to pick, so none is kept
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])
+            ->set('modules', ['labour', 'vdr'])->set('viewOnly', ['vdr'])->set('position', 'finance')
+            ->assertSee('View only')->assertDontSee('Approval step')
+            ->call('submit')->assertHasNoErrors();
+
+        $user->refresh();
+        $this->assertSame([['labour', 'vdr'], ['vdr'], null], [$user->modules, $user->view_only_modules, $user->position]);
+        $this->assertSame([true, false, true], [$user->canOpen('vdr'), $user->canEdit('vdr'), $user->canEdit('labour')]);
+        $this->assertSame('Labour, VDR (view only: VDR)', $user->accessSummary());
+
+        // Unticking the module takes it off view only too
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])
+            ->set('modules', ['labour'])->assertSet('viewOnly', [])->call('submit')->assertHasNoErrors();
+        $this->assertNull($user->fresh()->view_only_modules);
+
+        // Only a module ticked can be view only
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $user->fresh()])
+            ->set('viewOnly', ['vdr'])->call('submit')->assertHasErrors('viewOnly.0');
+    }
+
+    public function test_view_only_users_open_the_module_but_not_the_pages_that_add_or_change(): void
+    {
+        $worker = $this->worker($this->contractor());
+        $this->actingAs($this->staff(['labour']));
+
+        $this->get(route('labour.workers'))->assertOk()->assertDontSee('Apply for leave');
+        $this->get(route('labour.workers.show', $worker))->assertOk()->assertDontSee('Apply for leave');
+        $this->get(route('labour.leave'))->assertOk()->assertDontSee('New application');
+        $this->get(route('labour.change-status'))->assertOk()->assertDontSee('Select workers');
+        $this->get(route('labour.leave.create'))->assertForbidden();
+        $this->get(route('labour.workers.edit', $worker))->assertForbidden();
+        $this->get(route('labour.workers.upload-documents', $worker))->assertForbidden();
+
+        // Their other modules as before
+        $this->get(route('local-transfers.create'))->assertOk();
+
+        $this->actingAs($this->staff());
+        $this->get(route('labour.workers.show', $worker))->assertSee('Apply for leave');
+        $this->get(route('labour.leave.create'))->assertOk();
+    }
+
+    public function test_the_server_refuses_view_only_users_whatever_would_change_the_module(): void
+    {
+        $worker = $this->worker($this->contractor());
+        $user = $this->staff(['labour']);
+
+        // Reading is allowed: tabs, filters, paging through the activity
+        Livewire::actingAs($user)->test(WorkerDetails::class, ['worker' => $worker])
+            ->set('tab', 'documents')->assertOk()->call('showMoreActivity')->assertOk();
+        Livewire::actingAs($user)->test(LeaveApplications::class)->set('status', 'approved')->assertOk();
+
+        // Changing is not, even when called directly
+        Livewire::actingAs($user)->test(WorkerDetails::class, ['worker' => $worker])->call('confirmDelete', 1)->assertForbidden();
+        Livewire::actingAs($user)->test(LeaveApplications::class)->call('act', 1, 'cancel')->assertForbidden();
+        Livewire::actingAs($user)->test(ChangeStatus::class)->set('mode', 'select')->assertForbidden();
+        Livewire::actingAs($user)->test(ChangeStatus::class)->call('applyChanges')->assertForbidden();
+    }
+
+    public function test_change_status_opens_on_history_for_view_only_users_whatever_the_link_asks(): void
+    {
+        $worker = $this->worker($this->contractor());
+
+        Livewire::actingAs($this->staff(['labour']))->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
+            ->assertSet('mode', 'history')->assertSet('selected', [])->assertDontSee('Import file')
+            ->set('historySearch', 'Ram')->assertOk()->call('sortHistory', 'date')->assertOk();
+
+        Livewire::actingAs($this->staff())->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
+            ->assertSet('mode', 'select')->assertSet('selected', [$worker->id]);
+    }
+
+    public function test_a_step_holder_with_the_module_view_only_has_no_step_in_its_approvals(): void
+    {
+        $viewOnly = $this->staff(['local-transfer'], ['position' => 'hou_operation']);
+        $holder = $this->staff(attributes: ['position' => 'hou_operation']);
+        $transfer = LocalTransfer::create([
+            'from_contractor_id' => $this->contractor()->id, 'to_contractor_id' => $this->contractor()->id, 'reference_no' => 'LT-2612-00001',
+            'workers_count' => 1, 'status' => 'requested', 'approval_step' => 'hou_verified', 'submitted_at' => today(), 'reason' => 'Project ended.',
+        ]);
+
+        $this->assertSame([$holder->id], User::inPosition('hou_operation', 'local-transfer')->pluck('id')->all());
+        $this->assertSame([false, true], [$transfer->canActOnStep($viewOnly), $transfer->canActOnStep($holder)]);
+        $this->assertSame(0, LocalTransfer::waitingFor($viewOnly)->count());
+        Livewire::actingAs($viewOnly)->test(TransferShow::class, ['transfer' => $transfer])->call('startVerify')->assertForbidden();
+    }
+
+    public function test_search_finds_records_in_a_view_only_module_but_offers_nothing_there_to_change(): void
+    {
+        $worker = $this->worker($this->contractor());
+
+        $groups = collect(Livewire::actingAs($this->staff(['labour']))->test(GlobalSearch::class)->set('query', $worker->passport_no)->instance()->groups());
+        $actions = array_column($groups->firstWhere('key', 'actions')['items'] ?? [], 'title');
+
+        $this->assertSame([$worker->name], array_column($groups->firstWhere('key', 'labours')['items'], 'title'));
+        $this->assertSame(["Transfer {$worker->name} to another contractor"], $actions);
+    }
+}

@@ -7,16 +7,20 @@ use App\Livewire\LocalTransfers\Create;
 use App\Livewire\LocalTransfers\Dashboard;
 use App\Livewire\LocalTransfers\Index;
 use App\Livewire\LocalTransfers\Show;
+use App\Livewire\Notifications\Index as Notifications;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerContract;
+use App\Notifications\ApprovalDecided;
 use App\Notifications\ApprovalRequested;
+use App\Notifications\LocalTransferNotice;
 use App\Notifications\SystemAlert;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
+use LogicException;
 use Tests\TestCase;
 
 class LocalTransferTest extends TestCase
@@ -57,7 +61,7 @@ class LocalTransferTest extends TestCase
 
     private function management(): User
     {
-        return User::factory()->create(['name' => 'Datuk Hamid', 'role' => User::ROLE_MANAGEMENT]);
+        return User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
     }
 
     /** A transfer of $workers from $from to $to, submitted $daysAgo days ago. */
@@ -69,6 +73,8 @@ class LocalTransferTest extends TestCase
         $transfer = LocalTransfer::create(array_merge([
             'from_contractor_id' => $from->id, 'to_contractor_id' => $to->id, 'reference_no' => sprintf('LT-2612-%05d', $n),
             'workers_count' => count($workers), 'status' => $status, 'submitted_at' => today()->subDays($daysAgo), 'reason' => 'Project ended.',
+            // Requested: as if HOU Operation had verified it, waiting for the CEO.
+            'approval_step' => $status === 'requested' ? 'ceo_approved' : null,
         ], $attributes));
         $transfer->workers()->attach(collect($workers)->pluck('id'));
 
@@ -89,7 +95,7 @@ class LocalTransferTest extends TestCase
         $this->get(route('local-transfers.create'))->assertForbidden();
     }
 
-    public function test_transfer_details_page_shows_the_contractors_workers_and_activity_as_tabs(): void
+    public function test_transfer_details_page_shows_the_contractors_workers_approval_and_activity_as_tabs(): void
     {
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
         $mega = $this->contractor('Mega Bina Sdn. Bhd.', ['pic_name' => 'Encik Rahman']);
@@ -99,9 +105,11 @@ class LocalTransferTest extends TestCase
 
         $this->actingAs($staff)->get(route('local-transfers.show', $transfer))->assertOk()
             ->assertSeeInOrder(['Transfer details', $transfer->reference_no, 'Handover', 'Next: hand over the workers.'])
-            ->assertSeeInOrder(['Contractors', 'Workers', 'Activity'])
+            ->assertSeeInOrder(['Contractors', 'Workers', 'Approval', 'Activity'])
             ->assertSeeInOrder(['Sending contractor', 'Bina Jaya Sdn. Bhd.', 'Receiving contractor', 'Mega Bina Sdn. Bhd.', 'Encik Rahman', 'Project ended.'])
             ->assertSeeInOrder(['Ram Bahadur Rai', 'Bina Jaya Sdn. Bhd.'])
+            // Sent straight for approval, before HOU Operation verified transfers.
+            ->assertSeeInOrder(['1. Verified by HOU Operation', 'Not on record', 'Sent for approval before this step was added.', '2. Approved by CEO', 'Done', 'Datuk Hamid', 'Quota checked.'])
             ->assertSeeInOrder(['Approved by Datuk Hamid', 'Quota checked.', 'Requested by Aida']);
 
         $this->actingAs($this->management())->get(route('local-transfers.show', $transfer))->assertForbidden();
@@ -212,27 +220,94 @@ class LocalTransferTest extends TestCase
         $this->assertSame(1, LocalTransfer::count());
     }
 
-    public function test_a_new_transfer_goes_to_management_for_approval(): void
+    /** Staff holding HOU Operation, who verify transfers. */
+    private function hou(string $name = 'Lim Siew Peng'): User
+    {
+        return User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF, 'position' => 'hou_operation']);
+    }
+
+    public function test_a_new_transfer_is_verified_by_hou_operation_then_approved_by_the_ceo(): void
     {
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
         $ram = $this->worker($bina, 'Ram Bahadur Rai', ['type' => 'outsource']);
-        $management = $this->management();
+        $staff = $this->staff();
+        $hou = $this->hou();
+        $vdrOnlyHou = User::factory()->create(['role' => User::ROLE_STAFF, 'position' => 'hou_operation', 'modules' => ['vdr']]);
+        $ceo = $this->management();
 
         // Started from the worker (global search): the sending contractor, the worker type and the worker are filled in.
-        Livewire::actingAs($this->staff())->withQueryParams(['worker' => $ram->id])->test(Create::class)
+        Livewire::actingAs($staff)->withQueryParams(['worker' => $ram->id])->test(Create::class)
             ->assertSet('fromId', (string) $bina->id)->assertSet('workerType', 'outsource')->assertSet('workerIds', [(string) $ram->id])
             ->set('toId', (string) $mega->id)->set('reason', 'Workers needed at the new site.')
             ->call('submit')->assertHasNoErrors()->assertRedirect(route('local-transfers.index'));
 
+        // First HOU Operation (who open Local Transfer) are told; the CEO not yet.
         $transfer = LocalTransfer::sole();
         $this->assertSame(['LT-'.now()->format('ym').'-00001', 'requested', 'outsource', 1, [$ram->id]],
             [$transfer->reference_no, $transfer->status, $transfer->worker_type, $transfer->workers_count, $transfer->workers->pluck('id')->all()]);
-        $this->assertSame('1 outsource worker from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd.', $transfer->approvalRequest->summary());
-        $this->assertSame('pending', $transfer->approvalRequest->status);
-        $notification = $management->notifications()->sole();
+        $this->assertSame(['Waiting for HOU Operation', $staff->id, null], [$transfer->stageLabel(), $transfer->requested_by_id, $transfer->approvalRequest]);
+        $this->assertSame(LocalTransferNotice::class, $hou->notifications()->sole()->type);
+        $this->assertSame([0, 0], [$vdrOnlyHou->notifications()->count(), $ceo->notifications()->count()]);
+
+        // Only HOU Operation verify it.
+        Livewire::actingAs($staff)->test(Show::class, ['transfer' => $transfer])
+            ->assertSee('Waiting for HOU Operation: verify the transfer (step 1 of 2)')->assertSee('Lim Siew Peng can do this step')
+            ->call('verify')->assertForbidden();
+        Livewire::actingAs($hou)->test(Show::class, ['transfer' => $transfer])
+            ->assertSee('Your step: verify the transfer (step 1 of 2)')
+            ->call('startVerify')->set('stepComment', 'Quota checked.')->call('verify')->assertHasNoErrors();
+
+        // Then the CEO, asked on behalf of whoever requested it.
+        $transfer->refresh();
+        $request = $transfer->approvalRequest;
+        $this->assertSame(['Waiting for the CEO', 'verified', 'Lim Siew Peng', 'Quota checked.'], [$transfer->stageLabel(), $transfer->hou_outcome, $transfer->hou_by, $transfer->hou_note]);
+        $this->assertSame(['pending', $staff->id], [$request->status, $request->requested_by]);
+        $this->assertSame(0, $hou->unreadNotifications()->count());
+        Livewire::actingAs($staff)->withQueryParams(['tab' => 'approval'])->test(Show::class, ['transfer' => $transfer])->assertSet('tab', 'approval')
+            ->assertSeeInOrder(['1. Verified by HOU Operation', 'Done', 'Lim Siew Peng', 'Quota checked.', '2. Approved by CEO', 'Waiting', 'The CEO']);
+        $notification = $ceo->notifications()->sole();
         $this->assertSame([ApprovalRequested::class, '1 outsource worker from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd. Requested by Aida.'],
             [$notification->type, $notification->data['text']]);
+
+        Livewire::actingAs($ceo)->test(Notifications::class)->call('showRequest', $request->id)
+            ->assertSee('Verified by HOU Operation')->assertSee('Quota checked.')->call('approve')->assertHasNoErrors();
+        $this->assertSame(['approved', null], [$transfer->fresh()->status, $transfer->fresh()->approval_step]);
+        $this->assertSame(ApprovalDecided::class, $staff->notifications()->sole()->type);
+
+        Livewire::actingAs($staff)->withQueryParams(['tab' => 'activity'])->test(Index::class)
+            ->assertSeeInOrder(['Approved', 'Datuk Hamid', 'Verified by HOU Operation', 'Quota checked.', 'Lim Siew Peng', 'Requested', 'Aida']);
+    }
+
+    public function test_hou_operation_or_the_ceo_may_reject_a_transfer_which_ends_it(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $hou = $this->hou();
+        $ceo = $this->management();
+        $atHou = fn (string $worker) => $this->transfer($bina, $mega, [$this->worker($bina, $worker)],
+            attributes: ['approval_step' => 'hou_verified', 'requested_by_id' => $staff->id]);
+
+        // HOU Operation reject it with the reason: it ends, and whoever requested it is told.
+        $first = $atHou('Ram Bahadur Rai');
+        Livewire::actingAs($hou)->test(Show::class, ['transfer' => $first])
+            ->call('startReject')->call('reject')->assertHasErrors('rejectReason')
+            ->set('rejectReason', 'No quota left.')->call('reject')->assertHasNoErrors()
+            ->assertSee('Rejected by Lim Siew Peng (HOU Operation)')->assertSee('Reason: No quota left.');
+        $this->assertSame(['rejected', null, 'rejected', null], [$first->fresh()->status, $first->fresh()->approval_step, $first->fresh()->hou_outcome, $first->fresh()->approvalRequest]);
+        $this->assertSame(['Transfer '.$first->reference_no.' rejected by HOU Operation', 'red'],
+            [$staff->notifications()->sole()->data['title'], $staff->notifications()->sole()->data['color']]);
+        $this->assertSame(0, $ceo->notifications()->count());
+        $this->assertSame(['Rejected', 'Not reached'], array_column($first->fresh()->approvalRows(), 'status'));
+
+        // Verified, then the CEO rejects it.
+        $second = $atHou('Hari Magar');
+        $second->verify($hou);
+        Livewire::actingAs($ceo)->test(Notifications::class)->call('showRequest', $second->fresh()->approvalRequest->id)
+            ->set('decisionNote', 'The receiving contractor is under review.')->call('reject')->assertHasNoErrors();
+        $this->assertSame(['rejected', null], [$second->fresh()->status, $second->fresh()->approval_step]);
+        $this->assertSame(['Done', 'Rejected'], array_column($second->fresh()->approvalRows(), 'status'));
     }
 
     public function test_handover_moves_the_workers_and_their_employment(): void
@@ -274,7 +349,7 @@ class LocalTransferTest extends TestCase
         $this->assertSame([$bina->id, 'approved'], [$ram->fresh()->contractor_id, $transfer->fresh()->status]);
     }
 
-    public function test_cancelling_a_transfer_withdraws_the_request_to_management(): void
+    public function test_cancelling_a_transfer_withdraws_the_request_to_the_ceo(): void
     {
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
@@ -290,6 +365,12 @@ class LocalTransferTest extends TestCase
         $this->assertSame(['cancelled', 'Aida', 'No longer needed.'], [$transfer->fresh()->status, $transfer->fresh()->cancelled_by, $transfer->fresh()->cancel_reason]);
         $this->assertSame('withdrawn', $request->fresh()->status);
         $this->assertSame(0, $management->unreadNotifications()->count());
+        $this->assertSame(['Not on record', 'Cancelled'], array_column($transfer->fresh()->approvalRows(), 'status'));
+
+        // Cancelled while it waited for HOU Operation: the CEO's step was never reached.
+        $atHou = $this->transfer($bina, $mega, [$this->worker($bina, 'Hari Magar')], attributes: ['approval_step' => 'hou_verified']);
+        $atHou->cancel('No longer needed.', 'Aida');
+        $this->assertSame(['Cancelled', 'Not reached'], array_column($atHou->fresh()->approvalRows(), 'status'));
     }
 
     public function test_a_request_opens_its_transfer_and_is_checked_before_approval(): void
@@ -561,5 +642,104 @@ class LocalTransferTest extends TestCase
         $this->assertSame([['Mega Bina Sdn. Bhd.', 2], ['Kota Bina Sdn. Bhd.', 1]], array_map(fn (array $row) => [$row['label'], $row['count']], $dashboard->topReceivers));
         $this->assertSame(route('local-transfers.index', ['search' => 'Mega Bina Sdn. Bhd.']), $dashboard->topReceivers[0]['url']);
         $this->assertSame([$ended->reference_no, $later->reference_no], $dashboard->dueBackSoonest->pluck('reference_no')->all());
+    }
+
+    public function test_each_ending_ticks_a_transfer_as_done_by_whoever_took_the_last_step(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $hou = $this->hou();
+        $atHou = fn (string $worker) => $this->transfer($bina, $mega, [$this->worker($bina, $worker)], attributes: ['approval_step' => 'hou_verified']);
+        $done = fn (LocalTransfer $transfer) => [$transfer->fresh()->done_by, $transfer->fresh()->done_note, $transfer->fresh()->done_user_id];
+
+        $rejectedByHou = $atHou('Ram Bahadur Rai');
+        $rejectedByHou->rejectAtStep($hou, 'No quota left.');
+        $this->assertSame(['Lim Siew Peng', 'Rejected by HOU Operation: No quota left.', $hou->id], $done($rejectedByHou));
+
+        $rejectedByCeo = $atHou('Hari Magar');
+        $rejectedByCeo->verify($hou);
+        $rejectedByCeo->fresh()->approvalRequest->reject($ceo = $this->management(), 'Under review.');
+        $this->assertSame(['Datuk Hamid', 'Rejected by the CEO: Under review.', $ceo->id], $done($rejectedByCeo));
+
+        $cancelled = $atHou('Bal Gurung');
+        $cancelled->cancel('No longer needed.', 'Aida');
+        $this->assertSame(['Aida', 'Cancelled: No longer needed.', null], $done($cancelled));
+
+        // Approved is not the end: the handover is.
+        $approved = $this->transfer($bina, $mega, [$this->worker($bina, 'Dil Tamang')], 'approved');
+        $this->assertFalse($approved->isDone());
+        Livewire::actingAs($this->staff('Faizal'))->test(Show::class, ['transfer' => $approved])
+            ->call('startHandover')->call('handOver')->assertHasNoErrors()
+            ->assertSee('Done: ticked by Faizal')->assertSee('Remark: 1 worker handed over to Mega Bina Sdn. Bhd.')
+            ->assertDontSee('Undo done')->call('startMarkDone')->assertForbidden();
+        $this->assertSame([['done', 'Faizal']], $approved->fresh()->doneMarks->map(fn ($mark) => [$mark->action, $mark->by])->all());
+    }
+
+    public function test_a_transfer_done_stays_locked_until_a_super_admin_undoes_it_then_staff_mark_it_done_again(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $renewalOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['renewal']]);
+        $superAdmin = User::factory()->create(['name' => 'Faizal', 'role' => User::ROLE_SUPER_ADMIN]);
+        $transfer = $this->transfer($bina, $mega, [$this->worker($bina, 'Hari Magar')], 'approved');
+        $transfer->handOver(today(), 'Aida');
+
+        // Locked: the transfer itself refuses any change.
+        $transfer->refresh();
+        try {
+            $transfer->update(['reason' => 'Changed afterwards.']);
+            $this->fail('A transfer marked as done was changed.');
+        } catch (LogicException $e) {
+            $this->assertSame('Transfer '.$transfer->reference_no.' is marked as done, so it is locked. A Super Admin can undo that.', $e->getMessage());
+        }
+        $this->assertSame('Project ended.', $transfer->fresh()->reason);
+        Livewire::actingAs($staff)->test(Show::class, ['transfer' => $transfer])->call('startUndoDone')->assertForbidden();
+
+        // A Super Admin undoes it with a reason, so it can be put right.
+        Livewire::actingAs($superAdmin)->test(Show::class, ['transfer' => $transfer])
+            ->call('startUndoDone')->call('undoDone')->assertHasErrors(['undoDoneReason' => 'required'])
+            ->set('undoDoneReason', 'Handover date keyed in wrongly.')->call('undoDone')->assertHasNoErrors()
+            ->assertSee('Next: mark it as done again')->assertSee('Reason: Handover date keyed in wrongly.')
+            ->assertSeeInOrder(['Done undone by Faizal', 'Handover date keyed in wrongly.', 'Marked as done by Aida', '1 worker handed over to Mega Bina Sdn. Bhd.']);
+        $transfer->refresh()->update(['completed_at' => today()->subDay()]);
+        $this->assertNull($transfer->done_at);
+
+        // Then staff who open Local Transfer mark it as done again; all three stay in its history.
+        $this->assertSame([false, true], [$transfer->canMarkDone($renewalOnly), $transfer->canMarkDone($staff)]);
+        Livewire::actingAs($staff)->test(Show::class, ['transfer' => $transfer])
+            ->call('startMarkDone')->set('doneRemark', 'Handover date put right.')->call('markDone')->assertHasNoErrors()
+            ->assertSee('Done: ticked by Aida')->assertSee('Remark: Handover date put right.');
+        $this->assertSame([['done', 'Aida', 'Handover date put right.'], ['undone', 'Faizal', 'Handover date keyed in wrongly.'], ['done', 'Aida', '1 worker handed over to Mega Bina Sdn. Bhd.']],
+            $transfer->fresh()->doneMarks->map(fn ($mark) => [$mark->action, $mark->by, $mark->note])->all());
+    }
+
+    public function test_transfers_that_ended_before_ticking_was_automatic_are_ticked_from_the_step_that_ended_them(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $hou = $this->hou();
+        $ceo = $this->management();
+        $ended = fn (string $worker, string $status, array $attributes) => $this->transfer($bina, $mega, [$this->worker($bina, $worker)], $status, attributes: $attributes);
+
+        $handedOver = $ended('Ram Bahadur Rai', 'completed', ['completed_at' => today()->subWeek(), 'completed_by' => 'Aida', 'updated_at' => now()->subDays(6)]);
+        $cancelled = $ended('Hari Magar', 'cancelled', ['cancelled_at' => now()->subDays(5), 'cancelled_by' => 'Aida', 'cancel_reason' => 'No longer needed.']);
+        $rejectedByHou = $ended('Bal Gurung', 'rejected', ['hou_outcome' => 'rejected', 'hou_user_id' => $hou->id, 'hou_by' => $hou->name, 'hou_at' => now()->subDays(4), 'hou_note' => 'No quota left.']);
+        $rejectedByCeo = $ended('Dil Tamang', 'rejected', ['hou_outcome' => 'verified']);
+        ApprovalRequest::submit($rejectedByCeo, $this->staff())->update(['status' => 'rejected', 'decided_by' => $ceo->id, 'decided_at' => now()->subDays(3), 'decision_note' => 'Under review.']);
+        $stillOpen = $ended('Mohan Thapa', 'approved', []);
+        $undone = $ended('Arjun Rai', 'completed', ['completed_by' => 'Aida']);
+        $undone->doneMarks()->create(['action' => 'undone', 'by' => 'Faizal', 'note' => 'Keyed in wrongly.']);
+
+        $this->assertSame(4, LocalTransfer::closeOffEnded());
+
+        $tick = fn (LocalTransfer $transfer) => [$transfer->fresh()->done_by, $transfer->fresh()->done_user_id, $transfer->fresh()->done_note, $transfer->fresh()->done_at?->toDateString()];
+        $this->assertSame(['Aida', null, '1 worker handed over to Mega Bina Sdn. Bhd.', today()->subDays(6)->toDateString()], $tick($handedOver));
+        $this->assertSame(['Aida', null, 'Cancelled: No longer needed.', today()->subDays(5)->toDateString()], $tick($cancelled));
+        $this->assertSame(['Lim Siew Peng', $hou->id, 'Rejected by HOU Operation: No quota left.', today()->subDays(4)->toDateString()], $tick($rejectedByHou));
+        $this->assertSame(['Datuk Hamid', $ceo->id, 'Rejected by the CEO: Under review.', today()->subDays(3)->toDateString()], $tick($rejectedByCeo));
+        $this->assertSame([null, null, null, null], $tick($stillOpen));
+        $this->assertSame([null, null, null, null], $tick($undone));
+        $this->assertSame(today()->subDays(5)->toDateString(), $cancelled->doneMarks()->sole()->created_at->toDateString());
     }
 }

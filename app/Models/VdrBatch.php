@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasApprovalChain;
 use App\Notifications\VdrBatchNotice;
 use App\Support\OutsourceContract;
@@ -36,7 +37,7 @@ use Illuminate\Support\Facades\DB;
  */
 class VdrBatch extends Model
 {
-    use HasApprovalChain;
+    use CanBeMarkedDone, HasApprovalChain;
 
     protected $guarded = [];
 
@@ -56,6 +57,9 @@ class VdrBatch extends Model
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
+    /** The module (User::MODULES) whose staff do the approval chain's steps. */
+    public const MODULE = 'vdr';
+
     /**
      * CLAB's approval chain, in order. position: the staff position whose step it is (User::POSITIONS);
      * the CEO's step is Management's, asked for with an ApprovalRequest once Finance have verified.
@@ -71,17 +75,20 @@ class VdrBatch extends Model
     /** Stages a batch ends in. */
     public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
-    /** After the CEO's approval: what staff record next at each stage, on the batch page. */
+    /**
+     * After the CEO's approval: what staff record next at each stage, in a modal on the batch page, or on a page of
+     * its own ("page", a RecordStage stage) when every worker has an entry.
+     */
     public const NEXT_ACTIONS = [
-        'approved' => ['action' => 'Submit to FWCMS', 'icon' => 'send', 'modal' => 'batch-fwcms',
+        'approved' => ['action' => 'Submit to FWCMS', 'icon' => 'send', 'page' => 'fwcms',
             'text' => "Submit it to FWCMS under one of CLAB's quotas, with each worker's FWCMS reference."],
-        'submitted' => ['action' => 'Record Calling Visa', 'icon' => 'stamp', 'modal' => 'batch-visa',
+        'submitted' => ['action' => 'Record Calling Visa', 'icon' => 'stamp', 'page' => 'calling-visa',
             'text' => "Once FWCMS approve the Calling Visa, record each worker's CV receipt. If FWCMS reject the batch, record that instead."],
         'visa_approved' => ['action' => 'Record arrival', 'icon' => 'plane-landing', 'modal' => 'batch-arrival',
             'text' => 'On the arrival date, record who came. A worker who did not turn up is PTM, and the place stays used.'],
         'arrived' => ['action' => 'Hand over', 'icon' => 'handshake', 'modal' => 'batch-handover',
             'text' => 'Hand the workers over to the contractor. They are added to Labour, and their work permits (PLKS) are applied for.'],
-        'handed_over' => ['action' => 'Record PLKS', 'icon' => 'id-card', 'modal' => 'batch-permits',
+        'handed_over' => ['action' => 'Record PLKS', 'icon' => 'id-card', 'page' => 'plks',
             'text' => "Once Immigration issue the work permits (PLKS), record each worker's permit. The batch is then complete."],
     ];
 
@@ -285,13 +292,13 @@ class VdrBatch extends Model
 
         DB::transaction(function () use ($by, $reason, $on) {
             $this->update(['status' => 'rejected', 'rejected_at' => $on, 'reject_reason' => $reason]);
-            VdrLog::event($this, "Rejected by FWCMS: {$reason}", $by->name);
+            $this->endWith("Rejected by FWCMS: {$reason}", $by);
         });
     }
 
     /**
      * On the arrival date: the workers who came, and those who did not turn up (PTM), whose places stay used.
-     * If nobody came, the batch is closed.
+     * If nobody came, the batch is closed (and ticked as done).
      */
     public function recordArrival(User $by, CarbonInterface $on, array $ptmIds): void
     {
@@ -310,7 +317,12 @@ class VdrBatch extends Model
             $this->update($came === 0
                 ? ['status' => 'closed', 'arrived_at' => $on, 'closed_at' => $on, 'close_reason' => 'None of the workers turned up (PTM).']
                 : ['status' => 'arrived', 'arrived_at' => $on]);
-            VdrLog::event($this, "Workers arrived: {$came} of {$total}".($ptm ? ", {$ptm} did not turn up (PTM)." : '.'), $by->name);
+            $event = "Workers arrived: {$came} of {$total}".($ptm ? ", {$ptm} did not turn up (PTM)." : '.');
+            if ($came === 0) {
+                $this->endWith($event, $by);
+            } else {
+                VdrLog::event($this, $event, $by->name);
+            }
         });
     }
 
@@ -455,7 +467,7 @@ class VdrBatch extends Model
             }
             $this->update(['status' => 'completed', 'completed_at' => $on]);
             $count = $handedOver->count();
-            VdrLog::event($this, "PLKS issued for {$count} ".str('worker')->plural($count).'. Batch completed.', $by->name);
+            $this->endWith("PLKS issued for {$count} ".str('worker')->plural($count).'. Batch completed.', $by);
         });
     }
 
@@ -472,8 +484,15 @@ class VdrBatch extends Model
 
         DB::transaction(function () use ($by, $reason, $on) {
             $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason]);
-            VdrLog::event($this, "Batch closed: {$reason}", $by->name);
+            $this->endWith("Batch closed: {$reason}", $by);
         });
+    }
+
+    /** The step that ends the batch: kept on the tracking log, and the batch is ticked as done (CanBeMarkedDone). */
+    private function endWith(string $event, User $by): void
+    {
+        VdrLog::event($this, $event, $by->name);
+        $this->closeOff($by, $event);
     }
 
     /** Whether the batch has got far enough for a letter (LETTERS): the dates show what it reached, even once closed. */
@@ -514,6 +533,30 @@ class VdrBatch extends Model
     public function approvalName(): string
     {
         return "Batch {$this->batch_no}";
+    }
+
+    /** Completed, rejected by FWCMS or closed: it is ticked as done. */
+    public function hasEnded(): bool
+    {
+        return in_array($this->status, self::ENDED_STAGES, true);
+    }
+
+    public function doneName(): string
+    {
+        return $this->approvalName();
+    }
+
+    /** @return array{by: ?string, at: ?CarbonInterface, remark: ?string} */
+    protected function endingStep(): array
+    {
+        $event = $this->logs()->where('kind', 'event')->first();
+
+        return ['by' => $event?->attend_by, 'at' => $event?->logged_at, 'remark' => $event?->remarks];
+    }
+
+    protected function logDone(string $text, string $by): void
+    {
+        $this->logEvent($text, $by);
     }
 
     protected function approvedNext(): string

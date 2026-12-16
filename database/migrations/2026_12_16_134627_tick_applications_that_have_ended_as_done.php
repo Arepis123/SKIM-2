@@ -1,0 +1,24 @@
+<?php
+
+use App\Models\LocalTransfer;
+use App\Models\PermitRenewal;
+use App\Models\VdrBatch;
+use Illuminate\Database\Migrations\Migration;
+
+/**
+ * CLAB's rule: a VDR batch, PLKS renewal or local transfer is ticked as done when its last step is taken. This ticks
+ * those that ended before that, as if when they ended: by whoever took the last step, with what it recorded as the
+ * remark (CanBeMarkedDone::closeOffEnded()). Run it after the migration that adds the done columns.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        VdrBatch::closeOffEnded();
+        PermitRenewal::closeOffEnded();
+        LocalTransfer::closeOffEnded();
+    }
+
+    /** Nothing to undo: rolling back the done columns' migration takes every tick away. */
+    public function down(): void {}
+};

@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Labour\EditWorker;
+use App\Livewire\Labour\UploadWorkerDocuments;
 use App\Livewire\Labour\WorkerDetails;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
@@ -56,7 +58,7 @@ class WorkerDetailsTest extends TestCase
         return $worker;
     }
 
-    public function test_worker_details_has_the_five_tabs_and_is_view_only_for_management(): void
+    public function test_worker_details_has_the_five_tabs_for_those_who_open_labour(): void
     {
         $worker = $this->riadi($this->contractor(), $this->contractor(['name' => 'Seng Chong Tinsmith']));
 
@@ -69,9 +71,10 @@ class WorkerDetailsTest extends TestCase
             ->assertSeeInOrder(['Labour compliance', '2 of 5 not in place.', 'CIDB Green Card', 'Available', 'Skill certificate (SKK)', 'Not available'])
             ->assertSee('Local transfer');
 
-        // Management: view only (found through search).
-        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))
-            ->get(route('labour.workers.show', $worker))->assertOk()->assertSee('View only');
+        // Management too, once Super Admin tick Labour
+        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('labour.workers.show', $worker))->assertForbidden();
+        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'modules' => ['labour']]))
+            ->get(route('labour.workers.show', $worker))->assertOk()->assertSee('Apply for leave');
     }
 
     public function test_the_full_activity_log_shows_20_events_at_a_time(): void
@@ -85,8 +88,8 @@ class WorkerDetailsTest extends TestCase
         }
         $logged = fn (int $day) => "From Active · Hired. Check {$day}. By Aida.";
 
-        // 25 changes, the entry and two employers; Management may page through it too
-        $page = Livewire::actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->test(WorkerDetails::class, ['worker' => $worker])
+        // 25 changes, the entry and two employers
+        $page = Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker])
             ->assertSee([$logged(25), $logged(6), 'Showing 20 of 28'])->assertDontSee($logged(5))
             ->call('showMoreActivity')
             ->assertSee([$logged(5), $logged(1)])->assertDontSeeHtml('wire:click="showMoreActivity"');
@@ -120,11 +123,16 @@ class WorkerDetailsTest extends TestCase
         Storage::fake();
         $worker = $this->riadi($this->contractor(), $this->contractor());
         $pdf = fn (string $name) => UploadedFile::fake()->create($name, 200, 'application/pdf');
+        $aida = User::factory()->create(['name' => 'Aida']);
+        $upload = fn () => Livewire::actingAs($aida)->test(UploadWorkerDocuments::class, ['worker' => $worker->fresh()]);
 
-        $page = Livewire::actingAs(User::factory()->create(['name' => 'Aida']))->test(WorkerDetails::class, ['worker' => $worker])
+        $page = Livewire::actingAs($aida)->test(WorkerDetails::class, ['worker' => $worker])
             ->set('tab', 'documents')
             ->assertSee('0 documents on file.')
-            ->call('uploadDocuments')->assertHasErrors('files')
+            ->assertSee(route('labour.workers.upload-documents', $worker));
+
+        $upload()
+            ->call('submit')->assertHasErrors('files')
             // Types are guessed from the file names; passport and permit rows get the worker's numbers.
             ->set('incoming', [$pdf('E2087904-PLKS_4.pdf'), UploadedFile::fake()->image('riadi.jpg'), $pdf('scan-letter.pdf'), $pdf('laporan-polis.pdf')])
             ->assertCount('files', 4)
@@ -136,16 +144,17 @@ class WorkerDetailsTest extends TestCase
             ->assertSet('uploads.2.type', 'other')
             ->set('uploads.1.type', 'passport')->assertSet('uploads.1.file_no', 'E2087904')
             ->set('uploads.1.type', 'photo')->assertSet('uploads.1.file_no', '')
-            ->call('uploadDocuments')
+            ->call('submit')
             ->assertHasErrors('uploads.2.description')
             ->set('uploads.2.description', 'Visa')
-            ->set('uploads.0.file_no', '')->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
-            ->set('uploads.0.file_no', 'KDN/16031/EKAXT1458256')->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', '')->call('submit')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', 'KDN/16031/EKAXT1458256')->call('submit')->assertHasErrors('uploads.0.file_no')
             ->set('uploads.0.file_no', 'EP900516228180525F09')
-            ->call('uploadDocuments')
+            ->call('submit')
             ->assertHasNoErrors()
-            ->assertSet('files', [])
-            ->assertSee('3 documents on file.');
+            ->assertRedirect(route('labour.workers.show', ['worker' => $worker, 'tab' => 'documents']));
+        $this->assertSame('3 documents uploaded.', session('toast'));
+        $page->call('$refresh')->assertSee('3 documents on file.');
 
         $permit = $worker->documents()->where('type', 'permit')->first();
         $this->assertSame(['E2087904-PLKS-1.pdf', 1, 'EP900516228180525F09', 'E2087904-PLKS_4.pdf', 'Aida'],
@@ -155,10 +164,10 @@ class WorkerDetailsTest extends TestCase
 
         // A second permit is the next version and becomes current, and its no. becomes the worker's permit no.
         $other = $worker->contractor->workerRecords()->create(['name' => 'Other', 'passport_no' => 'B1', 'nationality' => 'Nepal', 'permit_no' => 'EP111111111111111A11']);
-        $page->set('incoming', [$pdf('plks-2025.pdf')])
-            ->set('uploads.0.file_no', 'EP111111111111111A11')->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
-            ->set('uploads.0.file_no', 'ep222222222222222b22')->call('uploadDocuments')->assertHasNoErrors()
-            ->assertSee('E2087904-PLKS-2.pdf')->assertSee('E2087904-PLKS-1.pdf');
+        $upload()->set('incoming', [$pdf('plks-2025.pdf')])
+            ->set('uploads.0.file_no', 'EP111111111111111A11')->call('submit')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', 'ep222222222222222b22')->call('submit')->assertHasNoErrors();
+        $page->call('$refresh')->assertSee('E2087904-PLKS-2.pdf')->assertSee('E2087904-PLKS-1.pdf');
         $this->assertSame('EP222222222222222B22', $worker->fresh()->permit_no);
         $list = $page->instance()->documentList();
         $this->assertSame(['PLKS-2', 'PLKS-1'], $list->where('type', 'permit')->map->code()->values()->all());
@@ -175,20 +184,21 @@ class WorkerDetailsTest extends TestCase
 
         // A new passport: its no. becomes the worker's, the previous one becomes the old passport no.,
         // and the file is named after the new passport.
-        $page->set('docType', '')->set('incoming', [$pdf('passport-new.pdf')])
+        $upload()->set('incoming', [$pdf('passport-new.pdf')])
             ->assertSet('uploads.0.type', 'passport')->assertSet('uploads.0.file_no', 'E2087904')
-            ->set('uploads.0.file_no', 'b1')->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', 'b1')->call('submit')->assertHasErrors('uploads.0.file_no')
             ->assertSee('Another worker has this passport no.')
-            ->set('uploads.0.file_no', '')->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
-            ->set('uploads.0.file_no', 'c3194402')->call('uploadDocuments')->assertHasNoErrors()
-            ->assertSee('C3194402-PASS-1.pdf');
+            ->set('uploads.0.file_no', '')->call('submit')->assertHasErrors('uploads.0.file_no')
+            ->set('uploads.0.file_no', 'c3194402')->call('submit')->assertHasNoErrors();
+        $this->assertSame('1 document uploaded. Passport no. updated to C3194402; E2087904 is now the old passport no.', session('toast'));
+        $page->set('docType', '')->assertSee('C3194402-PASS-1.pdf');
         $worker->refresh();
         $this->assertSame(['C3194402', 'E2087904'], [$worker->passport_no, $worker->old_passport_no]);
 
         // A rescan of an earlier passport or PLKS keeps the current numbers.
-        $page->set('incoming', [$pdf('old-passport.pdf'), $pdf('plks-2023.pdf')])
+        $upload()->set('incoming', [$pdf('old-passport.pdf'), $pdf('plks-2023.pdf')])
             ->set('uploads.0.file_no', 'E2087904')->set('uploads.1.file_no', 'EP900516228180525F09')
-            ->call('uploadDocuments')->assertHasNoErrors();
+            ->call('submit')->assertHasNoErrors();
         $worker->refresh();
         $this->assertSame(['C3194402', 'E2087904', 'EP222222222222222B22'], [$worker->passport_no, $worker->old_passport_no, $worker->permit_no]);
     }
@@ -197,14 +207,15 @@ class WorkerDetailsTest extends TestCase
     {
         Storage::fake();
         $worker = $this->riadi($this->contractor(), $this->contractor());
+        $staff = User::factory()->create();
 
-        Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker])
-            ->set('tab', 'documents')
+        Livewire::actingAs($staff)->test(UploadWorkerDocuments::class, ['worker' => $worker])
             ->set('incoming', [UploadedFile::fake()->create('police-report-cancel-permit.pdf', 200, 'application/pdf')])
             ->assertSet('uploads.0.type', 'police_report')->assertSet('uploads.0.file_no', '')
-            ->call('uploadDocuments')->assertHasErrors('uploads.0.file_no')
+            ->call('submit')->assertHasErrors('uploads.0.file_no')
             ->set('uploads.0.file_no', 'sentul/054321/26')
-            ->call('uploadDocuments')->assertHasNoErrors()
+            ->call('submit')->assertHasNoErrors();
+        Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker])->set('tab', 'documents')
             ->assertSee(['Police report', 'E2087904-POLICE-1.pdf', 'SENTUL/054321/26']);
 
         $report = $worker->documents()->sole();
@@ -217,7 +228,7 @@ class WorkerDetailsTest extends TestCase
     {
         $worker = $this->riadi($this->contractor(), $this->contractor());
 
-        Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker])
+        Livewire::actingAs(User::factory()->create())->test(UploadWorkerDocuments::class, ['worker' => $worker])
             ->set('incoming', [UploadedFile::fake()->create('setup.exe', 10)])
             ->assertHasErrors(['incoming.0' => 'mimes'])
             ->assertCount('files', 0)
@@ -226,61 +237,75 @@ class WorkerDetailsTest extends TestCase
             ->assertCount('files', 1);
     }
 
-    public function test_each_section_is_edited_in_its_own_modal(): void
+    public function test_the_details_are_edited_on_one_page_and_only_the_sections_changed_are_checked(): void
     {
         $worker = $this->riadi($this->contractor(), $this->contractor());
-        $page = Livewire::actingAs(User::factory()->create())->test(WorkerDetails::class, ['worker' => $worker]);
+        $staff = User::factory()->create();
+        $edit = fn (string $section = '') => Livewire::actingAs($staff)->withQueryParams(['section' => $section])->test(EditWorker::class, ['worker' => $worker->fresh()]);
+        $tab = fn (string $tab) => route('labour.workers.show', ['worker' => $worker, 'tab' => $tab]);
 
-        // Personal details: loaded into the form, checked, saved.
-        $page->call('edit', 'personal')
+        // A card's Edit button opens the page at that card
+        Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker])->set('tab', 'biodata')
+            ->assertSee(route('labour.workers.edit', ['worker' => $worker, 'section' => 'passport']));
+        $this->get(route('labour.workers.edit', ['worker' => $worker, 'section' => 'passport']))->assertOk()
+            ->assertSeeInOrder(['Edit worker', 'Riadi Siahaan', 'Personal details', 'Passport and permit', 'Next of kin', 'Bank and contributions', 'Trade and skill', 'CIDB Green Card', 'Current employment']);
+
+        // Personal details: loaded into the form, checked, saved, and back on the Biodata tab.
+        $edit('personal')
             ->assertSet('form.name', 'Riadi Siahaan')->assertSet('form.date_of_birth', '2002-12-29')->assertSet('form.state', 'Johor')
-            ->assertSee('Edit personal details')
             ->set('form.date_of_birth', today()->subYears(17)->toDateString())->set('form.postcode', '850')->set('form.nationality', 'Atlantis')
-            ->call('save')
+            ->call('submit')
             ->assertHasErrors(['form.date_of_birth', 'form.postcode', 'form.nationality'])
             ->assertSee('The worker must be at least 18 years old.')
             ->set('form.date_of_birth', '2002-12-29')->set('form.postcode', '85000')->set('form.nationality', 'Indonesia')
             ->set('form.phone', '012-3456789')->set('form.place_of_birth', '  ')->set('form.home_address', 'Jl. Kenanga No. 4, RT.02/RW.011, Siborna')
-            ->call('save')
+            ->call('submit')
             ->assertHasNoErrors()
-            ->assertSet('section', null)
-            ->assertSee('Jl. Kenanga No. 4, RT.02/RW.011, Siborna');
+            ->assertRedirect($tab('biodata'));
+        $this->assertSame('Personal details updated.', session('toast'));
         $worker->refresh();
         $this->assertSame(['012-3456789', null, 'Jl. Kenanga No. 4, RT.02/RW.011, Siborna'], [$worker->phone, $worker->place_of_birth, $worker->home_address]);
 
         // A new passport no.: the previous one becomes the old passport no.
-        $page->call('edit', 'passport')->set('form.passport_no', 'e3100200')->set('form.passport_expires_at', '2036-03-01')->call('save')->assertHasNoErrors();
+        $edit('passport')->set('form.passport_no', 'e3100200')->set('form.passport_expires_at', '2036-03-01')->call('submit')->assertHasNoErrors();
         $worker->refresh();
         $this->assertSame(['E3100200', 'E2087904', '2036-03-01'], [$worker->passport_no, $worker->old_passport_no, $worker->passport_expires_at->toDateString()]);
 
         // The permit no. must be EP + 18 letters or digits; it is saved in capitals.
         foreach (['KDN/16031/EKAXT1458256', '900516228180525F09', 'EP900516228180525F0'] as $bad) {
-            $page->call('edit', 'passport')->set('form.permit_no', $bad)->call('save')->assertHasErrors('form.permit_no');
+            $edit('passport')->set('form.permit_no', $bad)->call('submit')->assertHasErrors('form.permit_no')->assertSee('The permit no. must start with EP');
         }
-        $page->assertSee('The permit no. must start with EP');
-        $page->call('edit', 'passport')->set('form.permit_no', 'ep900516228180525f10')->call('save')->assertHasNoErrors();
+        $edit('passport')->set('form.permit_no', 'ep900516228180525f10')->call('submit')->assertHasNoErrors();
         $this->assertSame('EP900516228180525F10', $worker->fresh()->permit_no);
 
         // Another worker's passport no. is refused.
-        $other = $worker->contractor->workerRecords()->create(['name' => 'Other', 'passport_no' => 'B7654321', 'nationality' => 'Nepal']);
-        $page->call('edit', 'passport')->set('form.passport_no', 'B7654321')->call('save')->assertHasErrors('form.passport_no');
+        $worker->contractor->workerRecords()->create(['name' => 'Other', 'passport_no' => 'B7654321', 'nationality' => 'Nepal']);
+        $edit('passport')->set('form.passport_no', 'B7654321')->call('submit')->assertHasErrors('form.passport_no');
 
-        // Skill, Green Card and employment terms.
-        $page->call('edit', 'skill')->set('form.work_trade', 'TL')->set('form.scc_ref_no', 'SKK/TL/2026/00012')->call('save')->assertHasErrors('form.scc_accredited_at')
-            ->set('form.scc_accredited_at', '2026-06-01')->call('save')->assertHasNoErrors();
-        $page->call('edit', 'green_card')->set('form.biometric_registered', false)->call('save')->assertHasNoErrors();
+        // Skill, Green Card and employment terms, changed together and saved at once.
         $recruiter = Recruiter::named('PT Bina Insan Mandiri', 'Indonesia');
-        $page->call('edit', 'employment')->assertSet('form.jtk_submitted', false)->assertSee('PT Bina Insan Mandiri · Indonesia')
-            ->set('form.recruiter_id', (string) ($recruiter->id + 1))->call('save')->assertHasErrors('form.recruiter_id')
-            ->set('form.recruiter_id', (string) $recruiter->id)
-            ->set('form.jtk_submitted', true)->call('save')->assertHasErrors('form.jtk_reference_no')
-            ->set('form.jtk_reference_no', 'jtk/60k/2023/01234')->set('form.salary', '1800')->set('form.type', 'outsource')->call('save')->assertHasNoErrors();
+        $edit()->assertSet('form.jtk_submitted', false)->assertSee('PT Bina Insan Mandiri · Indonesia')
+            ->set('form.work_trade', 'TL')->set('form.scc_ref_no', 'SKK/TL/2026/00012')->set('form.biometric_registered', false)
+            ->set('form.recruiter_id', (string) ($recruiter->id + 1))->set('form.jtk_submitted', true)
+            ->call('submit')->assertHasErrors(['form.scc_accredited_at', 'form.recruiter_id', 'form.jtk_reference_no'])
+            ->set('form.scc_accredited_at', '2026-06-01')->set('form.recruiter_id', (string) $recruiter->id)
+            ->set('form.jtk_reference_no', 'jtk/60k/2023/01234')->set('form.salary', '1800')->set('form.type', 'outsource')
+            ->call('submit')->assertHasNoErrors()->assertRedirect($tab('skill'));
+        $this->assertSame('3 sections updated: Trade and skill, CIDB Green Card, Current employment.', session('toast'));
 
         $worker->refresh();
         $this->assertSame(['TL', 'SKK/TL/2026/00012', false, true, 'JTK/60K/2023/01234', '1800.00', 'outsource', $recruiter->id],
             [$worker->work_trade, $worker->scc_ref_no, $worker->biometric_registered, $worker->jtk_submitted, $worker->jtk_reference_no, $worker->salary, $worker->type, $worker->recruiter_id]);
+        $page = Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker]);
         $page->set('tab', 'employment')->assertSee('PT Bina Insan Mandiri');
         $page->set('tab', 'skill')->assertSee('TL – Tiler', false)->assertSee('Accredited');
+
+        // Only the sections changed are checked: a gap in another one (as in legacy records) does not block the save.
+        $worker->update(['date_of_birth' => null]);
+        $edit('bank')->set('form.bank_name', 'Maybank')->call('submit')->assertHasNoErrors()->assertRedirect($tab('biodata'));
+        $this->assertSame('Maybank', $worker->fresh()->bank_name);
+        $edit()->call('submit')->assertHasNoErrors()->assertRedirect(route('labour.workers.show', $worker));
+        $this->assertSame('Nothing changed.', session('toast'));
     }
 
     public function test_the_photo_is_the_latest_photo_document_and_earlier_ones_are_kept(): void
@@ -303,7 +328,7 @@ class WorkerDetailsTest extends TestCase
         $page->assertSee(route('labour.workers.photo', ['worker' => $worker, 'v' => $photos[1]->id]), false);
 
         $this->actingAs($staff)->get(route('labour.workers.photo', $worker))->assertOk();
-        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('labour.workers.photo', $worker))->assertOk(); // view only
+        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('labour.workers.photo', $worker))->assertForbidden(); // no Labour
         auth()->logout();
         $this->get(route('labour.workers.photo', $worker))->assertRedirect(route('login'));
     }

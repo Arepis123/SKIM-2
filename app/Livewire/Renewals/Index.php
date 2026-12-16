@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Renewals;
 
+use App\Livewire\Concerns\SavesViews;
 use App\Models\PermitRenewal;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
@@ -21,6 +22,7 @@ use Livewire\WithPagination;
 #[Title('PLKS renewal')]
 class Index extends Component
 {
+    use SavesViews;
     use WithPagination;
 
     private const SORTABLE = [
@@ -84,6 +86,18 @@ class Index extends Component
     {
         $this->reset(...self::FILTERS);
         $this->resetPage();
+    }
+
+    /** @return list<string> */
+    protected function savedViewFields(): array
+    {
+        return self::FILTERS;
+    }
+
+    /** Filters set in the Filters popover (for its badge). */
+    public function advancedFilterCount(): int
+    {
+        return count(array_filter([isset(PermitRenewal::FOLLOW_UPS[$this->followUp]), $this->waiting]));
     }
 
     public function hasFilters(): bool

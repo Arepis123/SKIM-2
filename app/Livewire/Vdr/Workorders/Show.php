@@ -4,6 +4,7 @@ namespace App\Livewire\Vdr\Workorders;
 
 use App\Livewire\Concerns\KeepsVdrDocuments;
 use App\Livewire\Concerns\KeepsVdrLog;
+use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\VdrLog;
 use App\Models\VdrWorkorder;
 use Flux\Flux;
@@ -20,7 +21,7 @@ use Livewire\Component;
  */
 #[Layout('layouts.app')]
 #[Title('Workorder details')]
-class Show extends Component
+class Show extends Component implements ViewOnlyInModule
 {
     use KeepsVdrDocuments;
     use KeepsVdrLog;
@@ -29,6 +30,21 @@ class Show extends Component
 
     /** @var array<string, string> REQUIRED_DOCUMENTS key => date received ('' = not yet) */
     public array $received = [];
+
+    public function viewOnlyModule(): string
+    {
+        return 'vdr';
+    }
+
+    public function viewOnlyActions(): array
+    {
+        return ['downloadDocument'];
+    }
+
+    public function viewOnlyProperties(): array
+    {
+        return [];
+    }
 
     public function mount(VdrWorkorder $workorder): void
     {
