@@ -126,6 +126,7 @@ trait HasApprovalChain
             $this->recordStep($step, 'done', $by, $comment);
             $this->update(['approval_step' => $this->stepAfter($step)]);
             $this->logEvent(static::APPROVAL_STEPS[$step]['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
+            $this->stepDone($step, $by);
         });
 
         $this->closeNotices();
@@ -135,6 +136,9 @@ trait HasApprovalChain
             $this->notifyStepHolders($by);
         }
     }
+
+    /** What follows from a step done, for the application to add (nothing by default). */
+    protected function stepDone(string $step, User $by): void {}
 
     /** Sent back to Operation from the waiting step: a draft again, to put right and send again. */
     public function returnToOperation(User $by, string $reason): void
@@ -154,6 +158,7 @@ trait HasApprovalChain
 
         $this->recordStep('ceo_approved', 'done', $by, $note);
         $this->update(['status' => 'approved', 'approval_step' => null]);
+        $this->stepDone('ceo_approved', $by);
         $this->logEvent('Approved by CEO.'.($note ? ' '.$note : ''), $by->name);
         $this->closeNotices();
         $this->notifyPosition('operation', "{$this->approvalName()} approved by the CEO", $this->summaryLine().' '.$this->approvedNext(), 'green');

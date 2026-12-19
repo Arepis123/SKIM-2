@@ -12,7 +12,7 @@ use App\Models\Worker;
 use Livewire\Component;
 
 /**
- * ⌘K search in the header, on every page. Finds records as well as menus, by what CLAB staff search most
+ * ⌘K (Ctrl K on Windows) search in the header, on every page. Finds records as well as menus, by what CLAB staff search most
  * (7 Dec 2026): passport no., then company name, then CLAB ID; also permit no., worker name, SSM no. and
  * reference nos. An exact number comes first, so Enter opens it. With nothing typed: recently viewed,
  * actions and menus, from the modules the user opens. Management find approval requests too.

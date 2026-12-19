@@ -45,7 +45,7 @@
         </x-stat>
 
         <x-stat label="Permits renewed" icon="id-card" color="teal" :value="number_format($stats['renewed'])">
-            This month, in completed renewals
+            This month, as JIM's results came in
         </x-stat>
     </flux:card>
 
@@ -53,7 +53,7 @@
         <flux:card size="sm" class="flex flex-col gap-3">
             <div>
                 <flux:heading>Renewals in progress</flux:heading>
-                <flux:text class="card-header-text">At each stage.</flux:text>
+                <flux:text class="card-header-text">At each stage. Once approved, a renewal counts wherever its workers are.</flux:text>
             </div>
 
             <x-breakdown :rows="$this->stageRows" />

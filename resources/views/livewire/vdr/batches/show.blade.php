@@ -155,8 +155,14 @@
     @if ($returned)
         <div class="approval-callout">
             <flux:callout color="red" icon="undo-2"
-                :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')"
-                :text="'Reason: '.$returned->comment.' Put it right, then send the batch for approval again.'" />
+                :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')">
+                <flux:callout.text>
+                    Reason: {{ $returned->comment }}
+                    <x-info about="the return">
+                        <p>Put it right, then send the batch for approval again.</p>
+                    </x-info>
+                </flux:callout.text>
+            </flux:callout>
         </div>
     @elseif ($waiting && $waiting['position'])
         @php
@@ -165,17 +171,44 @@
         @endphp
         <div class="approval-callout">
             <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'"
-                :text="$myStep
-                    ? 'Check the batch, then '.mb_strtolower($waiting['action']).' it, or return it to Operation with the reason.'
-                    : ($holders->isNotEmpty() ? $holders->join(', ', ' or ').' can do this step.' : 'No one holds the '.$waiting['holder'].' position yet.').' They have been notified.'" />
+                :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'">
+                <flux:callout.text>
+                    @if ($myStep)
+                        Check the batch, then {{ mb_strtolower($waiting['action']) }} it.
+                        <x-info about="your step">
+                            <p>If something is wrong, return it to Operation with the reason.</p>
+                        </x-info>
+                    @elseif ($holders->isNotEmpty())
+                        {{ $holders->join(', ', ' or ') }} can do this step.
+                        <x-info about="this step">
+                            <p>They have been notified.</p>
+                        </x-info>
+                    @else
+                        No one holds the {{ $waiting['holder'] }} approval step yet.
+                        <x-info about="this step">
+                            <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
+                        </x-info>
+                    @endif
+                </flux:callout.text>
+            </flux:callout>
         </div>
     @elseif ($batch->approvalRequest && in_array($batch->status, ['in_approval', 'approved'], true))
         {{-- The CEO's step: decided in Notifications --}}
         <x-approval-callout :request="$batch->approvalRequest" :next="$batch->status === 'approved'" />
     @elseif ($next)
         <div class="approval-callout">
-            <flux:callout color="sky" :icon="$next['icon']" :heading="'Next: '.$next['action']" :text="$next['text']" />
+            <flux:callout color="sky" :icon="$next['icon']" :heading="'Next: '.$next['action']">
+                <flux:callout.text>
+                    {{ $next['text'] }}
+                    @isset($next['info'])
+                        <x-info :about="$next['action']">
+                            @foreach ($next['info'] as $point)
+                                <p>{{ $point }}</p>
+                            @endforeach
+                        </x-info>
+                    @endisset
+                </flux:callout.text>
+            </flux:callout>
         </div>
     @elseif ($batch->status === 'rejected')
         <div class="approval-callout">
@@ -190,8 +223,14 @@
         </div>
     @elseif ($editable)
         <div class="approval-callout" x-data="{ open: true }" x-show="open">
-            <flux:callout icon="pencil" color="sky" heading="Draft: workers can still be added or taken out"
-                text="Each worker uses one place in the workorder's quota. Taking a worker out gives the place back. Once the batch leaves draft, its places are used for good.">
+            <flux:callout icon="pencil" color="sky" heading="Draft: workers can still be added or taken out">
+                <flux:callout.text>
+                    Each worker uses one place in the workorder's quota.
+                    <x-info about="the quota places">
+                        <p>Taking a worker out gives the place back.</p>
+                        <p>Once the batch leaves draft, its places are used for good.</p>
+                    </x-info>
+                </flux:callout.text>
                 <x-slot name="controls">
                     <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
                 </x-slot>
@@ -224,7 +263,7 @@
     @if ($ptm && in_array($batch->status, ['arrived', 'handed_over', 'completed'], true))
         <div class="approval-callout" x-data="{ open: true }" x-show="open">
             <flux:callout color="amber" icon="user-x" :heading="$ptm.' '.str('worker')->plural($ptm).' did not turn up (PTM)'"
-                :text="'Their places stay used. A replacement batch applies for other workers'.($quotaProblem ? ', once the workorder has places: '.lcfirst($quotaProblem) : ' in their place, using places of its own.')">
+                :text="'Their places stay used. A replacement batch applies for other workers'.($quotaProblem ? ', once the workorder has places: '.lcfirst($quotaProblem) : ' in their place, using places of its own.')" inline>
                 <x-slot name="controls">
                     <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
                 </x-slot>
@@ -260,9 +299,15 @@
                 <div class="card-header">
                     <div>
                         <flux:heading>Workers</flux:heading>
-                        <flux:text class="card-header-text">
-                            {{ $batch->workers->count() }} {{ str('worker')->plural($batch->workers->count()) }} from {{ $batch->country }}. PTM (Pekerja Tidak Masuk): did not turn up on the arrival date; the place stays used.@if ($batch->handed_over_at) Workers handed over link to their record in Labour.@endif
-                        </flux:text>
+                        <div class="card-header-text">
+                            <flux:text inline>{{ $batch->workers->count() }} {{ str('worker')->plural($batch->workers->count()) }} from {{ $batch->country }}.</flux:text>
+                            <x-info about="the workers">
+                                <p>PTM (Pekerja Tidak Masuk): did not turn up on the arrival date. The place stays used.</p>
+                                @if ($batch->handed_over_at)
+                                    <p>Workers handed over link to their record in Labour.</p>
+                                @endif
+                            </x-info>
+                        </div>
                     </div>
                 </div>
 
@@ -407,7 +452,7 @@
 
         {{-- The batch, who sent it, and the contractor --}}
         <flux:tab.panel name="details" class="tab-panel">
-            <div class="grid gap-4 lg:grid-cols-2 items-start">
+            <div class="grid gap-4">
                 <flux:card size="sm">
                     <flux:heading>Batch</flux:heading>
                     <div>
@@ -440,12 +485,12 @@
                             <flux:heading>{{ $batch->branchLabel() }}</flux:heading>
                         </div>
                         <div>
-                            <flux:text>Person in charge (CLAB)</flux:text>
-                            <flux:heading>{{ $batch->person_in_charge }}</flux:heading>
-                        </div>
-                        <div>
                             <flux:text>Attending officer</flux:text>
                             <flux:heading>{{ $batch->attending_officer ?? '—' }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>Person in charge (CLAB)</flux:text>
+                            <flux:heading>{{ $batch->person_in_charge ?? '—' }}</flux:heading>
                         </div>
                         <div>
                             <flux:text>Replacement batch</flux:text>

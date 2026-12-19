@@ -4,7 +4,6 @@ namespace Database\Seeders;
 
 use App\Models\Contractor;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Facades\Storage;
 
 /**
  * Sample status history, special passes and documents for each contractor (fictional, deterministic).
@@ -26,13 +25,9 @@ class ContractorRecordsSeeder extends Seeder
 
     private const PASS_REASONS = ['Pending repatriation', 'Change of employer', 'Pending permit renewal', 'Court proceedings', 'Medical treatment'];
 
-    /** One sample CEO approval letter, attached to every seeded approved application. */
-    private const SAMPLE_APPROVAL_LETTER = 'special-pass-letters/samples/approval-letter.pdf';
-
     public function run(): void
     {
         mt_srand(6064);
-        Storage::put(self::SAMPLE_APPROVAL_LETTER, file_get_contents(database_path('seeders/files/sample-approval-letter.pdf')));
 
         foreach (Contractor::orderBy('id')->get() as $contractor) {
             $contractor->statusChanges()->delete();
@@ -161,7 +156,9 @@ class ContractorRecordsSeeder extends Seeder
                 $name = $given[mt_rand(0, count($given) - 1)].' '.$family[mt_rand(0, count($family) - 1)];
             } while (isset($used[$name]));
             $used[$name] = true;
-            $enteredDaysAgo = mt_rand(60, 3300);
+            // Most entered in the last nine years; one in nine 10–12 years ago, in years 11–13 of renewal as in
+            // legacy. Under 12 years, so ClabReturnSeeder still makes its own workers past the 13-year limit.
+            $enteredDaysAgo = mt_rand(1, 9) === 1 ? mt_rand(3650, 4350) : mt_rand(60, 3300);
 
             $workers[] = $c->workerRecords()->create([
                 'name' => $name,
@@ -173,7 +170,8 @@ class ContractorRecordsSeeder extends Seeder
                 // About a quarter are outsourced through CLAB; the rest are the contractor's own (normal).
                 'type' => mt_rand(1, 4) === 1 ? 'outsource' : 'normal',
                 'entered_at' => today()->subDays($enteredDaysAgo)->toDateString(),
-                'permit_expires_at' => today()->addDays(mt_rand(20, 540))->toDateString(),
+                // A work permit lasts a year (Worker::latestPermitExpiry)
+                'permit_expires_at' => today()->addDays(mt_rand(20, 365))->toDateString(),
                 // Added to SKIM some time in the last two years, never before the worker entered Malaysia.
                 'created_at' => now()->subDays(mt_rand(0, min($enteredDaysAgo, 730)))->subMinutes(mt_rand(0, 600)),
             ]);
@@ -234,10 +232,6 @@ class ContractorRecordsSeeder extends Seeder
                 'cancelled' => ! $pending && mt_rand(1, 12) === 1,
                 'applied_by' => $c->pic_name,
                 'approval_status' => $approved ? 'approved' : 'pending',
-                'approval_letter_path' => $approved ? self::SAMPLE_APPROVAL_LETTER : null,
-                'approval_letter_name' => $approved ? 'Approval letter.pdf' : null,
-                'approval_letter_uploaded_by' => $approved ? self::OFFICERS[mt_rand(0, count(self::OFFICERS) - 1)] : null,
-                'approval_letter_uploaded_at' => $approved?->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59)),
             ]);
             $app->assignReferenceNo();
 

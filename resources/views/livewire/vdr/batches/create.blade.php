@@ -38,22 +38,18 @@
                         <flux:select.option :value="$key">{{ $label }}</flux:select.option>
                     @endforeach
                 </flux:select>
-
-                <flux:input wire:model="personInCharge" label="Person in charge (CLAB)" />
-
-                <flux:input wire:model="attendingOfficer" label="Attending officer" badge="Optional" />
             </div>
         </flux:card>
 
         <flux:card size="sm">
             <flux:heading>Sender</flux:heading>
             <flux:text class="card-header-text">Who brought the application from the contractor.</flux:text>
-            <div class="form-grid card-form">
+            <div class="form-grid sender-grid card-form">
                 <flux:input wire:model="senderName" label="Name" />
 
                 <flux:input wire:model="senderIcNo" label="IC no." badge="Optional" placeholder="e.g. 800101-14-5678" />
 
-                <flux:input wire:model="senderPhone" label="Phone" />
+                <flux:phone wire:model="senderPhone" label="Phone" country="MY" :country-order="['MY']" :countries="\App\Support\PhoneNumber::countries()" />
 
                 <flux:input wire:model="senderEmail" type="email" label="Email" badge="Optional" />
             </div>

@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 
 /**
  * A worker's application for leave to return to their home country. Staff submit it; Management approve
@@ -16,6 +17,9 @@ use Illuminate\Support\Carbon;
 class LeaveApplication extends Model
 {
     protected $guarded = [];
+
+    /** The worker's substatus while away on approved leave (markAway); Configuration counts it as Inactive. */
+    public const AWAY_SUBSTATUS = 'Leave With Notice';
 
     /** Leave rules confirmed by CLAB (6 Dec 2026); maximum raised from 30 to 60 days. Reasons: Configuration > Labour > Leave reasons. */
     public const MAX_DAYS = 60;
@@ -69,6 +73,7 @@ class LeaveApplication extends Model
             'returned_at' => 'date',
             'applied_at' => 'datetime',
             'decided_at' => 'datetime',
+            'worker_away_at' => 'datetime',
         ];
     }
 
@@ -93,6 +98,43 @@ class LeaveApplication extends Model
     public function canMarkReturned(): bool
     {
         return in_array($this->status(), ['on_leave', 'overdue'], true);
+    }
+
+    /**
+     * The leave has started: the worker's substatus becomes AWAY_SUBSTATUS, by SKIM, keeping the one they had to put back
+     * when they return (markBack). Once per leave, while it's on (from the leave date to the return date, not back yet),
+     * and only for a worker still active. Their outsource contract carries on. Run nightly (skim:mark-workers-on-leave)
+     * and when leave that has already started is approved. True when the worker was marked away.
+     */
+    public function markAway(): bool
+    {
+        $worker = $this->worker;
+
+        if ($this->worker_away_at || $this->status() !== 'on_leave' || $worker->status !== 'active') {
+            return false;
+        }
+
+        ActivityLog::asSkim(fn () => DB::transaction(function () use ($worker) {
+            $this->update(['worker_away_at' => now(), 'worker_substatus_before' => $worker->substatus]);
+            $worker->changeSubstatus(
+                self::AWAY_SUBSTATUS,
+                "On leave {$this->reference_no}, {$this->leave_from->format('d M Y')} to {$this->return_by->format('d M Y')}.",
+                ActivityLog::SKIM,
+                keepContract: true,
+            );
+        }));
+
+        return true;
+    }
+
+    /** Back from leave: the substatus the worker had before markAway, unless staff have changed it since. */
+    public function markBack(string $by): void
+    {
+        $worker = $this->worker;
+
+        if ($this->worker_away_at && $worker->substatus === self::AWAY_SUBSTATUS) {
+            $worker->changeSubstatus((string) $this->worker_substatus_before, "Back from leave {$this->reference_no}.", $by);
+        }
     }
 
     public function hasLetter(): bool

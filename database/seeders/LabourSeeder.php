@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\LeaveApplication;
+use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
 use App\Support\OptionLists;
@@ -53,7 +54,8 @@ class LabourSeeder extends Seeder
     public function run(): void
     {
         // Workers who left: record how they got there, with the supporting document where there is one.
-        Worker::where('status', 'inactive')->get()->each(function (Worker $w) {
+        $userIds = User::pluck('id', 'name');
+        Worker::where('status', 'inactive')->get()->each(function (Worker $w) use ($userIds) {
             $change = $w->statusChanges()->create([
                 'from_status' => 'active', 'from_substatus' => 'Hired', 'to_status' => 'inactive', 'to_substatus' => $w->substatus,
                 'reason' => 'Reported by the contractor.', 'changed_by' => self::STAFF[array_rand(self::STAFF)],
@@ -74,7 +76,7 @@ class LabourSeeder extends Seeder
                     'type' => $type, 'sequence' => $sequence, 'file_no' => $reportNo, 'description' => $description,
                     'file_name' => WorkerDocument::storedName($w, $type, $sequence, 'pdf'),
                     'size' => mt_rand(80, 900) * 1024, 'path' => null,
-                    'uploaded_by' => $change->changed_by, 'uploaded_at' => $change->changed_at,
+                    'uploaded_by' => $change->changed_by, 'uploaded_by_id' => $userIds[$change->changed_by] ?? null, 'uploaded_at' => $change->changed_at,
                 ]);
             }
         });

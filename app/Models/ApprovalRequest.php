@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\Notification;
  * A request from staff for the CEO's approval. Only users ranked CEO (User::isCeo) decide it, and each of them is
  * notified; the first to approve or reject decides. Management and Super Admin see every request too. The staff
  * member who asked is then notified and carries
- * on with the next step: print the Immigration letter, upload the signed letter, or hand over the transferred workers.
+ * on with the next step, if any: print the Immigration letter, or hand over the transferred workers. A special pass
+ * needs none: the CEO's approval issues the passes.
  */
 class ApprovalRequest extends Model
 {
@@ -26,7 +27,7 @@ class ApprovalRequest extends Model
     /** What staff send for approval, keyed by the subject's morph alias (see AppServiceProvider). */
     public const TYPES = [
         'leave' => ['label' => 'Leave application', 'icon' => 'calendar', 'module' => 'labour', 'next' => 'Print the letter for Immigration.'],
-        'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'module' => 'contractor', 'next' => "Upload the CEO's signed letter to issue the passes."],
+        'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'module' => 'contractor'],
         'local_transfer' => ['label' => 'Local transfer', 'icon' => 'handshake', 'module' => 'local-transfer', 'next' => 'Hand over the workers.'],
         'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'module' => 'vdr', 'next' => 'Submit the batch to FWCMS.'],
         'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to JIM.'],
@@ -106,6 +107,14 @@ class ApprovalRequest extends Model
     public function module(): ?string
     {
         return self::TYPES[$this->subject_type]['module'] ?? null;
+    }
+
+    /** Said once it is approved: the step staff take next, or for a special pass, that its passes are issued. */
+    public function approvedNote(): string
+    {
+        return $this->subject_type === 'special_pass'
+            ? 'The passes are issued, valid for '.SpecialPassApplication::VALID_DAYS.' days.'
+            : 'Next: '.lcfirst($this->nextStep());
     }
 
     public function nextStep(): string
@@ -282,10 +291,16 @@ class ApprovalRequest extends Model
         DB::transaction(function () use ($by, $status, $note) {
             match ($this->subject_type) {
                 'leave' => $this->subject->update(['status' => $status, 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]),
-                'special_pass' => $this->subject->update(['approval_status' => $status]),
+                // Approved in SKIM: the passes are issued at once, valid from today
+                'special_pass' => $status === 'approved' ? $this->subject->approve() : $this->subject->update(['approval_status' => $status]),
                 'local_transfer', 'vdr_batch', 'permit_renewal' => $this->subject->ceoDecided($by, $status, $note),
             };
             $this->update(['status' => $status, 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $note]);
+
+            // Leave approved once it has already started: the worker is away from now, not from tonight
+            if ($this->subject_type === 'leave' && $status === 'approved') {
+                $this->subject->markAway();
+            }
         });
 
         $this->closeRequestNotifications();

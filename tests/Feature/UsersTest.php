@@ -124,7 +124,7 @@ class UsersTest extends TestCase
     {
         Livewire::actingAs($this->superAdmin())->test(Form::class)
             ->set('modules', ['vdr', 'renewal'])->set('position', 'operation')
-            ->assertSee('VDR: step 1 of 5, Receive')->assertSee('Renewal: steps 1 and 2 of 5, Receive and Mark as processed')
+            ->assertSee('VDR: step 1 of 5, Receive')->assertSee('Renewal: step 1 of 4, Mark as processed')
             ->set('position', 'operation_assistant')
             ->assertSee('VDR: step 2 of 5, Mark as processed')->assertSee('Renewal: no step for Operation Assistant')
             ->set('modules', ['renewal'])->assertDontSee('VDR: ')

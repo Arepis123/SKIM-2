@@ -15,6 +15,8 @@
             @endforeach
         </flux:select>
 
+        <x-tag-filter />
+
         <flux:dropdown position="bottom" align="start">
             <flux:button icon="sliders-horizontal">
                 Filters
@@ -45,6 +47,8 @@
         @if ($this->hasFilters())
             <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
         @endif
+
+        <x-remove-tag-button :$tag :total="$this->transfers->total()" />
     </div>
 
     @if ($chips = $this->activeChips())
@@ -66,6 +70,7 @@
             <flux:table.column :sortable="true" :sorted="$sortBy === 'from'" :direction="$sortDirection" wire:click="sort('from')">From</flux:table.column>
             <flux:table.column :sortable="true" :sorted="$sortBy === 'to'" :direction="$sortDirection" wire:click="sort('to')">To</flux:table.column>
             <flux:table.column align="end" :sortable="true" :sorted="$sortBy === 'workers_count'" :direction="$sortDirection" wire:click="sort('workers_count')">Workers</flux:table.column>
+            <flux:table.column>Worker type</flux:table.column>
             <flux:table.column>Status</flux:table.column>
             <flux:table.column :sortable="true" :sorted="$sortBy === 'submitted_at'" :direction="$sortDirection" wire:click="sort('submitted_at')">Submitted</flux:table.column>
             <flux:table.column :sortable="true" :sorted="$sortBy === 'completed_at'" :direction="$sortDirection" wire:click="sort('completed_at')">Transferred</flux:table.column>
@@ -77,9 +82,7 @@
                 <flux:table.row :key="$transfer->id" class="hover-row">
                     <flux:table.cell sticky class="sticky-col">
                         <flux:link :href="route('local-transfers.show', $transfer)" variant="ghost" wire:navigate>{{ $transfer->reference_no }}</flux:link>
-                        @if ($transfer->isOutsource())
-                            <flux:badge size="sm" color="sky" inset="top bottom">Outsource</flux:badge>
-                        @endif
+                        <x-tag-dots :tags="$this->myTags[$transfer->id] ?? null" />
                     </flux:table.cell>
                     <flux:table.cell variant="strong" class="cell-name">
                         <flux:link :href="route('contractors.show', ['contractor' => $transfer->fromContractor, 'tab' => 'workers'])" variant="ghost" wire:navigate>{{ $transfer->fromContractor->name }}</flux:link>
@@ -88,6 +91,9 @@
                         <flux:link :href="route('contractors.show', ['contractor' => $transfer->toContractor, 'tab' => 'workers'])" variant="ghost" wire:navigate>{{ $transfer->toContractor->name }}</flux:link>
                     </flux:table.cell>
                     <flux:table.cell align="end" class="tabular">{{ $transfer->workers_count }}</flux:table.cell>
+                    <flux:table.cell>
+                        <flux:badge size="sm" :color="$transfer->isOutsource() ? 'sky' : null" inset="top bottom">{{ $transfer->workerTypeLabel() }}</flux:badge>
+                    </flux:table.cell>
                     <flux:table.cell>
                         {{-- Outsourced workers due back to CLAB: only a transferred outsource transfer can be, so this badge replaces "Transferred" --}}
                         @if ($returnTone = $transfer->returnTone())
@@ -116,6 +122,7 @@
                                 @if ($transfer->hasContract())
                                     <flux:menu.item icon="printer" :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:menu.item>
                                 @endif
+                                <x-tag-menu :model="'rowTags.'.$transfer->id" :tags="$rowTags[$transfer->id] ?? []" />
                                 @if ($transfer->canCancel())
                                     <flux:menu.separator />
                                     <flux:menu.item icon="undo-2" variant="danger" :href="route('local-transfers.show', [$transfer, 'action' => 'cancel'])" wire:navigate>Cancel transfer</flux:menu.item>
@@ -126,7 +133,7 @@
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="8">
+                    <flux:table.cell colspan="9">
                         <div class="table-empty">
                             <flux:heading>No transfers found</flux:heading>
                             <flux:text>Try a different search or clear the filters.</flux:text>
@@ -138,3 +145,5 @@
         </flux:table.rows>
     </flux:table>
 </flux:card>
+
+<x-remove-tag-modal type="local_transfer" :$tag :total="$this->transfers->total()" />

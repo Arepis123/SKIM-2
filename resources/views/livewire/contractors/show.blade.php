@@ -17,6 +17,17 @@
                 <flux:badge size="sm" :color="$contractor->statusColor()">{{ $contractor->statusLabel() }}</flux:badge>
             </div>
         </div>
+
+        {{-- CLAB's own record isn't a contractor: nothing to edit or change --}}
+        @if (! $contractor->isClab() && auth()->user()->can('edit-module', 'contractor'))
+            <flux:dropdown position="bottom" align="end">
+                <flux:button icon:trailing="chevron-down">Actions</flux:button>
+                <flux:menu>
+                    <flux:menu.item icon="pencil" :href="route('contractors.edit', $contractor)" wire:navigate>Edit contractor</flux:menu.item>
+                    <flux:menu.item icon="refresh-cw" :href="route('contractors.change-status', ['contractor' => $contractor->id])" wire:navigate>Change status</flux:menu.item>
+                </flux:menu>
+            </flux:dropdown>
+        @endif
     </div>
 
 
@@ -68,7 +79,7 @@
     {{-- Tabs --}}
     @php
         // Tab badges flag work waiting on staff, not general counts.
-        // Waiting for the CEO, or approved and waiting for the signed letter.
+        // Waiting for the CEO (approving it issues the passes).
         $pendingPasses = $contractor->specialPassApplications()->whereNull('approved_at')->where('cancelled', false)->where('approval_status', '!=', 'rejected')->count();
         $pendingDocs = $contractor->documents->where('status', 'pending')->count();
     @endphp
@@ -213,8 +224,8 @@
                             <flux:table.row :key="$director->id" class="hover-row">
                                 <flux:table.cell variant="strong">{{ $director->name }}</flux:table.cell>
                                 <flux:table.cell>{{ $director->ic_no }}</flux:table.cell>
-                                <flux:table.cell>{{ $director->phone }}</flux:table.cell>
-                                <flux:table.cell>{{ $director->email }}</flux:table.cell>
+                                <flux:table.cell>{{ $director->phone ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $director->email ?? '—' }}</flux:table.cell>
                             </flux:table.row>
                         @empty
                             <flux:table.row>

@@ -85,7 +85,7 @@ class Create extends Component
                 'worker_name' => $worker->name,
                 'passport_no' => $worker->passport_no,
                 'nationality' => $worker->nationality,
-            ]);
+            ])->linkToRenewals(auth()->user()->name);
         }
 
         ApprovalRequest::submit($application, auth()->user());

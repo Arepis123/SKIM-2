@@ -11,9 +11,8 @@
             <flux:text class="card-header-text">
                 {{-- Counts only when there is something to count: the empty state below says the rest. --}}
                 @if ($applications->isNotEmpty())
-                    @php $awaitingLetter = $applications->filter(fn ($a) => $a->status() === 'awaiting_letter')->count(); @endphp
                     {{ $applications->count() }} {{ Str::plural('application', $applications->count()) }},
-                    {{ $applications->filter(fn ($a) => $a->status() === 'pending')->count() }} pending approval{{ $awaitingLetter ? ", {$awaitingLetter} awaiting the signed letter" : '' }}.
+                    {{ $applications->filter(fn ($a) => $a->status() === 'pending')->count() }} pending approval.
                 @endif
                 Each approved pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.
             </flux:text>
@@ -64,19 +63,15 @@
                                     <flux:menu.item icon="printer" :href="route('special-passes.warning-letter', $application)" target="_blank">Print warning letter</flux:menu.item>
                                 @endif
 
-                                {{-- The CEO approves in SKIM; the CEO's signed letter then issues the passes --}}
-                                @if ($status === 'awaiting_letter')
-                                    @can('edit-module', 'contractor')
-                                        <flux:menu.item icon="upload" wire:click="startApprovalLetter({{ $application->id }})">Upload approval letter</flux:menu.item>
-                                    @endcan
-                                @elseif ($application->hasApprovalLetter())
+                                {{-- The CEO approves in SKIM, which issues the passes; the signed letter uploaded before then can still be opened --}}
+                                @if ($application->hasApprovalLetter())
                                     <flux:menu.item icon="file-text" :href="route('special-passes.approval-letter', $application)" target="_blank">View approval letter</flux:menu.item>
                                 @endif
 
                                 @if ($application->isOpen() && auth()->user()->can('edit-module', 'contractor'))
                                     <flux:menu.separator />
                                     <flux:menu.item icon="x" variant="danger" wire:click="cancelApplication({{ $application->id }})" wire:confirm="Cancel application {{ $application->reference_no }}? All its passes will be cancelled.">
-                                        {{ in_array($status, ['pending', 'awaiting_letter'], true) ? 'Withdraw application' : 'Cancel passes' }}
+                                        {{ $status === 'pending' ? 'Withdraw application' : 'Cancel passes' }}
                                     </flux:menu.item>
                                 @endif
                             </flux:menu>
@@ -100,11 +95,9 @@
 {{-- Application details --}}
 <flux:modal name="special-pass-application" variant="flyout" class="application-flyout">
     @if ($viewing)
+        {{-- No status here: the applications list shows it --}}
         <div>
             <flux:heading size="lg">{{ $viewing->reference_no }}</flux:heading>
-            <div class="status-now">
-                <flux:badge size="sm" :color="$viewing->statusColor()">{{ $viewing->statusLabel() }}</flux:badge>
-            </div>
         </div>
 
         <div>
@@ -129,26 +122,20 @@
                 <flux:heading>{{ $viewing->applied_by }}</flux:heading>
             </div>
             <div>
-                <flux:text>Approval letter</flux:text>
-                @if ($viewing->hasApprovalLetter())
-                    <flux:link :href="route('special-passes.approval-letter', $viewing)" target="_blank">{{ $viewing->approval_letter_name }}</flux:link>
-                    <flux:text>Uploaded by {{ $viewing->approval_letter_uploaded_by }} on {{ $viewing->approval_letter_uploaded_at->format('d M Y') }}</flux:text>
+                {{-- Who approved it in SKIM, or why the CEO rejected it --}}
+                @if ($viewing->status() === 'rejected')
+                    <flux:text>Rejection reason</flux:text>
+                    <flux:heading>{{ $viewing->approvalRequest?->decision_note ?? '—' }}</flux:heading>
                 @else
-                    <flux:heading>{{ in_array($viewing->status(), ['pending', 'awaiting_letter'], true) ? 'Not uploaded yet' : '—' }}</flux:heading>
+                    <flux:text>Approved by</flux:text>
+                    <flux:heading>{{ $viewing->approved_at ? ($viewing->approvalRequest?->decider?->name ?? '—') : '—' }}</flux:heading>
                 @endif
             </div>
         </div>
 
-        <x-approval-callout :request="$viewing->approvalRequest" :next="$viewing->status() === 'awaiting_letter'" />
-
         @if (! $viewing->cancelled)
             <div class="flyout-actions">
                 <flux:button size="sm" icon="printer" :href="route('special-passes.warning-letter', $viewing)" target="_blank">Print warning letter</flux:button>
-                @if ($viewing->status() === 'awaiting_letter')
-                    @can('edit-module', 'contractor')
-                        <flux:button size="sm" variant="primary" icon="upload" wire:click="startApprovalLetter({{ $viewing->id }})">Upload approval letter</flux:button>
-                    @endcan
-                @endif
             </div>
         @endif
 
@@ -160,57 +147,29 @@
                 <flux:table.column>Worker</flux:table.column>
                 <flux:table.column>Passport no.</flux:table.column>
                 <flux:table.column>Pass no.</flux:table.column>
-                <flux:table.column>Status</flux:table.column>
             </flux:table.columns>
             <flux:table.rows>
                 @foreach ($viewing->passes as $pass)
                     <flux:table.row :key="'vp-'.$pass->id">
-                        <flux:table.cell variant="strong">{{ $pass->worker_name }}</flux:table.cell>
+                        <flux:table.cell variant="strong">
+                            {{ $pass->worker_name }}
+                            {{-- The PLKS renewal the pass is linked to: opened from here by staff who open Renewal --}}
+                            @foreach ($pass->renewalWorkers as $line)
+                                <flux:text size="sm" wire:key="vp-renewal-{{ $line->id }}">
+                                    PLKS renewal
+                                    @can('module', 'renewal')
+                                        <flux:link :href="route('renewals.show', ['renewal' => $line->renewal, 'tab' => 'workers'])" wire:navigate>{{ $line->renewal->workorder_no }}</flux:link>
+                                    @else
+                                        {{ $line->renewal->workorder_no }}
+                                    @endcan
+                                </flux:text>
+                            @endforeach
+                        </flux:table.cell>
                         <flux:table.cell>{{ $pass->passport_no }}</flux:table.cell>
                         <flux:table.cell>{{ $pass->pass_no ?? '—' }}</flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" :color="$pass->statusColor()" inset="top bottom">{{ $pass->statusLabel() }}</flux:badge>
-                        </flux:table.cell>
                     </flux:table.row>
                 @endforeach
             </flux:table.rows>
         </flux:table>
     @endif
-</flux:modal>
-
-{{-- Upload approval letter (from CLAB's CEO) --}}
-<flux:modal name="approval-letter" class="save-view-modal">
-    @php $approving = $this->approvingApplicationModel; @endphp
-    <form wire:submit="uploadApprovalLetter" class="modal-form">
-        <div>
-            <flux:heading size="lg">Upload approval letter</flux:heading>
-            <flux:text class="card-header-text">
-                Upload the approval letter signed by CLAB's CEO{{ $approving ? ' for '.$approving->reference_no : '' }}.
-                The application is approved as of the letter date, and each pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days from then.
-            </flux:text>
-        </div>
-
-        <flux:date-picker wire:model="approvalDate" label="Letter date" :max="today()->toDateString()" />
-
-        <div>
-            <flux:file-upload wire:model="approvalLetter" label="Approval letter" accept=".pdf,.jpg,.jpeg,.png">
-                <flux:file-upload.dropzone heading="Drop the letter or click to browse" text="PDF, JPG or PNG, up to 10 MB" inline with-progress />
-            </flux:file-upload>
-
-            @if ($approvalLetter)
-                <flux:file-item class="upload-preview" :heading="$approvalLetter->getClientOriginalName()" :size="$approvalLetter->getSize()">
-                    <x-slot name="actions">
-                        <flux:file-item.remove wire:click="$set('approvalLetter', null)" />
-                    </x-slot>
-                </flux:file-item>
-            @endif
-        </div>
-
-        <div class="modal-actions">
-            <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
-            </flux:modal.close>
-            <flux:button type="submit" variant="primary">Upload and approve</flux:button>
-        </div>
-    </form>
 </flux:modal>

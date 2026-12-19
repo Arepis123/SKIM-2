@@ -19,7 +19,7 @@
     {{-- Steps of the approval chain that are yours to do --}}
     @php $mine = $this->waitingForMe; @endphp
     @if ($mine->isNotEmpty() && ! $waiting)
-        <flux:callout color="amber" icon="user-check">
+        <flux:callout color="amber" icon="user-check" inline>
             <flux:callout.heading>{{ $mine->count() }} {{ str('renewal')->plural($mine->count()) }} waiting for you</flux:callout.heading>
             <flux:callout.text>
                 {{ $mine->take(4)->map(fn ($renewal) => $renewal->workorder_no.' ('.\App\Models\PermitRenewal::APPROVAL_STEPS[$renewal->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
@@ -45,6 +45,8 @@
                     <flux:select.option :value="$key">{{ $meta['label'] }} ({{ $this->stageCounts[$key] ?? 0 }})</flux:select.option>
                 @endforeach
             </flux:select>
+
+            <x-tag-filter />
 
             <flux:dropdown position="bottom" align="start">
                 <flux:button icon="sliders-horizontal">
@@ -74,6 +76,9 @@
             @if ($this->hasFilters())
                 <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
+
+            {{-- Filtered by a colour: take it off them all at once, on every page --}}
+            <x-remove-tag-button :$tag :total="$this->renewals->total()" />
         </div>
 
         @php $followUpLabel = \App\Models\PermitRenewal::FOLLOW_UPS[$followUp] ?? null; @endphp
@@ -113,6 +118,7 @@
                     <flux:table.row :key="$renewal->id" class="hover-row">
                         <flux:table.cell sticky class="sticky-col">
                             <flux:link :href="route('renewals.show', $renewal)" variant="ghost" wire:navigate>{{ $renewal->workorder_no }}</flux:link>
+                            <x-tag-dots :tags="$this->myTags[$renewal->id] ?? null" />
                         </flux:table.cell>
                         <flux:table.cell>{{ $renewal->eclab_no ?? '—' }}</flux:table.cell>
                         <flux:table.cell variant="strong" class="cell-name">
@@ -122,11 +128,20 @@
                         <flux:table.cell align="end" class="tabular">{{ $renewal->renewed_count ?? '—' }}</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$renewal->stageColor()" inset="top bottom">{{ $renewal->stageLabel() }}</flux:badge>
+                            @if ($renewal->held_count)
+                                <flux:badge size="sm" color="amber" icon="clock" inset="top bottom">{{ $renewal->held_count }} on hold</flux:badge>
+                            @endif
                             <x-done-badge :record="$renewal" inset="top bottom" />
                         </flux:table.cell>
                         <flux:table.cell>{{ $renewal->submitted_at->format('d M Y') }}</flux:table.cell>
                         <flux:table.cell sticky align="end" class="sticky-col">
-                            <flux:button variant="ghost" size="sm" icon="eye" inset="top bottom" :href="route('renewals.show', $renewal)" wire:navigate aria-label="View {{ $renewal->workorder_no }}" />
+                            <flux:dropdown position="bottom" align="end">
+                                <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $renewal->workorder_no }}" />
+                                <flux:menu>
+                                    <flux:menu.item icon="eye" :href="route('renewals.show', $renewal)" wire:navigate>View details</flux:menu.item>
+                                    <x-tag-menu :model="'rowTags.'.$renewal->id" :tags="$rowTags[$renewal->id] ?? []" />
+                                </flux:menu>
+                            </flux:dropdown>
                         </flux:table.cell>
                     </flux:table.row>
                 @empty
@@ -149,4 +164,6 @@
     </flux:card>
 
     <x-save-view-modal example="e-CLAB, with JIM" />
+
+    <x-remove-tag-modal type="renewal" :$tag :total="$this->renewals->total()" />
 </div>

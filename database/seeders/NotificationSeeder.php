@@ -86,9 +86,8 @@ class NotificationSeeder extends Seeder
     }
 
     /**
-     * Applications with a letter were approved by Management first. Newer ones without a letter are
-     * still waiting for Management (the last 2 days), or approved and waiting for the signed letter,
-     * and now and then rejected.
+     * The CEO approves in SKIM, which issues the passes that day: an application approved on its approval date. Newer
+     * ones are still waiting for the CEO (the last 2 days), or were approved since, and now and then rejected.
      */
     private function specialPasses(): void
     {
@@ -97,7 +96,7 @@ class NotificationSeeder extends Seeder
             $requestedAt = $application->applied_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59));
 
             [$status, $decidedAt] = match (true) {
-                $application->approved_at !== null => ['approved', $requestedAt->copy()->addHours(mt_rand(2, 20))->min($application->approved_at->copy()->setTime(9, 0))],
+                $application->approved_at !== null => ['approved', $application->approved_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59))->max($requestedAt->copy()->addHour())],
                 $application->applied_at->gt(today()->subDays(2)) => ['pending', null],
                 mt_rand(1, 6) === 1 => ['rejected', $requestedAt->copy()->addHours(mt_rand(4, 30))],
                 default => ['approved', $requestedAt->copy()->addHours(mt_rand(4, 30))],
@@ -105,6 +104,9 @@ class NotificationSeeder extends Seeder
             $decidedAt = $decidedAt?->min(now()->subHour());
 
             $application->update(['applied_by' => $by->name, 'approval_status' => $status]);
+            if ($status === 'approved' && ! $application->approved_at) {
+                $application->approve($decidedAt);
+            }
             $this->request($application, $by, $requestedAt, $status, $decidedAt);
         }
     }

@@ -5,6 +5,7 @@ namespace App\Livewire\Vdr\Batches;
 use App\Livewire\Concerns\OpensFromBatch;
 use App\Models\VdrBatch;
 use App\Models\VdrQuota;
+use App\Models\Worker;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
@@ -152,12 +153,15 @@ class RecordStage extends Component
     private function recordPermits()
     {
         $ids = $this->workers->modelKeys();
+        $latestPermit = Worker::latestPermitExpiry(null, strtotime($this->actionDate) ? Carbon::parse($this->actionDate) : null);
         $this->validate([
             ...$this->entryRules(),
             'permitExpiry' => ['required', 'array', 'required_array_keys:'.implode(',', $ids)],
-            'permitExpiry.*' => ['required', 'date', 'after:actionDate'],
+            'permitExpiry.*' => ['required', 'date', 'after:actionDate', 'before_or_equal:'.$latestPermit->toDateString()],
             'actionDate' => $this->dateRules($this->batch->handed_over_at),
-        ], [], ['actionDate' => 'issue date', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
+        ], [
+            'permitExpiry.*.before_or_equal' => 'A work permit lasts a year: at most '.$latestPermit->format('d M Y').'.',
+        ], ['actionDate' => 'issue date', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
 
         $this->batch->recordPermits(auth()->user(), collect($ids)->mapWithKeys(fn (int $id) => [
             $id => ['permit_no' => $this->entries[$id], 'expires_at' => $this->permitExpiry[$id]],

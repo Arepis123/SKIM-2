@@ -4,11 +4,14 @@ namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\LocalTransferFigures;
 use App\Livewire\Concerns\SavesViews;
+use App\Livewire\Concerns\TagsListRows;
 use App\Models\ApprovalRequest;
 use App\Models\LocalTransfer;
 use App\Models\LocalTransferWorker;
+use App\Models\Tag;
 use App\Models\Worker;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\Computed;
@@ -28,7 +31,7 @@ use Livewire\WithPagination;
 #[Title('All local transfers')]
 class Index extends Component
 {
-    use LocalTransferFigures, SavesViews, WithPagination;
+    use LocalTransferFigures, SavesViews, TagsListRows, WithPagination;
 
     public const TABS = ['contractors', 'workers', 'activity'];
 
@@ -42,7 +45,7 @@ class Index extends Component
     private const WORKERS_PER_PAGE = 15;
 
     private const FILTERS = [
-        'page' => ['search', 'status', 'workerType', 'overdue', 'dueBack'],
+        'page' => ['search', 'status', 'tag', 'workerType', 'overdue', 'dueBack'],
         'workersPage' => ['workerSearch', 'workerStatus'],
         'activityPage' => ['activitySearch', 'event'],
     ];
@@ -160,7 +163,7 @@ class Index extends Component
 
     public function hasFilters(): bool
     {
-        return $this->search !== '' || $this->status !== '' || $this->advancedFilterCount() > 0;
+        return $this->search !== '' || $this->status !== '' || isset(Tag::COLORS[$this->tag]) || $this->advancedFilterCount() > 0;
     }
 
     /** Filters set in the Filters popover (for its badge). */
@@ -173,6 +176,7 @@ class Index extends Component
     {
         return array_filter([
             'status' => isset(LocalTransfer::STAGES[$this->status]) ? 'Status: '.LocalTransfer::STAGES[$this->status]['label'] : null,
+            'tag' => isset(Tag::COLORS[$this->tag]) ? 'Tag: '.Tag::COLORS[$this->tag] : null,
             'workerType' => isset(Worker::TYPES[$this->workerType]) ? 'Worker type: '.Worker::TYPES[$this->workerType] : null,
             'overdue' => $this->overdue ? 'Open over '.LocalTransfer::OVERDUE_AFTER.' days' : null,
             'dueBack' => $this->dueBack ? 'Due back to CLAB' : null,
@@ -189,7 +193,18 @@ class Index extends Component
     }
 
     #[Computed]
-    public function transfers()
+    public function transfers(): LengthAwarePaginator
+    {
+        return $this->filteredRecords()->paginate(10);
+    }
+
+    protected function shownRecords(): LengthAwarePaginator
+    {
+        return $this->transfers;
+    }
+
+    /** Every transfer the search and filters leave, in the list's order. */
+    protected function filteredRecords(): Builder
     {
         $column = self::SORTABLE[$this->sortBy] ?? 'local_transfers.submitted_at';
         $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
@@ -209,12 +224,12 @@ class Index extends Component
                 ->orWhere('to_contractors.name', 'like', $term)
                 ->orWhere('to_contractors.clab_id', 'like', $term)))
             ->when(isset(LocalTransfer::STAGES[$this->status]), fn ($q) => $q->where('local_transfers.status', $this->status))
+            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
             ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->where('local_transfers.worker_type', $this->workerType))
             ->when($this->overdue, fn ($q) => $q->open()->whereDate('local_transfers.submitted_at', '<', today()->subDays(LocalTransfer::OVERDUE_AFTER)))
             ->when($this->dueBack, fn ($q) => $q->dueBackToClab())
             ->orderBy($column, $direction)
-            ->orderByDesc('local_transfers.id')
-            ->paginate(10);
+            ->orderByDesc('local_transfers.id');
     }
 
     // ----- Workers tab -----
@@ -303,6 +318,10 @@ class Index extends Component
 
     public function render()
     {
+        if ($this->tab === 'contractors') {
+            $this->fillRowTags();
+        }
+
         return view('livewire.local-transfers.index');
     }
 }

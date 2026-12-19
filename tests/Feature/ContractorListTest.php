@@ -8,6 +8,7 @@ use App\Livewire\Contractors\Index;
 use App\Livewire\Contractors\Show;
 use App\Livewire\Contractors\SpecialPasses\Create;
 use App\Mail\MembershipRenewalReminder;
+use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\User;
 use App\Models\Worker;
@@ -690,7 +691,7 @@ class ContractorListTest extends TestCase
         $create()->set('reason', 'Again')->set('workerIds', [(string) $c->id])->call('submit')->assertHasNoErrors();
     }
 
-    public function test_uploading_the_ceo_approval_letter_approves_and_issues_a_pass_per_worker(): void
+    public function test_a_letter_uploaded_before_approvals_moved_into_skim_still_opens_and_cancelling_frees_the_workers(): void
     {
         Storage::fake();
         $contractor = $this->contractor();
@@ -699,48 +700,34 @@ class ContractorListTest extends TestCase
             $w = $this->worker($contractor, $name);
             $application->passes()->create(['contractor_id' => $contractor->id, 'worker_id' => $w->id, 'worker_name' => $w->name, 'passport_no' => $w->passport_no, 'nationality' => $w->nationality]);
         }
-
+        $application->approve(today()->subDays(2));
+        Storage::put("special-pass-letters/{$application->id}/CEO approval.pdf", 'pdf');
+        $application->update(['approval_letter_path' => "special-pass-letters/{$application->id}/CEO approval.pdf", 'approval_letter_name' => 'CEO approval.pdf']);
         $staff = User::factory()->create();
         $show = fn () => Livewire::actingAs($staff)->test(Show::class, ['contractor' => $contractor]);
 
-        // Not before Management approve it.
-        $show()->call('startApprovalLetter', $application->id)->assertSet('approvingApplication', null);
-        $show()->set('approvingApplication', $application->id)->call('uploadApprovalLetter')->assertForbidden();
-        $application->update(['approval_status' => 'approved']);
-        $this->assertSame('awaiting_letter', $application->fresh()->status());
-
-        // A letter is required, and it cannot be dated before the application.
-        $show()->call('startApprovalLetter', $application->id)
-            ->set('approvalDate', today()->subDays(6)->toDateString())
-            ->call('uploadApprovalLetter')
-            ->assertHasErrors(['approvalLetter' => 'required', 'approvalDate']);
-        $this->assertSame('awaiting_letter', $application->fresh()->status());
-
-        $letterDate = today()->subDays(2);
-        $show()->call('startApprovalLetter', $application->id)
-            ->set('approvalDate', $letterDate->toDateString())
-            ->set('approvalLetter', UploadedFile::fake()->create('CEO approval.pdf', 200, 'application/pdf'))
-            ->call('uploadApprovalLetter')
-            ->assertHasNoErrors();
-
-        $application->refresh();
-        $this->assertSame('active', $application->status());
-        $this->assertSame($letterDate->toDateString(), $application->approved_at->toDateString());
-        $this->assertSame('CEO approval.pdf', $application->approval_letter_name);
-        $this->assertSame($staff->name, $application->approval_letter_uploaded_by);
-        Storage::assertExists($application->approval_letter_path);
-        foreach ($application->passes as $pass) {
-            $this->assertNotNull($pass->pass_no);
-            $this->assertSame($letterDate->copy()->addDays(30)->toDateString(), $pass->expires_at->toDateString());
-        }
-
-        // The letter can be viewed in the browser, and a second upload is refused once approved.
         $this->actingAs($staff)->get(route('special-passes.approval-letter', $application))->assertOk()->assertHeader('content-disposition');
-        $show()->call('viewApplication', $application->id)->assertSee('CEO approval.pdf')->assertSee('Budi Santoso');
+        $show()->call('viewApplication', $application->id)->assertSee('Budi Santoso');
 
         $show()->call('cancelApplication', $application->id);
         $this->assertSame('cancelled', $application->fresh()->status());
         $this->assertSame([], $contractor->workerIdsWithOpenPass());
+    }
+
+    public function test_applications_the_ceo_approved_that_waited_for_a_letter_get_their_passes_as_of_the_approval(): void
+    {
+        $contractor = $this->contractor();
+        $waiting = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today()->subDays(10), 'applied_by' => 'Test', 'approval_status' => 'approved']);
+        $pass = $waiting->passes()->create(['contractor_id' => $contractor->id, 'worker_id' => $this->worker($contractor, 'Budi Santoso')->id, 'worker_name' => 'Budi Santoso', 'passport_no' => 'A1', 'nationality' => 'Indonesia']);
+        ApprovalRequest::submit($waiting, User::factory()->create())->update(['status' => 'approved', 'decided_at' => today()->subDays(8)->setTime(15, 30)]);
+        $pending = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today(), 'applied_by' => 'Test']);
+
+        (require database_path('migrations/2026_12_19_165311_issue_special_passes_approved_but_awaiting_a_letter.php'))->up();
+
+        $this->assertSame([today()->subDays(8)->toDateString(), 'active', 'pending'], [$waiting->fresh()->approved_at->toDateString(), $waiting->fresh()->status(), $pending->fresh()->status()]);
+        $pass->refresh();
+        $this->assertSame([today()->subDays(8)->toDateString(), today()->addDays(22)->toDateString(), sprintf('SP%02d%06d', today()->subDays(8)->year % 100, $pass->id)],
+            [$pass->issued_at->toDateString(), $pass->expires_at->toDateString(), $pass->pass_no]);
     }
 
     public function test_warning_letter_prints_the_application_and_its_workers(): void
@@ -758,22 +745,20 @@ class ContractorListTest extends TestCase
         $this->get(route('special-passes.warning-letter', $application))->assertNotFound();
     }
 
-    public function test_actions_menu_offers_letters_by_status(): void
+    public function test_actions_menu_prints_the_warning_letter_and_opens_only_a_letter_uploaded_before(): void
     {
         $contractor = $this->contractor();
-        $pending = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today(), 'applied_by' => 'Test']);
+        $application = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today(), 'applied_by' => 'Test']);
 
         $page = fn () => $this->actingAs(User::factory()->create())->get(route('contractors.show', [$contractor, 'tab' => 'special-pass']));
 
-        // The signed letter is uploaded once Management have approved.
-        $upload = "startApprovalLetter({$pending->id})";
-        $page()->assertSee('Print warning letter')->assertDontSee($upload, false)->assertDontSee('View approval letter');
+        // Approved in SKIM: no letter to upload
+        $page()->assertSee('Print warning letter')->assertDontSee('Upload approval letter')->assertDontSee('View approval letter');
+        $application->approve();
+        $page()->assertDontSee('Upload approval letter')->assertDontSee('View approval letter');
 
-        $pending->update(['approval_status' => 'approved']);
-        $page()->assertSee('Approved, awaiting letter')->assertSee($upload, false);
-
-        $pending->update(['approved_at' => today(), 'approval_letter_path' => 'x.pdf', 'approval_letter_name' => 'x.pdf']);
-        $page()->assertSee('View approval letter')->assertDontSee($upload, false);
+        $application->update(['approval_letter_path' => 'x.pdf', 'approval_letter_name' => 'x.pdf']);
+        $page()->assertSee('View approval letter');
     }
 
     public function test_workers_tab_sits_between_special_pass_and_documents_and_lists_every_worker(): void

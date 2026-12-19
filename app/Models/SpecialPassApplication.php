@@ -9,8 +9,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
 
 /**
- * A special pass application for one or more of a contractor's workers. Management approve it in SKIM
- * (approval_status); staff then upload the CEO's signed letter, which issues the passes as of its date.
+ * A special pass application for one or more of a contractor's workers. The CEO approves it in SKIM (approval_status),
+ * which issues the passes as of that day (the user, 19 Dec 2026: no signed letter to print and upload any more).
+ * Applications approved before then may keep the letter that was uploaded (approval_letter_*).
  */
 class SpecialPassApplication extends Model
 {
@@ -31,7 +32,6 @@ class SpecialPassApplication extends Model
 
     public const STATUSES = [
         'pending' => ['label' => 'Pending approval', 'color' => 'amber'],
-        'awaiting_letter' => ['label' => 'Approved, awaiting letter', 'color' => 'blue'],
         'rejected' => ['label' => 'Rejected', 'color' => 'red'],
         'active' => ['label' => 'Active', 'color' => 'green'],
         'expiring' => ['label' => 'Expiring', 'color' => 'amber'],
@@ -71,7 +71,7 @@ class SpecialPassApplication extends Model
         return $this->approved_at?->copy()->addDays(self::VALID_DAYS);
     }
 
-    /** pending (Management), awaiting_letter, rejected, active, expiring (7 days or less), expired or cancelled. */
+    /** pending (the CEO), rejected, active, expiring (7 days or less), expired or cancelled. */
     public function status(): string
     {
         $expires = $this->expiresAt();
@@ -79,7 +79,6 @@ class SpecialPassApplication extends Model
         return match (true) {
             $this->cancelled => 'cancelled',
             $this->approval_status === 'rejected' => 'rejected',
-            ! $this->approved_at && $this->approval_status === 'approved' => 'awaiting_letter',
             ! $this->approved_at => 'pending',
             $expires->lt(today()) => 'expired',
             $expires->lte(today()->addDays(7)) => 'expiring',
@@ -100,10 +99,10 @@ class SpecialPassApplication extends Model
     /** Pending, or approved and still in force. */
     public function isOpen(): bool
     {
-        return in_array($this->status(), ['pending', 'awaiting_letter', 'active', 'expiring'], true);
+        return in_array($this->status(), ['pending', 'active', 'expiring'], true);
     }
 
-    /** Approve as of the CEO's letter date: every worker on the application gets a pass valid from that date. */
+    /** Approved by the CEO in SKIM: every worker on the application gets a pass valid from $on (today). */
     public function approve(?CarbonInterface $on = null): void
     {
         $on = ($on ?? today())->copy()->startOfDay();
@@ -118,6 +117,7 @@ class SpecialPassApplication extends Model
         }
     }
 
+    /** A signed letter uploaded before approvals moved into SKIM. */
     public function hasApprovalLetter(): bool
     {
         return $this->approval_letter_path !== null;

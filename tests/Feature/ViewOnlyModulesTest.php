@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 class ViewOnlyModulesTest extends TestCase
@@ -83,7 +84,7 @@ class ViewOnlyModulesTest extends TestCase
         $this->actingAs($this->staff(['labour']));
 
         $this->get(route('labour.workers'))->assertOk()->assertDontSee('Apply for leave');
-        $this->get(route('labour.workers.show', $worker))->assertOk()->assertDontSee('Apply for leave');
+        $this->get(route('labour.workers.show', $worker))->assertOk()->assertDontSee('Apply for leave')->assertDontSee('Edit worker');
         $this->get(route('labour.leave'))->assertOk()->assertDontSee('New application');
         $this->get(route('labour.change-status'))->assertOk()->assertDontSee('Select workers');
         $this->get(route('labour.leave.create'))->assertForbidden();
@@ -94,7 +95,7 @@ class ViewOnlyModulesTest extends TestCase
         $this->get(route('local-transfers.create'))->assertOk();
 
         $this->actingAs($this->staff());
-        $this->get(route('labour.workers.show', $worker))->assertSee('Apply for leave');
+        $this->get(route('labour.workers.show', $worker))->assertSee('Apply for leave')->assertSee('Edit worker');
         $this->get(route('labour.leave.create'))->assertOk();
     }
 
@@ -113,6 +114,18 @@ class ViewOnlyModulesTest extends TestCase
         Livewire::actingAs($user)->test(LeaveApplications::class)->call('act', 1, 'cancel')->assertForbidden();
         Livewire::actingAs($user)->test(ChangeStatus::class)->set('mode', 'select')->assertForbidden();
         Livewire::actingAs($user)->test(ChangeStatus::class)->call('applyChanges')->assertForbidden();
+    }
+
+    /**
+     * As in production, where each request starts a fresh app: the check must be on for the first app of a process,
+     * not only once an earlier test has started one.
+     */
+    #[RunInSeparateProcess]
+    public function test_the_server_refuses_view_only_users_from_the_first_app_started(): void
+    {
+        $worker = $this->worker($this->contractor());
+
+        Livewire::actingAs($this->staff(['labour']))->test(WorkerDetails::class, ['worker' => $worker])->call('confirmDelete', 1)->assertForbidden();
     }
 
     public function test_change_status_opens_on_history_for_view_only_users_whatever_the_link_asks(): void

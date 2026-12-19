@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\ActivityLog;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\PermitRenewal;
@@ -10,6 +11,7 @@ use App\Models\PermitRenewalWorker;
 use App\Models\User;
 use App\Models\Worker;
 use App\Notifications\PermitRenewalNotice;
+use App\Support\PhoneNumber;
 use Closure;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
@@ -39,7 +41,8 @@ use Illuminate\Support\Facades\DB;
  * Set cases (PIPELINE): renewals in progress now, at every point from a fresh draft to waiting for JIM's result,
  * for workers whose permits are about to end or have ended; workers already due are picked last, so the dashboard
  * still has some due at the counter. Runs after NotificationSeeder (which clears every approval request); safe to
- * run again on its own.
+ * run again on its own, which replaces every renewal. addApproved() only adds renewals approved by the CEO
+ * (APPROVED_CASES), keeping the others: ApprovedRenewalSeeder runs it.
  */
 class RenewalSeeder extends Seeder
 {
@@ -78,6 +81,12 @@ class RenewalSeeder extends Seeder
         'JIM did not renew: the employer must apply for this worker again.',
     ];
 
+    /** Why a worker Immigration held up (PermitRenewal::HOLD_REASONS) was left out in the end, in a renewal of the past. */
+    private const LEFT_OUT = [
+        'special_pass' => 'Special Pass still pending at Immigration: the employer will apply for this worker again.',
+        'senarai_syak' => 'Senarai Syak: Immigration would not clear this worker.',
+    ];
+
     /** Notes to follow up in the tracking log: the point they were logged after, what they say, and what was done. */
     private const NOTES = [
         ['created', 'The runner will bring the original passports by noon.', 'Passports received.'],
@@ -92,25 +101,55 @@ class RenewalSeeder extends Seeder
         ['jim_received', 'The contractor asked in e-CLAB when the ePass will be ready.', 'Replied that it goes up in e-CLAB once the CIDB temporary pass is in.'],
     ];
 
+    /** How many days ahead a worker's permit may end for a renewal in progress to take them, unless its case says (ahead). */
+    private const DUE_AHEAD_DAYS = 45;
+
     /**
      * Renewals in progress now. days: working days ago it was received; stop: where it is now (an approval step's
      * key: waiting there; returned: a draft again after the return); must: a worker it needs, if there is one; eclab:
-     * from e-CLAB, if its workers' permits had more than COUNTER_WITHIN_DAYS days left (otherwise at the counter).
+     * from e-CLAB, if its workers' permits had more than COUNTER_WITHIN_DAYS days left (otherwise at the counter);
+     * ahead: how many days ahead a permit may end (DUE_AHEAD_DAYS by default), the soonest picked first.
      */
     private const PIPELINE = [
         ['days' => 0, 'stop' => 'draft', 'size' => 2, 'must' => 'no_permit', 'documents' => ['passport', 'fomema'], 'receipt' => false,
             'note' => ['created', "The runner will bring the employer's application letter and the next-of-kin details tomorrow.", null]],
         ['days' => 3, 'stop' => 'returned', 'size' => 2, 'return' => 'finance_verified'],
-        ['days' => 0, 'stop' => 'received', 'size' => 3],
+        ['days' => 0, 'stop' => 'processed', 'size' => 3],
         ['days' => 1, 'stop' => 'processed', 'size' => 1, 'eclab' => true],
         ['days' => 1, 'stop' => 'finance_verified', 'size' => 2],
         ['days' => 2, 'stop' => 'hou_verified', 'size' => 2, 'new_passport' => true],
         ['days' => 6, 'stop' => 'ceo_approved', 'size' => 3, 'return' => 'hou_verified'],
-        ['days' => 5, 'stop' => 'approved', 'size' => 2, 'new_passport' => true],
+        ['days' => 5, 'stop' => 'approved', 'size' => 2, 'min' => 2, 'new_passport' => true],
         ['days' => 7, 'stop' => 'closed', 'size' => 2, 'close' => 'The contractor will renew these workers online in e-CLAB instead.'],
         ['days' => 8, 'stop' => 'submitted', 'size' => 1, 'eclab' => true],
         ['days' => 12, 'stop' => 'submitted', 'size' => 2, 'must' => 'expired', 'jim_note' => 'Special pass issued by JIM, valid for one month.',
             'note' => ['submitted', 'Called JIM: the result is expected next week.', null]],
+        // A worker Immigration hold up waits on hold (the last one picked) while the others go on
+        ['days' => 9, 'stop' => 'submitted', 'size' => 3, 'min' => 2, 'hold' => 'special_pass'],
+        ['days' => 26, 'stop' => 'contractor_told', 'size' => 3, 'min' => 2, 'hold' => 'senarai_syak',
+            'note' => ['submitted', 'Senarai Syak: asked Immigration when the worker on hold will be cleared.', null]],
+        ...self::APPROVED_CASES,
+    ];
+
+    /**
+     * Approved by the CEO, still to submit to JIM, each of at least min workers (the user, 18 Dec 2026: for trying the
+     * split submission to JIM), from the counter and from e-CLAB (when every permit has more than COUNTER_WITHIN_DAYS
+     * days left). In PIPELINE, and added on their own by addApproved(). The first are of ten workers or more, as a
+     * contractor sometimes sends (the user, 18 Dec 2026): few applications have that many due at once, so they take
+     * permits ending up to a year ahead.
+     */
+    private const APPROVED_CASES = [
+        ['days' => 2, 'stop' => 'approved', 'size' => 15, 'min' => 10, 'ahead' => 365],
+        ['days' => 3, 'stop' => 'approved', 'size' => 12, 'min' => 10, 'ahead' => 365, 'eclab' => true],
+        ['days' => 5, 'stop' => 'approved', 'size' => 11, 'min' => 10, 'ahead' => 365],
+        ['days' => 6, 'stop' => 'approved', 'size' => 10, 'min' => 10, 'ahead' => 365, 'eclab' => true],
+        ['days' => 7, 'stop' => 'approved', 'size' => 10, 'min' => 10, 'ahead' => 365],
+        ['days' => 3, 'stop' => 'approved', 'size' => 3, 'min' => 2],
+        ['days' => 4, 'stop' => 'approved', 'size' => 2, 'min' => 2, 'eclab' => true],
+        ['days' => 4, 'stop' => 'approved', 'size' => 4, 'min' => 2, 'must' => 'expired'],
+        ['days' => 6, 'stop' => 'approved', 'size' => 3, 'min' => 2, 'eclab' => true],
+        ['days' => 7, 'stop' => 'approved', 'size' => 5, 'min' => 2],
+        ['days' => 8, 'stop' => 'approved', 'size' => 2, 'min' => 2],
     ];
 
     /** The real time: Carbon's test clock is moved to each action as it is replayed. */
@@ -139,25 +178,9 @@ class RenewalSeeder extends Seeder
         $this->now = now();
         $this->eclabNo = mt_rand(1800, 2200);
         $this->clear();
-
-        $this->staff = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, PermitRenewal::MODULE)->orderBy('id')->first())->filter()->all();
-        $ceo = User::approvers()->orderBy('id')->first();
-        if (count($this->staff) < count(User::POSITIONS) || ! $ceo) {
-            $this->command?->warn('RenewalSeeder needs a staff member in every position and a Management user (see DatabaseSeeder).');
-
+        $workers = $this->prepare();
+        if (! $workers) {
             return;
-        }
-        $this->ceo = $ceo;
-
-        // Contractors' workers only (not CLAB's own), as the renewal form takes them
-        $workers = Worker::where('type', 'normal')->where('status', 'active')->orderBy('id')->get();
-        $this->contractors = Contractor::whereKey($workers->pluck('contractor_id')->unique())->get()->keyBy('id')->all();
-        $workers = $workers->filter(fn (Worker $w) => isset($this->contractors[$w->contractor_id]))->values();
-        $this->passportNos = Worker::whereNotNull('passport_no')->pluck('passport_no')->all();
-        $expired = $workers->filter(fn (Worker $w) => $w->permit_expires_at?->lt($this->now->copy()->subWeek()))
-            ->sortBy(fn (Worker $w) => $w->substatus === 'Permit Expired' ? 0 : 1);
-        foreach ($expired as $worker) {
-            $this->expired[$worker->contractor_id][] = $worker;
         }
 
         try {
@@ -169,6 +192,66 @@ class RenewalSeeder extends Seeder
         }
 
         $this->tidyNotices();
+    }
+
+    /**
+     * Renewals approved by the CEO (APPROVED_CASES), added to those there are: no renewal is taken out. Nothing goes in
+     * the activity log, as for the rest of the sample data.
+     *
+     * @return int how many were added (fewer when not enough workers of one application are free)
+     */
+    public function addApproved(): int
+    {
+        $this->now = now();
+        // e-CLAB numbers its applications in one running sequence: after the last one here
+        $this->eclabNo = (int) PermitRenewal::whereNotNull('eclab_no')->pluck('eclab_no')->map(fn (string $no) => (int) preg_replace('/\D/', '', $no))->max();
+        $workers = $this->prepare();
+        if (! $workers) {
+            return 0;
+        }
+
+        try {
+            $plans = $this->pipelinePlans($workers, self::APPROVED_CASES);
+            ActivityLog::withoutRecording(fn () => $this->replayAll($plans));
+        } finally {
+            Carbon::setTestNow();
+        }
+        $this->tidyNotices();
+
+        return count($plans);
+    }
+
+    /**
+     * The staff who do each step, and the workers renewals can be for: contractors' active Normal workers (not CLAB's
+     * own), as the renewal form takes them. A step nobody holds goes to a Super Admin. Null, with a warning, when a step
+     * still has nobody, or there is no Management user.
+     *
+     * @return Collection<int, Worker>|null
+     */
+    private function prepare(): ?Collection
+    {
+        // A position nobody holds is done by a Super Admin, as the app lets them do any step
+        $superAdmin = User::where('role', User::ROLE_SUPER_ADMIN)->orderBy('id')->first();
+        $this->staff = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, PermitRenewal::MODULE)->orderBy('id')->first() ?? $superAdmin)->filter()->all();
+        $ceo = User::approvers()->orderBy('id')->first();
+        if (count($this->staff) < count(User::POSITIONS) || ! $ceo) {
+            $this->command?->warn('RenewalSeeder needs a staff member in every position (or a Super Admin) and a Management user (see DatabaseSeeder).');
+
+            return null;
+        }
+        $this->ceo = $ceo;
+
+        $workers = Worker::where('type', 'normal')->where('status', 'active')->orderBy('id')->get();
+        $this->contractors = Contractor::whereKey($workers->pluck('contractor_id')->unique())->get()->keyBy('id')->all();
+        $workers = $workers->filter(fn (Worker $w) => isset($this->contractors[$w->contractor_id]))->values();
+        $this->passportNos = Worker::whereNotNull('passport_no')->pluck('passport_no')->all();
+        $expired = $workers->filter(fn (Worker $w) => $w->permit_expires_at?->lt($this->now->copy()->subWeek()))
+            ->sortBy(fn (Worker $w) => $w->substatus === 'Permit Expired' ? 0 : 1);
+        foreach ($expired as $worker) {
+            $this->expired[$worker->contractor_id][] = $worker;
+        }
+
+        return $workers;
     }
 
     /**
@@ -199,8 +282,9 @@ class RenewalSeeder extends Seeder
     // ----- Plans -----
 
     /**
-     * The counter renewals behind the workers' current permits: workers of one contractor whose permits end within
-     * days of each other were renewed together, received a few days either side of the old permit's end.
+     * The counter renewals behind the workers' current permits: workers of one contractor, nationality and year group
+     * whose permits end within days of each other were renewed together, received a few days either side of the old
+     * permit's end.
      *
      * @param  Collection<int, Worker>  $workers
      * @return list<array<string, mixed>>
@@ -212,7 +296,7 @@ class RenewalSeeder extends Seeder
         $plans = [];
 
         $renewable = $workers->filter(fn (Worker $w) => $w->permit_expires_at?->between($from, $until));
-        foreach ($renewable->groupBy('contractor_id') as $contractorWorkers) {
+        foreach ($renewable->groupBy(fn (Worker $w) => $this->application($w, $w->permit_expires_at->copy()->subYearNoOverflow())) as $contractorWorkers) {
             $group = [];
             foreach ($contractorWorkers->sortBy('permit_expires_at')->values() as $worker) {
                 if ($group && (count($group) >= 5 || $group[0]->permit_expires_at->diffInDays($worker->permit_expires_at) > 9 || $this->chance(25))) {
@@ -237,7 +321,7 @@ class RenewalSeeder extends Seeder
         if ($back !== []) {
             $jim = collect($back)->take(6)->first(fn (int $i) => isset($this->expired[$plans[$i]['contractor']->id])) ?? $back[0];
             $plans[$jim]['stop'] = 'jim_received';
-            $plans[$jim]['workers'] = [...$plans[$jim]['workers'], ...$this->notRenewed($plans[$jim]['contractor'])];
+            $plans[$jim]['workers'] = [...$plans[$jim]['workers'], ...$this->notRenewed($plans[$jim])];
             $rest = collect($back)->reject(fn (int $i) => $i === $jim);
             $eclab = $rest->filter(fn (int $i) => $plans[$i]['eclab'])->values();
             $counter = $rest->reject(fn (int $i) => $plans[$i]['eclab'])->values();
@@ -258,7 +342,10 @@ class RenewalSeeder extends Seeder
                 continue;
             }
             if ($this->chance(4)) {
-                $plans[$i]['workers'] = [...$plan['workers'], ...$this->notRenewed($plan['contractor'])];
+                $plans[$i]['workers'] = [...$plan['workers'], ...$this->notRenewed($plan)];
+            } elseif ($this->chance(4)) {
+                // One Immigration held up, put on hold at the submission and left out at JIM's result
+                $plans[$i]['workers'] = [...$plan['workers'], ...array_map(fn (array $entry) => ['hold' => $this->pick(array_keys(PermitRenewal::HOLD_REASONS)), 'not_renewed' => null] + $entry, $this->notRenewed($plan))];
             }
             // An earlier application for the same workers, closed before it went anywhere
             if ($this->chance(8)) {
@@ -319,16 +406,22 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * A worker of $contractor whose permit has expired since, as JIM did not renew it; none if there is no such worker.
+     * A worker of the plan's contractor, nationality and year group whose permit has expired since, as JIM did not
+     * renew it; none if there is no such worker.
      *
+     * @param  array<string, mixed>  $plan
      * @return list<array<string, mixed>>
      */
-    private function notRenewed(Contractor $contractor): array
+    private function notRenewed(array $plan): array
     {
-        if (empty($this->expired[$contractor->id])) {
+        $contractor = $plan['contractor'];
+        $first = $plan['workers'][0];
+        $application = $this->application($first['worker'], $first['last']);
+        $key = collect($this->expired[$contractor->id] ?? [])->search(fn (Worker $w) => $this->application($w, $w->permit_expires_at) === $application);
+        if ($key === false) {
             return [];
         }
-        $worker = array_shift($this->expired[$contractor->id]);
+        $worker = array_splice($this->expired[$contractor->id], $key, 1)[0];
         if ($this->expired[$contractor->id] === []) {
             unset($this->expired[$contractor->id]);
         }
@@ -342,21 +435,23 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * The set cases in progress now, each for workers of one contractor whose permits are about to end or have ended,
-     * and not in another renewal (nor left unrenewed by JIM). Workers already due are picked last.
+     * The set cases in progress now, each for workers of one contractor, nationality and year group whose permits are
+     * about to end (within the case's ahead) or have ended, and not in another renewal (nor left unrenewed by JIM).
+     * Workers already due are picked last.
      *
      * @param  Collection<int, Worker>  $workers
      * @return list<array<string, mixed>>
      */
-    private function pipelinePlans(Collection $workers): array
+    private function pipelinePlans(Collection $workers, array $cases = self::PIPELINE): array
     {
-        $taken = [...PermitRenewal::workerIdsInOpenRenewals(), ...PermitRenewalWorker::where('outcome', 'not_renewed')->pluck('worker_id')->map(fn ($id) => (int) $id)->all()];
+        $taken = [...PermitRenewal::workerIdsInOpenRenewals(), ...PermitRenewalWorker::whereIn('outcome', ['not_renewed', 'not_submitted'])->pluck('worker_id')->map(fn ($id) => (int) $id)->all()];
         $dueBy = PermitRenewal::counterWindowEnd();
+        $furthest = $this->now->copy()->addDays(max(array_map(fn (array $case) => $case['ahead'] ?? self::DUE_AHEAD_DAYS, $cases)));
         $pool = $workers->reject(fn (Worker $w) => in_array($w->id, $taken, true))
-            ->filter(fn (Worker $w) => ! $w->permit_expires_at || $w->permit_expires_at->between($this->now->copy()->subDays(60), $this->now->copy()->addDays(45)))
+            ->filter(fn (Worker $w) => ! $w->permit_expires_at || $w->permit_expires_at->between($this->now->copy()->subDays(60), $furthest))
             ->filter(fn (Worker $w) => $this->canApply($this->contractors[$w->contractor_id], $this->now))
             ->sortBy(fn (Worker $w) => [$w->permit_expires_at?->lte($dueBy) ? 1 : 0, $w->permit_expires_at?->timestamp ?? PHP_INT_MAX])
-            ->groupBy('contractor_id')->toBase();
+            ->groupBy(fn (Worker $w) => $this->application($w, $w->permit_expires_at))->toBase();
 
         $must = [
             'no_permit' => fn (Worker $w) => ! $w->permit_expires_at,
@@ -366,12 +461,20 @@ class RenewalSeeder extends Seeder
         $usedContractors = [];
         $plans = [];
 
-        foreach (self::PIPELINE as $case) {
-            $picked = $this->pickWorkers($pool, $case['size'], $must[$case['must'] ?? ''] ?? null, $usedContractors);
+        foreach ($cases as $case) {
+            $at = $this->workdaysAgo($case['days']);
+            $ahead = $this->now->copy()->addDays($case['ahead'] ?? self::DUE_AHEAD_DAYS);
+            $due = $pool->map(fn (Collection $list) => $list->filter(fn (Worker $w) => ! $w->permit_expires_at || $w->permit_expires_at->lte($ahead))->values())->filter->isNotEmpty();
+            $pick = fn (Collection $from) => $this->pickWorkers($from, $case['size'], $must[$case['must'] ?? ''] ?? null, $usedContractors, $case['min'] ?? 1);
+            // From e-CLAB if workers e-CLAB takes can be found, or else at the counter
+            $picked = ($case['eclab'] ?? false) ? $pick($this->eclabTakes($due, $at)) : [];
+            if ($picked === []) {
+                $picked = $pick($due);
+            }
             if ($picked === []) {
                 continue;
             }
-            $at = $this->workdaysAgo($case['days']);
+            $pool->transform(fn (Collection $list) => $list->reject(fn (Worker $w) => in_array($w, $picked, true))->values());
             $plans[] = [
                 'contractor' => $this->contractors[$picked[0]->contractor_id],
                 'at' => $at,
@@ -390,6 +493,7 @@ class RenewalSeeder extends Seeder
                     'new' => ($w->permit_expires_at ?? $at)->copy()->addYearNoOverflow(),
                     // Keyed in at the counter, from the new passport the contractor brought
                     'new_passport' => ($case['new_passport'] ?? false) && $n === 0 ? [$this->newPassportNo($w->passport_no), $at->copy()->addYearsNoOverflow(10)->subDay()] : null,
+                    'hold' => $n === count($picked) - 1 ? $case['hold'] ?? null : null,
                 ], $picked, array_keys($picked)),
             ];
         }
@@ -398,32 +502,52 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * Up to $size workers of one contractor, the first passing $must if any worker does; a contractor not used yet if
-     * there is one. A worker with no permit date on record only as $must: staff key one in before sending a renewal on.
-     * The workers picked are taken out of the pool.
+     * The pool's workers e-CLAB takes on $at: those whose permit has more than COUNTER_WITHIN_DAYS days left.
      *
-     * @param  Collection<int, Collection<int, Worker>>  $pool  by contractor
+     * @param  Collection<string, Collection<int, Worker>>  $pool  by application
+     * @return Collection<string, Collection<int, Worker>>
+     */
+    private function eclabTakes(Collection $pool, Carbon $at): Collection
+    {
+        $from = $at->copy()->addDays(PermitRenewal::COUNTER_WITHIN_DAYS);
+
+        return $pool->map(fn (Collection $list) => $list->filter(fn (Worker $w) => $w->permit_expires_at?->gte($from))->values())->filter->isNotEmpty();
+    }
+
+    /**
+     * Up to $size workers of one application (see application()), the first passing $must if any worker does; of a
+     * contractor not used yet if there is one. With $min above one, at least $min of them (none if no application has
+     * that many), of an application with $size if there is one. A worker with no permit date on record only as $must:
+     * staff key one in before sending a renewal on. The workers picked are taken out of the pool.
+     *
+     * @param  Collection<string, Collection<int, Worker>>  $pool  by application
      * @param  list<int>  $usedContractors
      * @return list<Worker>
      */
-    private function pickWorkers(Collection $pool, int $size, ?Closure $must, array &$usedContractors): array
+    private function pickWorkers(Collection $pool, int $size, ?Closure $must, array &$usedContractors, int $min = 1): array
     {
         $hasPermit = fn (Worker $w) => (bool) $w->permit_expires_at;
-        if (! $must || ! $pool->contains(fn (Collection $list) => $list->contains($must))) {
+        // An application with a worker passing $first and $count workers with a permit date
+        $enough = fn (Closure $first, int $count) => fn (Collection $list) => $list->contains($first) && $list->filter($hasPermit)->count() >= $count;
+        $atLeast = $min > 1 ? $min : 0;
+        if (! $must || ! $pool->contains($enough($must, $atLeast))) {
             $must = $hasPermit;
         }
-        $candidates = $pool->filter(fn (Collection $list) => $list->contains($must));
-        $fresh = $candidates->except($usedContractors);
-        $contractorId = ($fresh->isNotEmpty() ? $fresh : $candidates)->keys()->shuffle(mt_rand())->first();
-        if ($contractorId === null) {
+        $candidates = $pool->filter($enough($must, $atLeast));
+        if ($min > 1 && $candidates->contains($enough($must, $size))) {
+            $candidates = $candidates->filter($enough($must, $size));
+        }
+        $fresh = $candidates->reject(fn (Collection $list) => in_array($list->first()->contractor_id, $usedContractors, true));
+        $application = ($fresh->isNotEmpty() ? $fresh : $candidates)->keys()->shuffle(mt_rand())->first();
+        if ($application === null) {
             return [];
         }
 
-        $list = $pool[$contractorId];
+        $list = $pool[$application];
         $first = $list->first($must);
         $picked = [$first, ...$list->filter($hasPermit)->reject(fn (Worker $w) => $w->is($first))->take($size - 1)->all()];
-        $pool[$contractorId] = $list->reject(fn (Worker $w) => in_array($w, $picked, true))->values();
-        $usedContractors[] = $contractorId;
+        $pool[$application] = $list->reject(fn (Worker $w) => in_array($w, $picked, true))->values();
+        $usedContractors[] = $first->contractor_id;
 
         return $picked;
     }
@@ -469,11 +593,11 @@ class RenewalSeeder extends Seeder
             'branch' => $branch,
             'status' => 'draft',
             'submitted_at' => $plan['at'],
-            'person_in_charge' => $this->pick(self::OFFICERS),
-            'attending_officer' => $this->chance(60) ? $this->pick(self::OFFICERS) : null,
+            // Whoever keys it in at the counter attends to it; the person in charge is set when it is processed
+            'attending_officer' => $eclabNo ? null : $createdBy,
             'created_by' => $createdBy,
             'sender_name' => $plan['contractor']->pic_name ?: 'Company runner',
-            'sender_phone' => $plan['contractor']->phone ?: '03-4000 0000',
+            'sender_phone' => PhoneNumber::international($plan['contractor']->phone ?: '03-4000 0000'),
             'sender_email' => $plan['contractor']->email,
             // Only the counter takes the required documents
             'documents_received' => $eclabNo ? null : collect($plan['documents'] ?? array_keys(PermitRenewal::REQUIRED_DOCUMENTS))
@@ -549,7 +673,7 @@ class RenewalSeeder extends Seeder
         if ($plan['stop'] === 'approved' || ! $this->reach($t, $natural)) {
             return;
         }
-        $renewal->submitToJim($this->officer(), $t, $plan['jim_note'] ?? ($this->chance(10) ? 'Special pass issued by JIM, valid for one month.' : null));
+        $this->submit($renewal, $plan, $t);
         $times['submitted'] = $t;
 
         $t = $this->daysAfter($t, 14, 24);
@@ -559,34 +683,64 @@ class RenewalSeeder extends Seeder
         $this->jimResult($renewal, $plan, $t);
         $times['jim_received'] = $t;
 
+        // Each step for the workers at it: a worker on hold, or not renewed, is not among them
         $t = $this->daysAfter($t, 1, 6);
         if ($plan['stop'] === 'jim_received' || ! $this->reach($t, $natural)) {
             return;
         }
-        $renewal->recordTp($this->officer(), $t);
+        if ($ids = $this->at($renewal, 'jim_received')) {
+            $renewal->recordTp($this->officer(), $t, $ids);
+        }
         $times['tp_received'] = $t;
 
-        // From e-CLAB: the ePass and the TP go up in e-CLAB, which completes it
+        // From e-CLAB: the ePass and the TP go up in e-CLAB, the end for those workers
         $t = $this->daysAfter($t, 0, 2);
         if ($plan['stop'] === 'tp_received' || ! $this->reach($t, $natural)) {
             return;
         }
         if ($renewal->isFromEclab()) {
-            $renewal->uploadToEclab($this->officer(), $t);
+            if ($ids = $this->at($renewal, 'tp_received')) {
+                $renewal->uploadToEclab($this->officer(), $t, $ids);
+            }
 
             return;
         }
 
         // At the counter: the contractor is told, then collects the passports or has them sent by courier
-        $renewal->tellContractor($this->officer(), $t, $this->chance(75) ? 'email' : 'phone');
+        if ($ids = $this->at($renewal, 'tp_received')) {
+            $renewal->tellContractor($this->officer(), $t, $this->chance(75) ? 'email' : 'phone', $ids);
+        }
         $times['contractor_told'] = $t;
 
         $t = $this->daysAfter($t, 0, 10);
         if ($plan['stop'] === 'contractor_told' || ! $this->reach($t, $natural)) {
             return;
         }
-        $type = $plan['handover'] ?? ($this->chance(25) ? 'courier' : 'counter');
-        $renewal->handOver($this->officer(), $t, $type, $type === 'courier' ? sprintf('ER%09dMY', mt_rand(100000000, 999999999)) : null);
+        if ($ids = $this->at($renewal, 'contractor_told')) {
+            $type = $plan['handover'] ?? ($this->chance(25) ? 'courier' : 'counter');
+            $renewal->handOver($this->officer(), $t, $type, $type === 'courier' ? sprintf('ER%09dMY', mt_rand(100000000, 999999999)) : null, $ids);
+        }
+    }
+
+    /** @return list<int> the IDs of the renewal's workers at $stage (PermitRenewal::WORKER_STAGES) */
+    private function at(PermitRenewal $renewal, string $stage): array
+    {
+        return $renewal->workers()->where('stage', $stage)->pluck('id')->all();
+    }
+
+    /**
+     * To JIM: every worker, but one the plan has Immigration hold up, who waits on hold for the reason.
+     *
+     * @param  array<string, mixed>  $plan
+     */
+    private function submit(PermitRenewal $renewal, array $plan, Carbon $on): void
+    {
+        $holds = collect($plan['workers'])->filter(fn (array $entry) => $entry['hold'] ?? null)->mapWithKeys(fn (array $entry) => [$entry['worker']->id => $entry['hold']]);
+        $waiting = $renewal->workers()->where('stage', 'approved')->get();
+        $held = $waiting->filter(fn (PermitRenewalWorker $w) => $holds->has($w->worker_id));
+
+        $renewal->submitToJim($this->officer(), $on, $plan['jim_note'] ?? ($this->chance(10) ? 'Special pass issued by JIM, valid for one month.' : null),
+            $waiting->diff($held)->modelKeys(), $held->mapWithKeys(fn (PermitRenewalWorker $w) => [$w->id => $holds[$w->worker_id]])->all());
     }
 
     /**
@@ -609,7 +763,7 @@ class RenewalSeeder extends Seeder
                 'permit_no' => $worker->permit_no,
                 'permit_expires_at' => $entry['last'],
                 'new_permit_expires_at' => $entry['new'],
-                'renewal_year' => $worker->entered_at ? (int) $worker->entered_at->diffInYears($entry['last'] ?? $renewal->submitted_at) + 1 : null,
+                'renewal_year' => $this->renewalYear($worker, $entry['last'] ?? $renewal->submitted_at),
                 'new_passport_no' => $entry['new_passport'][0] ?? null,
                 'new_passport_expires_at' => $entry['new_passport'][1] ?? null,
             ]);
@@ -651,7 +805,19 @@ class RenewalSeeder extends Seeder
     {
         $entries = collect($plan['workers'])->keyBy(fn (array $entry) => $entry['worker']->id)->all();
         $renewal->load('workers');
-        $results = $renewal->workers->mapWithKeys(fn (PermitRenewalWorker $w) => [$w->id => [
+
+        // In a renewal of the past, a worker on hold was never let through: left out by now
+        if ($plan['natural']) {
+            foreach ($renewal->workers->filter->isOnHold() as $held) {
+                $renewal->leaveOut($held, $this->officer(), self::LEFT_OUT[$held->hold_reason]);
+            }
+        }
+
+        $withJim = $renewal->workers->where('stage', 'submitted');
+        if ($withJim->isEmpty()) {
+            return;
+        }
+        $results = $withJim->mapWithKeys(fn (PermitRenewalWorker $w) => [$w->id => [
             'renewed' => ! isset($entries[$w->worker_id]['not_renewed']),
             'expires_at' => $w->new_permit_expires_at->toDateString(),
             'note' => $entries[$w->worker_id]['not_renewed'] ?? null,
@@ -791,6 +957,18 @@ class RenewalSeeder extends Seeder
         }
 
         return $day->subWeekdays($days);
+    }
+
+    /** The application a worker goes in, as the renewal form splits them: one per contractor, nationality and year group. */
+    private function application(Worker $worker, ?Carbon $lastPermit): string
+    {
+        return $worker->contractor_id.' · '.$worker->nationality.' · '.PermitRenewal::yearGroupFor($this->renewalYear($worker, $lastPermit ?? $this->now));
+    }
+
+    /** As PermitRenewal::renewalYearFor(), for the permit as it was then. */
+    private function renewalYear(Worker $worker, Carbon $lastPermit): ?int
+    {
+        return $worker->entered_at ? (int) $worker->entered_at->diffInYears($lastPermit) + 1 : null;
     }
 
     /** Operation or its assistant: they take renewals to JIM and back. */

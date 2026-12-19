@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasTags;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -24,6 +25,8 @@ use Illuminate\Support\Str;
  */
 class VdrWorkorder extends Model
 {
+    use HasTags;
+
     protected $guarded = [];
 
     /** What each worker type means for a workorder, for the form and the list's tabs (keys as Worker::TYPES). */

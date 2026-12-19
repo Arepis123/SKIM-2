@@ -237,6 +237,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
         $this->validate(['returnedOn' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$application->leave_from->toDateString()]], [], ['returnedOn' => 'return date']);
 
         $application->update(['returned_at' => $this->returnedOn]);
+        $application->markBack(auth()->user()->name);
         $this->closeAction('return', "{$application->worker->name} is back from leave.");
     }
 

@@ -18,7 +18,7 @@ class SpecialPassLetterController extends Controller
         ]);
     }
 
-    /** The uploaded approval letter, shown in the browser (PDF or image). */
+    /** The approval letter uploaded before approvals moved into SKIM, shown in the browser (PDF or image). */
     public function approval(SpecialPassApplication $application)
     {
         abort_unless($application->hasApprovalLetter() && Storage::exists($application->approval_letter_path), 404);

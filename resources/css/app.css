@@ -397,6 +397,24 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .list-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .list-search { flex: 1 1 20rem; max-width: 28rem; }
 .list-status { width: 13rem; }
+.list-tag { width: 9.5rem; }
+
+/* Colour tags each user puts on records for themselves (App\Models\Tag), as in the Mac's Finder: overlapping dots
+   beside a record's number (x-tag-dots), a dot beside each colour's name in the Tag menu and the list's tag filter.
+   No outline: overlapping dots stay apart by a thin gap cut out of each dot where the next one sits, so whatever is
+   behind them shows through (dot 0.625rem, the next one 0.375rem on: its centre 0.0625rem past this one's edge). */
+.tag-dot { display: inline-block; flex: none; width: 0.625rem; height: 0.625rem; border-radius: 9999px; background: var(--tag); }
+.tag-dots { display: inline-flex; align-items: center; margin-inline-start: 0.375rem; vertical-align: middle; }
+.tag-dots .tag-dot + .tag-dot { margin-inline-start: -0.25rem; }
+.tag-dots .tag-dot:not(:last-child) { mask: radial-gradient(circle at calc(100% + 0.0625rem) 50%, transparent 0.40625rem, #000 0.4375rem); }
+.tag-option { display: inline-flex; align-items: center; gap: 0.5rem; }
+.tag-red { --tag: #ef4444; }
+.tag-orange { --tag: #f97316; }
+.tag-yellow { --tag: #facc15; }
+.tag-green { --tag: #22c55e; }
+.tag-blue { --tag: #3b82f6; }
+.tag-purple { --tag: #a855f7; }
+.tag-grey { --tag: #a1a1aa; }
 .table-empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding-block: 2.5rem; text-align: center; }
 
 /* Breadcrumbs (submenu pages) */
@@ -435,7 +453,7 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 /* Card hugs the table: Flux's card cancels its own padding around a `bleed` table */
 .table-card { overflow: hidden; }
 .table-card [data-flux-pagination] { padding-block: 0.75rem; }
-.save-view-modal { width: 28rem; }
+.save-view-modal { width: 28rem; max-width: calc(100vw - 2rem); }
 .picker-modal { width: 60rem; max-width: calc(100vw - 2rem); }
 .modal-form > * + * { margin-top: 1.5rem; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
@@ -462,6 +480,11 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 /* VDR batch stage pages: one input per worker row, wide enough for a full FWCMS reference */
 .stage-entry-cell { min-width: 16rem; white-space: normal; }
 .stage-date-cell { min-width: 11rem; white-space: normal; }
+/* PLKS renewal > Record JIM result: narrow enough for the passport and permit dates and, for a permit not renewed, the
+   worker's substatus and status from now, one above the other */
+.jim-result-cell { min-width: 10rem; white-space: normal; }
+.status-after-cell { min-width: 11rem; white-space: normal; }
+.status-after-fields { display: grid; gap: 0.375rem; }
 
 /* Contractor details page (compact) */
 .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.375rem; }
@@ -490,6 +513,7 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .stat-text { min-width: 0; }
 .stat-value { margin-top: 0.125rem; font-weight: 600; }
 .stat-note { margin-top: 0.125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat-note-line { display: block; white-space: normal; }
 /* Stat icons sit on a soft tinted tile; each stat has its own colour (no red/green: those mean status) */
 .stat-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex-shrink: 0; border-radius: 0.5rem; color: #71717a; background: #f4f4f5; }
 .stat-icon [data-flux-icon] { width: 1.25rem; height: 1.25rem; }
@@ -552,13 +576,32 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .tab-count { margin-inline-start: 0.375rem; }
 .tab-note { padding-top: 0.75rem; }
 /* VDR workorder: the basic required documents, each with the date it was received */
-.required-docs { display: flex; flex-direction: column; margin-top: 0.75rem; }
-.required-doc { display: flex; align-items: flex-start; gap: 0.75rem; padding-block: 0.75rem; border-top: 1px solid rgb(0 0 0 / 0.07); }
-.dark .required-doc { border-top-color: rgb(255 255 255 / 0.08); }
-.required-doc-text { flex: 1; min-width: 0; }
-.required-doc-date { width: 13rem; flex-shrink: 0; }
-.required-doc-by { margin-top: 0.375rem; }
-@media (width < 640px) { .required-doc { flex-wrap: wrap; } .required-doc-date { width: 100%; } }
+/* A card's list of items, one row each (Required documents, Payment): what it is on the left, with a note or badge
+   under it, its value or control in a fixed column on the right */
+.item-list { display: flex; flex-direction: column; margin-top: 0.75rem; }
+.item-row { display: flex; align-items: flex-start; gap: 0.75rem; padding-block: 0.75rem; border-top: 1px solid rgb(0 0 0 / 0.07); }
+.dark .item-row { border-top-color: rgb(255 255 255 / 0.08); }
+.item-row-text { flex: 1; min-width: 0; }
+.item-row-value { width: 13rem; flex-shrink: 0; }
+.item-row-badge { margin-top: 0.375rem; }
+/* A renewal step's workers in its form: a long list scrolls inside the modal */
+.progress-workers { max-height: 18rem; overflow-y: auto; margin-top: 0; }
+.progress-workers .item-row { padding-block: 0.5rem; }
+.progress-workers .item-row:first-child { border-top: 0; }
+.progress-workers-all { padding-block: 0.5rem; border-bottom: 1px solid rgb(0 0 0 / 0.07); }
+.dark .progress-workers-all { border-bottom-color: rgb(255 255 255 / 0.08); }
+/* More than 4 workers: the modal widens and lists them in two columns, so there is less to scroll through */
+.save-view-modal:has(.progress-workers-grid) { width: 56rem; }
+@media (width >= 768px) {
+    .progress-workers-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; column-gap: 2rem; max-height: clamp(18rem, calc(100dvh - 27rem), 30rem); }
+    .progress-workers-grid .item-row:nth-child(2) { border-top: 0; }
+}
+@media (width < 640px) { .item-row { flex-wrap: wrap; } .item-row-value { width: 100%; } }
+/* A renewal worker's Special Pass, under their name: opens the application in the contractor's Special Pass tab */
+.special-pass-link { display: flex; width: fit-content; margin-top: 0.25rem; }
+/* Worker Documents tab: Download and Delete stay side by side at the row's end */
+.doc-actions { width: 1%; white-space: nowrap; }
+.doc-main { white-space: normal; }
 .status-now { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .cell-wrap { white-space: normal; min-width: 16rem; }
 /* Approval requests: ticks, two date columns and the action share the row, so the summary wraps sooner */
@@ -577,6 +620,16 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .module-checks > [data-flux-field] { margin-bottom: 0 !important; align-self: start; }
 .module-checks > [data-flux-field]:has(> .module-checks-all) { grid-column: 1 / -1; padding-bottom: 0.75rem; border-bottom: 1px solid #e4e4e7; }
 .dark .module-checks > [data-flux-field]:has(> .module-checks-all) { border-color: #3f3f46; }
+/* A checkbox list's Tick all (flux:checkbox.all), set apart from the boxes it ticks */
+[data-flux-field]:has(> .tick-all) { padding-bottom: 0.75rem; border-bottom: 1px solid #e4e4e7; }
+.dark [data-flux-field]:has(> .tick-all) { border-color: rgb(255 255 255 / 0.1); }
+/* A fee the receipt covers (x-fee-checkbox): spaced like the group's own tick boxes, what it is for in the tooltip on the "Info" beside it */
+.fee-tick { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.fee-tick:last-child { margin-bottom: 0; }
+/* x-info: "Info" beside a label, the explanation in a tooltip */
+.info-link { font-size: 0.75rem; line-height: 1rem; font-weight: 600; }
+.info-tip { max-width: 18rem; white-space: normal; }
+.info-tip > p + p { margin-top: 0.375rem; }
 .user-position { max-width: 22rem; }
 .user-steps { margin-top: 0.5rem; font-size: 0.875rem; color: #52525b; list-style: disc; padding-left: 1.25rem; }
 .dark .user-steps { color: #a1a1aa; }
@@ -593,12 +646,28 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .form-grid { display: grid; gap: 1rem 1.25rem; grid-template-columns: 1fr; }
 @media (width >= 768px) { .form-grid { grid-template-columns: 1fr 1fr; } }
 @media (width >= 1024px) { .form-grid { grid-template-columns: repeat(3, 1fr); } .form-grid > .span-2 { grid-column: span 2; } }
+/* The sender's name, IC no., phone and email: one row on a wide screen, the phone (with its country) a little wider;
+   two by two below that rather than three and one */
+@media (width >= 1024px) { .form-grid.sender-grid { grid-template-columns: 1fr 1fr; } }
+@media (width >= 1280px) { .form-grid.sender-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 1fr); } }
 .application-flyout { width: 34rem; }
 .flyout-divider { margin-block: 1.5rem 1rem; }
 .flyout-table { margin-top: 0.5rem; }
 .application-form > * + * { margin-top: 1rem; }
+/* A clearable combobox (flux:select.input clearable) has two buttons at its end, the x and the arrow, but Flux leaves
+   room for one: room for both while the x shows, as flux:input gives two (pe-16), so a long name doesn't run under it */
+[data-flux-select] [data-flux-input]:has([data-flux-button][aria-label]) input:not(:placeholder-shown) { padding-inline-end: 4rem; }
 .worker-search { width: 18rem; }
+.worker-search-long { width: 26rem; max-width: 100%; }   /* the renewal form's: says what it searches */
+.worker-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
+/* On a phone the worker search goes under the card's heading, full width, instead of squeezing the heading */
+@media (width < 640px) { .card-header:has(.worker-search) { flex-direction: column; align-items: stretch; } .worker-search { width: 100%; } }
+/* New PLKS renewal: the applications a split makes, one under the other */
+.split-list > * + * { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid rgb(0 0 0 / 0.08); }
+.dark .split-list > * + * { border-top-color: rgb(255 255 255 / 0.1); }
+.split-list-title { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.125rem; }
 .worker-error { margin-top: 0.5rem; }
+.worker-callout { margin-block: 0.75rem; }
 .check-col { width: 2.5rem; }
 
 /* Contractor details: who the page is about, under the title */
@@ -723,6 +792,8 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .notification-pages { margin-top: 1.25rem; }
 .notification-message { margin-top: 1rem; }
 .approval-callout { margin-top: 1rem; }
+/* A callout's own icon (not those on its buttons): 18px, centred in Flux's 20px space so it still lines up with the heading */
+[data-flux-callout] > div:first-child > svg[data-flux-icon] { width: 18px; height: 18px; margin: 1px; }
 
 /* ⌘K search: one line per result (Flux command items are one row high), grouped under small headings */
 .search-scroll { max-height: min(32rem, 70vh); overflow-y: auto; }
@@ -743,3 +814,30 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .activity-system { color: var(--color-zinc-500); font-style: italic; }
 .activity-what { white-space: normal; min-width: 12rem; max-width: 24rem; }
 .activity-value { white-space: normal; word-break: break-word; }
+
+/* Edit worker and Edit contractor (x-confirm-changes): the changes to confirm before saving. Every section's table
+   has the same column widths, so they line up and a field name breaks only between words. */
+.change-list { margin-top: 0.25rem; width: 100%; table-layout: fixed; }
+.change-list th:nth-child(1) { width: 28%; }
+.change-list th:nth-child(4) { width: 6.5rem; }
+.change-value { white-space: normal; overflow-wrap: anywhere; }
+.change-before { color: var(--color-zinc-500); }
+.change-follows { display: block; font-size: 0.75rem; font-weight: 400; color: var(--color-zinc-500); }
+
+/* Edit contractor: one row per director, its fields side by side, Remove at the end (level with the boxes). Narrow
+   screens stack each director's fields with their labels and a dashed line between directors; from 1024px the rows
+   line up like a table, so only the first row shows the labels (the rest keep them for screen readers). */
+.director-row { display: flex; align-items: flex-start; gap: 0.75rem; margin-top: 1rem; }
+.director-row + .director-row { padding-top: 1rem; border-top: 1px dashed var(--color-zinc-200); }
+.dark .director-row + .director-row { border-top-color: var(--color-zinc-700); }
+.director-fields { flex: 1; display: grid; gap: 1rem 1.25rem; grid-template-columns: 1fr; }
+.director-remove { margin-top: 2.25rem; }
+@media (width >= 768px) { .director-fields { grid-template-columns: 1fr 1fr; } }
+/* One line per director once the phone (with its country) fits */
+@media (width >= 1280px) {
+    .director-fields { grid-template-columns: 1.2fr 0.85fr 1.4fr 1.2fr; }
+    .director-row + .director-row { margin-top: 0.75rem; padding-top: 0; border-top: 0; }
+    .director-row + .director-row .director-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .director-row + .director-row .director-remove { margin-top: 0.25rem; }
+}
+.director-none { margin-top: 1rem; }

@@ -35,12 +35,15 @@
         @php
             $editsLabour = auth()->user()->can('edit-module', 'labour');
             $opensContractor = $worker->contractor && auth()->user()->can('module', 'contractor');
+            // Edit worker opens at the first card of the tab being looked at, and comes back to that tab
+            $editSection = collect(\App\Livewire\Labour\EditWorker::SECTIONS)->search(fn (array $section) => $section['tab'] === $tab) ?: null;
         @endphp
         @if ($editsLabour || $opensContractor)
             <flux:dropdown position="bottom" align="end">
                 <flux:button icon:trailing="chevron-down">Actions</flux:button>
                 <flux:menu>
                     @if ($editsLabour)
+                        <flux:menu.item icon="pencil" :href="route('labour.workers.edit', array_filter(['worker' => $worker, 'section' => $editSection]))" wire:navigate>Edit worker</flux:menu.item>
                         <flux:menu.item icon="refresh-cw" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:menu.item>
                         <flux:menu.item icon="calendar" :href="route('labour.leave.create', ['worker' => $worker->id])" wire:navigate>Apply for leave</flux:menu.item>
                         <flux:modal.trigger name="worker-photo">
@@ -68,9 +71,17 @@
             default => 'Expires '.$date->format('d M Y'),
         };
     @endphp
+    {{-- Away on leave: its dates under the status, in red once the return date has passed with no return recorded --}}
+    @php
+        $leave = $worker->currentLeave();
+        $leaveFromFormat = $leave && $leave->leave_from->year === $leave->return_by->year ? 'd M' : 'd M Y';
+    @endphp
     <flux:card class="stat-strip">
         <x-stat label="Movement status" icon="user-check" color="teal" :value="$worker->substatusLabel()">
             {{ $worker->statusLabel() }} · {{ $worker->typeLabel() }} worker
+            @if ($leave)
+                <span @class(['stat-note-line', 'expiry-expired' => $leave->status() === 'overdue'])>{{ $leave->statusLabel() }} · {{ $leave->leave_from->format($leaveFromFormat) }} – {{ $leave->return_by->format('d M Y') }}</span>
+            @endif
         </x-stat>
 
         <x-stat label="Work permit (PLKS)" icon="id-card" color="blue" :value="$permitState" :tone="$permitTone">

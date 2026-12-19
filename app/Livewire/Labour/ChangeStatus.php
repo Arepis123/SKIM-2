@@ -504,7 +504,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
                 $worker->changeSubstatus($row['to'], $row['reason'], $by);
                 if ($row['to'] === Worker::POLICE_REPORT_SUBSTATUS && $this->usesPoliceReport()) {
                     $report ??= PoliceReport::record($this->reportFile, $this->reportNo, $this->reportDate, $this->reportStation, $by);
-                    $report->linkTo($worker, $by);
+                    $report->linkTo($worker, auth()->user());
                 }
                 $this->rows[$i]['result'] = 'changed';
                 $changed++;

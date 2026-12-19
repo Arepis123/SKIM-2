@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\Contractor;
+use App\Support\PhoneNumber;
 use Illuminate\Database\Seeder;
 
 /** Sample contractors for the prototype (fictional companies, deterministic data). */
@@ -72,7 +73,7 @@ class ContractorSeeder extends Seeder
                     'membership_status' => $membershipStatus,
                     'membership_expires_at' => $membershipExpiry?->toDateString(),
                     'pic_name' => $people[mt_rand(0, count($people) - 1)],
-                    'phone' => sprintf('01%d-%03d %04d', mt_rand(0, 9), mt_rand(100, 999), mt_rand(0, 9999)),
+                    'phone' => PhoneNumber::international(sprintf('01%d-%03d %04d', [2, 3, 4, 6, 7, 8, 9][mt_rand(0, 6)], mt_rand(100, 999), mt_rand(0, 9999))),
                     'status' => $status,
                     'registered_at' => $registered->toDateString(),
                 ]

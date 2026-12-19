@@ -3,6 +3,7 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\LocalTransfer;
 use App\Support\OutsourceContract;
@@ -25,6 +26,7 @@ use Livewire\Component;
 class Show extends Component implements ViewOnlyInModule
 {
     use MarksDone;
+    use TagsTheRecord;
 
     public const TABS = ['contractors', 'workers', 'approval', 'activity'];
 
@@ -61,7 +63,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyProperties(): array
     {
-        return ['tab'];
+        return ['tab', 'tags'];
     }
 
     public function mount(LocalTransfer $transfer): void
@@ -214,6 +216,11 @@ class Show extends Component implements ViewOnlyInModule
         Flux::toast(variant: 'success', text: $message);
         $this->reset('cancelReason', 'handoverDate', 'contractStart', 'contractMonths');
         $this->transfer->refresh();
+    }
+
+    protected function taggedRecord(): LocalTransfer
+    {
+        return $this->transfer;
     }
 
     protected function doneRecord(): LocalTransfer

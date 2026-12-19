@@ -74,7 +74,7 @@
                     <div class="approval-callout" wire:key="open-{{ $open->id }}">
                         <flux:callout icon="ticket" color="sky"
                             :heading="$contractor->name.' already has '.mb_strtolower($open->workerTypeLabel()).' workorder '.$open->workorder_no.' with '.$open->quotaLeft().' '.str('place')->plural($open->quotaLeft()).' left'"
-                            :text="'Its quota is valid until '.$open->quota->expires_at->format('d M Y').'. Register a batch there unless this is a new quota approval.'">
+                            :text="'Its quota is valid until '.$open->quota->expires_at->format('d M Y').'. Register a batch there unless this is a new quota approval.'" inline>
                             <x-slot name="actions">
                                 <flux:button size="sm" :href="route('vdr.workorders.show', $open)" wire:navigate>Open {{ $open->workorder_no }}</flux:button>
                             </x-slot>

@@ -37,8 +37,8 @@ class WorkerDetails extends Component implements ViewOnlyInModule
     /** New photo: saved as soon as it is chosen, as the next Photo document. */
     public $photo;
 
-    /** Documents tab: show one type only ('' = all). */
-    #[Url(as: 'doc', except: '')]
+    /** Documents tab: the folder open ('' = all folders). In the history, so Back leaves the folder. */
+    #[Url(as: 'doc', except: '', history: true)]
     public string $docType = '';
 
     /** Document waiting for "Delete" to be confirmed. */
@@ -83,7 +83,7 @@ class WorkerDetails extends Component implements ViewOnlyInModule
     {
         $this->validate(['photo' => ['image', 'mimes:jpg,jpeg,png,webp', 'max:2048']]);
 
-        WorkerDocument::store($this->worker, $this->photo, 'photo', auth()->user()->name);
+        WorkerDocument::store($this->worker, $this->photo, 'photo', auth()->user());
 
         $this->reset('photo');
         $this->worker->unsetRelation('photo');
@@ -93,13 +93,16 @@ class WorkerDetails extends Component implements ViewOnlyInModule
 
     public function confirmDelete(int $id): void
     {
-        $this->deletingId = $this->worker->documents()->findOrFail($id)->id;
+        $document = $this->worker->documents()->findOrFail($id);
+        abort_unless($document->canBeDeletedBy(auth()->user()), 403);
+        $this->deletingId = $document->id;
         Flux::modal('delete-document')->show();
     }
 
     public function deleteDocument(): void
     {
         $document = $this->worker->documents()->findOrFail($this->deletingId);
+        abort_unless($document->canBeDeletedBy(auth()->user()), 403);
         // A police report's file is shared by every worker named in it: it goes with the last link to it.
         if ($document->path && ! $document->fileIsShared()) {
             Storage::delete($document->path);

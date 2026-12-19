@@ -11,11 +11,9 @@ use App\Models\ContractorDocument;
 use App\Models\RecentView;
 use App\Models\SpecialPassApplication;
 use Flux\Flux;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
-use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -39,13 +37,6 @@ class Show extends Component implements ViewOnlyInModule
 
     /** Special pass application shown in the "View" flyout. */
     public ?int $viewingApplication = null;
-
-    /** "Upload approval letter" modal fields. */
-    public ?int $approvingApplication = null;
-
-    public $approvalLetter;
-
-    public string $approvalDate = '';
 
     /** "Upload document" modal fields. */
     public $documentFile;
@@ -115,59 +106,6 @@ class Show extends Component implements ViewOnlyInModule
         Flux::toast(text: "Renewal email sent to {$c->email}.", variant: 'success');
     }
 
-    /** Open the "Upload approval letter" modal for an application Management have approved. */
-    public function startApprovalLetter(int $id): void
-    {
-        $application = $this->contractor->specialPassApplications()->findOrFail($id);
-
-        if ($application->status() !== 'awaiting_letter') {
-            return;
-        }
-
-        $this->resetValidation();
-        $this->reset('approvalLetter');
-        $this->approvingApplication = $application->id;
-        $this->approvalDate = today()->toDateString();
-        Flux::modal('approval-letter')->show();
-    }
-
-    /**
-     * Management approve the application in SKIM; the CEO then signs the letter. Uploading it issues the
-     * passes: the application is approved as of the letter date and every worker on it gets a pass.
-     */
-    public function uploadApprovalLetter(): void
-    {
-        $application = $this->contractor->specialPassApplications()->findOrFail($this->approvingApplication);
-        abort_unless($application->status() === 'awaiting_letter', 403);
-
-        $this->validate([
-            'approvalLetter' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:10240'],
-            'approvalDate' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$application->applied_at->toDateString()],
-        ], [
-            'approvalDate.after_or_equal' => 'The letter date cannot be before the application date ('.$application->applied_at->format('d M Y').').',
-        ], [
-            'approvalLetter' => 'approval letter',
-            'approvalDate' => 'letter date',
-        ]);
-
-        $application->update([
-            'approval_letter_path' => $this->approvalLetter->store("special-pass-letters/{$application->id}"),
-            'approval_letter_name' => $this->approvalLetter->getClientOriginalName(),
-            'approval_letter_uploaded_by' => auth()->user()->name,
-            'approval_letter_uploaded_at' => now(),
-        ]);
-        $application->approve(Carbon::parse($this->approvalDate));
-
-        $this->reset('approvalLetter', 'approvingApplication');
-        Flux::modal('approval-letter')->close();
-    }
-
-    #[Computed]
-    public function approvingApplicationModel(): ?SpecialPassApplication
-    {
-        return $this->approvingApplication ? $this->contractor->specialPassApplications()->find($this->approvingApplication) : null;
-    }
-
     public function cancelApplication(int $id): void
     {
         $application = $this->contractor->specialPassApplications()->findOrFail($id);
@@ -181,7 +119,7 @@ class Show extends Component implements ViewOnlyInModule
     public function specialPassApplication(): ?SpecialPassApplication
     {
         return $this->viewingApplication
-            ? $this->contractor->specialPassApplications()->with('passes.application', 'approvalRequest.requester', 'approvalRequest.decider')->find($this->viewingApplication)
+            ? $this->contractor->specialPassApplications()->with('passes.application', 'passes.renewalWorkers.renewal', 'approvalRequest.decider')->find($this->viewingApplication)
             : null;
     }
 

@@ -1,5 +1,5 @@
 {{--
-    ⌘K search: records, actions and menus, found on the server (Flux's own filtering is off).
+    ⌘K (Ctrl K) search: records, actions and menus, found on the server (Flux's own filtering is off).
     After each update the input is focused again so Flux highlights the first result: Enter opens it.
     A result's link is written with {{ }}: Blade directives such as @js are not run inside a component's attributes.
 --}}

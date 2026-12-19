@@ -54,7 +54,7 @@ class PoliceReport extends Model
     }
 
     /** Put a link to the report on $worker's file: a document sharing the report's file, not a copy of it. */
-    public function linkTo(Worker $worker, string $by): WorkerDocument
+    public function linkTo(Worker $worker, User $by): WorkerDocument
     {
         return $worker->documents()->create([
             'police_report_id' => $this->id,
@@ -66,7 +66,8 @@ class PoliceReport extends Model
             'description' => $this->documentDescription(),
             'size' => $this->size,
             'path' => $this->path,
-            'uploaded_by' => $by,
+            'uploaded_by' => $by->name,
+            'uploaded_by_id' => $by->id,
             'uploaded_at' => now(),
         ]);
     }

@@ -3,11 +3,15 @@
 namespace App\Livewire\Vdr\Workorders;
 
 use App\Livewire\Concerns\SavesViews;
+use App\Livewire\Concerns\TagsListRows;
 use App\Livewire\Concerns\VdrFigures;
+use App\Models\Tag;
 use App\Models\VdrBatch;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -26,6 +30,7 @@ use Livewire\WithPagination;
 class Index extends Component
 {
     use SavesViews;
+    use TagsListRows;
     use VdrFigures;
     use WithPagination;
 
@@ -34,7 +39,7 @@ class Index extends Component
         'submitted_at' => 'vdr_workorders.submitted_at', 'expires_at' => 'vdr_quotas.expires_at',
     ];
 
-    private const FILTERS = ['search', 'quota', 'stage', 'waiting', 'dueBack'];
+    private const FILTERS = ['search', 'quota', 'stage', 'tag', 'waiting', 'dueBack'];
 
     /** The tab: "all", or a Worker::TYPES key. */
     #[Url(as: 'worker_type', except: 'all')]
@@ -118,12 +123,12 @@ class Index extends Component
     /** Filters set in the Filters popover (for its badge). */
     public function advancedFilterCount(): int
     {
-        return count(array_filter([$this->waiting, $this->dueBack]));
+        return count(array_filter([isset(VdrWorkorder::QUOTA_STATES[$this->quota]), $this->waiting, $this->dueBack]));
     }
 
     public function hasFilters(): bool
     {
-        return trim($this->search) !== '' || isset(VdrWorkorder::QUOTA_STATES[$this->quota]) || isset(VdrBatch::STAGES[$this->stage]) || $this->waiting || $this->dueBack;
+        return trim($this->search) !== '' || isset(VdrWorkorder::QUOTA_STATES[$this->quota]) || isset(VdrBatch::STAGES[$this->stage]) || isset(Tag::COLORS[$this->tag]) || $this->waiting || $this->dueBack;
     }
 
     /** The callout's button: only the workorders with a batch waiting for you. */
@@ -157,7 +162,18 @@ class Index extends Component
     }
 
     #[Computed]
-    public function workorders()
+    public function workorders(): LengthAwarePaginator
+    {
+        return $this->filteredRecords()->paginate(10);
+    }
+
+    protected function shownRecords(): LengthAwarePaginator
+    {
+        return $this->workorders;
+    }
+
+    /** Every workorder the tab, search and filters leave, in the list's order. */
+    protected function filteredRecords(): Builder
     {
         $column = self::SORTABLE[$this->sortBy] ?? 'vdr_workorders.submitted_at';
         $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
@@ -177,11 +193,11 @@ class Index extends Component
                 ->orWhere('vdr_quotas.approval_no', 'like', $term)))
             ->when(isset(VdrWorkorder::QUOTA_STATES[$this->quota]), fn ($q) => $q->quotaState($this->quota))
             ->when(isset(VdrBatch::STAGES[$this->stage]), fn ($q) => $q->whereHas('batches', fn ($q) => $q->where('status', $this->stage)))
+            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
             ->when($this->waiting, fn ($q) => $q->whereHas('batches', fn ($q) => $q->waitingFor(auth()->user())))
             ->when($this->dueBack, fn ($q) => $q->whereHas('batches', fn ($q) => $q->dueBackToClab()))
             ->orderBy($column, $direction)
-            ->orderByDesc('vdr_workorders.id')
-            ->paginate(10);
+            ->orderByDesc('vdr_workorders.id');
     }
 
     /** @return array<string, int> workorders of each worker type, and in all (the tabs) */
@@ -213,6 +229,8 @@ class Index extends Component
 
     public function render()
     {
+        $this->fillRowTags();
+
         return view('livewire.vdr.workorders.index');
     }
 }

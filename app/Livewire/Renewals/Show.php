@@ -4,12 +4,19 @@ namespace App\Livewire\Renewals;
 
 use App\Livewire\Concerns\KeepsRenewalLog;
 use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalLog;
+use App\Models\PermitRenewalWorker;
+use App\Models\SpecialPass;
+use App\Models\Worker;
+use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
@@ -20,21 +27,23 @@ use Livewire\Component;
  * temporary pass, and the upload to e-CLAB or the handover at the counter), the tracking log and the application's details. While it is a
  * draft, staff tick off documents, key in the payment, change the workorder type, change a worker's new passport or permit
  * date, or take a worker out, then send it for approval. In approval, the staff member whose step is waiting does it here, or returns it to
- * Operation; the CEO's step is in Notifications. Once approved, staff record each stage here (PermitRenewal::NEXT_ACTIONS).
- * Until it goes to JIM, they can close it.
+ * Operation; the CEO's step is in Notifications. Once approved, each worker goes on alone: staff record each step here
+ * for the workers ticked (PermitRenewal::pendingSteps()), put on hold a worker Immigration hold up, or leave out one
+ * who won't go to JIM. Until a worker goes to JIM, they can close it. Each worker's Special Pass is shown; until a worker
+ * goes to JIM, staff can apply for one from here (or by putting them on hold for one), sent to the CEO.
  */
 #[Layout('layouts.app')]
 #[Title('PLKS renewal')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use KeepsRenewalLog, MarksDone;
+    use KeepsRenewalLog, MarksDone, TagsTheRecord;
 
-    public const TABS = ['workers', 'documents', 'approval', 'log', 'details'];
+    public const TABS = ['details', 'workers', 'log', 'approval', 'documents'];
 
     public PermitRenewal $renewal;
 
-    #[Url(except: 'workers')]
-    public string $tab = 'workers';
+    #[Url(except: 'details')]
+    public string $tab = 'details';
 
     /** A PermitRenewal::WORKORDER_TYPES key. */
     public string $workorderType = 'plks';
@@ -47,7 +56,7 @@ class Show extends Component implements ViewOnlyInModule
     /** @var list<string> FEES keys the official receipt covers */
     public array $fees = [];
 
-    /** The renewal worker being changed or taken out. */
+    /** The renewal worker being changed, taken out, or left out after the approval. */
     public ?int $workerId = null;
 
     public string $newPassportNo = '';
@@ -59,6 +68,12 @@ class Show extends Component implements ViewOnlyInModule
     public string $lastPermitDate = '';
 
     public string $newPermitDate = '';
+
+    /** Taking out a worker still Renewal In-Progress: their substatus from now (PermitRenewalWorker::substatusChoices). */
+    public string $substatusAfter = '';
+
+    /** A Worker::STATUSES key: follows the substatus chosen, unless staff change it. */
+    public string $statusAfter = '';
 
     public string $stepComment = '';
 
@@ -73,8 +88,20 @@ class Show extends Component implements ViewOnlyInModule
     /** The JIM submission note (e.g. a batch code), JIM's ref. no., or the courier tracking no. */
     public string $actionNote = '';
 
-    /** Why the application is closed. */
+    /** Why the application is closed, or why a worker is left out after the approval. */
     public string $actionReason = '';
+
+    /** The worker stage (PermitRenewal::WORKER_STAGES) whose step is being recorded. */
+    public string $progressStage = '';
+
+    /** @var list<string> the renewal worker IDs ticked for the step being recorded */
+    public array $progressIds = [];
+
+    /** @var array<int, string> submitting to JIM: renewal worker ID => 'submit', or a PermitRenewal::HOLD_REASONS key */
+    public array $jimChoices = [];
+
+    /** Why a Special Pass is applied for (OptionLists 'special-pass-reasons', or typed). */
+    public string $specialPassReason = '';
 
     /** A PermitRenewal::TOLD_VIA key. */
     public string $toldVia = 'email';
@@ -94,7 +121,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyProperties(): array
     {
-        return ['tab'];
+        return ['tab', 'tags'];
     }
 
     public function mount(PermitRenewal $renewal): void
@@ -102,7 +129,7 @@ class Show extends Component implements ViewOnlyInModule
         $this->renewal = $renewal;
 
         if (! in_array($this->tab, self::TABS, true)) {
-            $this->tab = 'workers';
+            $this->tab = 'details';
         }
 
         foreach (PermitRenewal::REQUIRED_DOCUMENTS as $key => $label) {
@@ -118,6 +145,11 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     protected function logOwner(): PermitRenewal
+    {
+        return $this->renewal;
+    }
+
+    protected function taggedRecord(): PermitRenewal
     {
         return $this->renewal;
     }
@@ -209,17 +241,19 @@ class Show extends Component implements ViewOnlyInModule
     {
         abort_unless($this->renewal->isDraft(), 400);
         $worker = $this->renewal->workers()->findOrFail($this->workerId);
+        $latestPermit = Worker::latestPermitExpiry(strtotime($this->lastPermitDate) ? Carbon::parse($this->lastPermitDate) : null);
 
         $this->validate([
             'newPassportNo' => ['nullable', 'string', 'max:20', Rule::notIn([$worker->passport_no])],
             'newPassportExpiry' => ['nullable', 'required_with:newPassportNo', 'date', 'after:today'],
             'lastPermitDate' => ['required', 'date'],
-            'newPermitDate' => ['required', 'date', 'after:lastPermitDate'],
+            'newPermitDate' => ['required', 'date', 'after:lastPermitDate', 'before_or_equal:'.$latestPermit->toDateString()],
         ], [
             'newPassportNo.not_in' => 'That is the passport already on record.',
             'newPassportExpiry.required_with' => 'Pick the new passport\'s expiry date.',
             'lastPermitDate.required' => 'Key in the last permit date from the passport.',
             'newPermitDate.after' => 'The new permit date must be after the last one.',
+            'newPermitDate.before_or_equal' => 'A work permit lasts a year: the new permit date can be at most '.$latestPermit->format('d M Y').'.',
         ], ['newPassportNo' => 'new passport no.', 'newPassportExpiry' => 'new passport expiry', 'lastPermitDate' => 'last permit date', 'newPermitDate' => 'new permit date']);
 
         $newPassport = strtoupper(trim($this->newPassportNo)) ?: null;
@@ -236,21 +270,122 @@ class Show extends Component implements ViewOnlyInModule
         $this->reset('workerId', 'newPassportNo', 'newPassportExpiry', 'lastPermitDate', 'newPermitDate');
     }
 
+    /**
+     * Take a worker out of the draft, or after the approval leave out one still to submit to JIM, with why. Staff choose
+     * the status of a worker still Renewal In-Progress: at first, what they had before the renewal.
+     */
     public function confirmRemove(int $workerId): void
     {
-        abort_unless($this->renewal->isDraft(), 400);
-        $this->workerId = $this->renewal->workers()->findOrFail($workerId)->id;
+        $worker = $this->renewal->workers()->findOrFail($workerId);
+        abort_unless($this->renewal->isDraft() || ($this->renewal->isAfterApproval() && $worker->stage === 'approved'), 400);
+
+        $this->workerId = $worker->id;
+        $this->substatusAfter = (string) $worker->substatus_before;
+        $this->statusAfter = $worker->status_before ?? $worker->labourWorker?->status ?? 'active';
+        $this->reset('actionReason');
+        $this->resetValidation();
         Flux::modal('renewal-remove-worker')->show();
+    }
+
+    public function updatedSubstatusAfter(): void
+    {
+        if ($this->substatusAfter !== '') {
+            $this->statusAfter = Worker::statusForSubstatus($this->substatusAfter);
+        }
     }
 
     public function removeWorker(): void
     {
         $worker = $this->renewal->workers()->findOrFail($this->workerId);
-        $this->renewal->removeWorker($worker, auth()->user());
+        $choosing = $worker->needsStatusChoice();
+        $draft = $this->renewal->isDraft();
+
+        $rules = [
+            ...($choosing ? [
+                'substatusAfter' => ['required', Rule::in($worker->substatusChoices())],
+                'statusAfter' => ['required', Rule::in(array_keys(Worker::STATUSES))],
+            ] : []),
+            ...($draft ? [] : ['actionReason' => ['required', 'string', 'max:255']]),
+        ];
+        if ($rules !== []) {
+            $this->validate($rules, ['actionReason.required' => 'Give the reason, for the tracking log.'], ['substatusAfter' => 'substatus', 'statusAfter' => 'status', 'actionReason' => 'reason']);
+        }
+
+        $substatus = $choosing ? $this->substatusAfter : null;
+        $status = $choosing ? $this->statusAfter : null;
+        if ($draft) {
+            $this->renewal->removeWorker($worker, auth()->user(), $substatus, $status);
+        } else {
+            $this->renewal->leaveOut($worker, auth()->user(), $this->actionReason, $substatus, $status);
+        }
 
         Flux::modal('renewal-remove-worker')->close();
-        Flux::toast(variant: 'success', text: "Took {$worker->name} out of renewal {$this->renewal->workorder_no}.");
+        Flux::toast(variant: 'success', text: ($draft ? "Took {$worker->name} out of renewal {$this->renewal->workorder_no}." : "{$worker->name} left out: not submitted to JIM.")
+            .($choosing ? ' Now '.Worker::STATUSES[$this->statusAfter]['label']." · {$this->substatusAfter}." : ''));
+        $this->reset('workerId', 'substatusAfter', 'statusAfter', 'actionReason');
+        $this->renewal->refresh();
+    }
+
+    // ----- Special Pass -----
+
+    /** A worker found to need a Special Pass, until they go to JIM: the reason and date of the application. */
+    public function startSpecialPass(int $workerId): void
+    {
+        $worker = $this->renewal->workers()->findOrFail($workerId);
+        abort_unless($worker->isBeforeJim() && ! $worker->hasOpenSpecialPass(), 400);
+
+        $this->workerId = $worker->id;
+        $this->reset('specialPassReason');
+        $this->actionDate = today()->toDateString();
+        $this->resetValidation();
+        Flux::modal('renewal-special-pass')->show();
+    }
+
+    /** Sent to the CEO, like one made in the contractor's Special Pass tab; a pass they already have is linked instead. */
+    public function applyForSpecialPass(): void
+    {
+        $worker = $this->renewal->workers()->findOrFail($this->workerId);
+        abort_unless($worker->isBeforeJim() && ! $worker->hasOpenSpecialPass(), 400);
+
+        if (PermitRenewal::withoutSpecialPass(collect([$worker]))->isNotEmpty()) {
+            $this->validate([
+                'specialPassReason' => ['required', 'string', 'max:200'],
+                'actionDate' => $this->dateRules(null),
+            ], [], ['specialPassReason' => 'reason', 'actionDate' => 'application date']);
+        }
+
+        $application = $this->renewal->applyForSpecialPass(collect([$worker]), $this->specialPassReason, Carbon::parse($this->actionDate), auth()->user());
+
         $this->reset('workerId');
+        $this->done('renewal-special-pass', $application
+            ? "Special Pass {$application->reference_no} for {$worker->name} sent to the CEO for approval."
+            : "Linked {$worker->name} to their Special Pass.");
+    }
+
+    /**
+     * Each worker's Special Pass, by renewal worker ID: the one pending or in force (linked, or found on the worker's
+     * record), or else the one linked, whatever became of it.
+     *
+     * @return Collection<int, SpecialPass>
+     */
+    #[Computed]
+    public function specialPasses(): Collection
+    {
+        $open = SpecialPass::openFor($this->renewal->workers->pluck('worker_id'));
+
+        return $this->renewal->workers
+            ->mapWithKeys(fn (PermitRenewalWorker $worker) => [$worker->id => $worker->hasOpenSpecialPass() ? $worker->specialPass : ($open->get($worker->worker_id) ?? $worker->specialPass)])
+            ->filter();
+    }
+
+    /** Submitting to JIM: the workers chosen to go on hold for a Special Pass who have none pending or in force. */
+    #[Computed]
+    public function jimSpecialPassApplicants(): Collection
+    {
+        $waiting = $this->renewal->workers->where('stage', 'approved')->keyBy('id');
+        $holds = collect($this->jimChoices)->only($waiting->keys()->all())->reject(fn (string $choice) => $choice === 'submit')->all();
+
+        return $this->applyingForSpecialPass($waiting, $holds);
     }
 
     // ----- Approval chain -----
@@ -318,81 +453,163 @@ class Show extends Component implements ViewOnlyInModule
         $this->renewal->refresh();
     }
 
-    // ----- After the CEO's approval -----
+    // ----- After the CEO's approval: each worker goes on alone -----
 
     /**
-     * Open the form for the stage the renewal is at (PermitRenewal::nextAction()). JIM's result has a page of its own
+     * Open the form for the workers at $stage (PermitRenewal::pendingSteps()), every one of them ticked. Submitting to
+     * JIM, each worker still to submit is sent, or kept on hold for its reason. JIM's result has a page of its own
      * (RecordJimResult).
      */
-    public function startProgress(): void
+    public function startProgress(string $stage): void
     {
-        $next = $this->renewal->nextAction();
-        abort_unless(isset($next['modal']), 400);
+        $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
+        abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'toldVia', 'handoverType');
+        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'specialPassReason');
         $this->resetValidation();
+        $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
 
-        Flux::modal($next['modal'])->show();
+        if ($stage === 'approved') {
+            foreach ($step['held']->concat($step['workers']) as $worker) {
+                $this->jimChoices[$worker->id] = $worker->hold_reason ?? 'submit';
+            }
+        } else {
+            $this->progressIds = $step['workers']->pluck('id')->map(fn (int $id) => (string) $id)->all();
+        }
+
+        Flux::modal($step['modal'])->show();
     }
 
+    /**
+     * To JIM: the workers chosen go; each of the others stays on hold, for the reason chosen. One put on hold for a
+     * Special Pass with none pending or in force gets an application, for the reason given (one for all of them).
+     */
     public function submitToJim(): void
     {
-        abort_unless($this->renewal->status === 'approved', 400);
+        $waiting = $this->workersAt('approved')->keyBy('id');
+        $choices = collect($this->jimChoices)->only($waiting->keys()->all());
+        abort_unless($choices->count() === $waiting->count(), 400);
+        $submitIds = $choices->filter(fn (string $choice) => $choice === 'submit')->keys()->all();
+        $holds = $choices->reject(fn (string $choice) => $choice === 'submit')->all();
+        $applying = $this->applyingForSpecialPass($waiting, $holds);
+
         $this->validate([
             'actionDate' => $this->dateRules($this->renewal->approvalRequest?->decided_at ?? $this->renewal->submitted_at),
             'actionNote' => ['nullable', 'string', 'max:100'],
-        ], [], ['actionDate' => 'submission date', 'actionNote' => 'comment']);
+            'jimChoices.*' => ['required', Rule::in(['submit', ...array_keys(PermitRenewal::HOLD_REASONS)])],
+            ...($applying->isNotEmpty() ? ['specialPassReason' => ['required', 'string', 'max:200']] : []),
+        ], [
+            'specialPassReason.required' => 'Give the reason for the Special Pass.',
+        ], ['actionDate' => $submitIds ? 'submission date' : 'date', 'actionNote' => 'comment', 'jimChoices.*' => 'choice', 'specialPassReason' => 'reason']);
 
-        $this->renewal->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $this->actionNote);
-        $this->done('renewal-jim-submit', "Renewal {$this->renewal->workorder_no} submitted to JIM.");
+        $this->renewal->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $this->actionNote, $submitIds, $holds, $this->specialPassReason);
+
+        $this->done('renewal-jim-submit', match (true) {
+            $holds === [] => 'Submitted to JIM.',
+            $submitIds === [] => count($holds).' '.str('worker')->plural(count($holds)).' on hold, to submit once Immigration let them.',
+            default => count($submitIds).' submitted to JIM. '.count($holds).' on hold, to submit once Immigration let them.',
+        });
     }
 
     public function recordTp(): void
     {
-        abort_unless($this->renewal->status === 'jim_received', 400);
-        $this->validate(['actionDate' => $this->dateRules($this->renewal->jim_received_at)], [], ['actionDate' => 'date received']);
+        $workers = $this->validateProgress('jim_received', 'date received');
 
-        $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate));
-        $this->done('renewal-tp', 'CIDB temporary pass recorded. Next: '.($this->renewal->isFromEclab()
+        $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
+        $this->done('renewal-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: '.($this->renewal->isFromEclab()
             ? 'upload the ePass and the temporary pass to e-CLAB.'
             : 'tell the contractor the ePass and the passports are ready.'));
     }
 
-    /** From e-CLAB: the ePass and the temporary pass are in the e-CLAB portal, which completes the renewal. */
+    /** From e-CLAB: the ePass and the temporary pass are in the e-CLAB portal, which is the end for those workers. */
     public function uploadToEclab(): void
     {
-        abort_unless($this->renewal->status === 'tp_received' && $this->renewal->isFromEclab(), 400);
-        $this->validate(['actionDate' => $this->dateRules($this->renewal->tp_received_at)], [], ['actionDate' => 'upload date']);
+        abort_unless($this->renewal->isFromEclab(), 400);
+        $workers = $this->validateProgress('tp_received', 'upload date');
 
-        $this->renewal->uploadToEclab(auth()->user(), Carbon::parse($this->actionDate));
-        $this->done('renewal-eclab-upload', "ePass and temporary pass uploaded to e-CLAB. Renewal {$this->renewal->workorder_no} is complete.");
+        $this->renewal->uploadToEclab(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
+        $this->done('renewal-eclab-upload', 'ePass and temporary pass uploaded to e-CLAB for '.$this->workerCount($workers).'.'.$this->completedNote());
     }
 
-    /** At the counter: the contractor is told the ePass is ready, and the passports are ready to collect. */
+    /** At the counter: the contractor is told the ePass is ready, and those workers' passports are ready to collect. */
     public function tellContractor(): void
     {
-        abort_unless($this->renewal->status === 'tp_received' && ! $this->renewal->isFromEclab(), 400);
-        $this->validate([
-            'actionDate' => $this->dateRules($this->renewal->tp_received_at),
+        abort_if($this->renewal->isFromEclab(), 400);
+        $workers = $this->validateProgress('tp_received', 'date told', [
             'toldVia' => ['required', Rule::in(array_keys(PermitRenewal::TOLD_VIA))],
-        ], [], ['actionDate' => 'date told', 'toldVia' => 'how they were told']);
+        ], ['toldVia' => 'how they were told']);
 
-        $this->renewal->tellContractor(auth()->user(), Carbon::parse($this->actionDate), $this->toldVia);
-        $this->done('renewal-tell', 'Contractor told. Next: hand the passports over when they come, or send them by reverse courier.');
+        $this->renewal->tellContractor(auth()->user(), Carbon::parse($this->actionDate), $this->toldVia, $workers->pluck('id')->all());
+        $this->done('renewal-tell', 'Contractor told about '.$this->workerCount($workers).'. Next: hand the passports over when they come, or send them by reverse courier.');
     }
 
     public function handOver(): void
     {
-        abort_unless($this->renewal->status === 'contractor_told', 400);
-        $this->validate([
-            'actionDate' => $this->dateRules($this->renewal->contractor_told_at),
+        $workers = $this->validateProgress('contractor_told', 'handover date', [
             'handoverType' => ['required', Rule::in(array_keys(PermitRenewal::HANDOVER_TYPES))],
             'actionNote' => ['nullable', 'string', 'max:100'],
-        ], [], ['actionDate' => 'handover date', 'handoverType' => 'handover type', 'actionNote' => 'tracking no.']);
+        ], ['handoverType' => 'handover type', 'actionNote' => 'tracking no.']);
 
-        $this->renewal->handOver(auth()->user(), Carbon::parse($this->actionDate), $this->handoverType, $this->actionNote);
-        $this->done('renewal-handover', "Passports handed back. Renewal {$this->renewal->workorder_no} is complete.");
+        $this->renewal->handOver(auth()->user(), Carbon::parse($this->actionDate), $this->handoverType, $this->actionNote, $workers->pluck('id')->all());
+        $this->done('renewal-handover', 'Passports handed back for '.$this->workerCount($workers).'.'.$this->completedNote());
+    }
+
+    /**
+     * The workers ticked (at least one, every one at $stage) and the date, from the latest date any of them reached the
+     * stage up to today.
+     *
+     * @param  array<string, list<mixed>>  $rules  the step's other fields
+     * @param  array<string, string>  $attributes
+     * @return Collection<int, PermitRenewalWorker>
+     */
+    private function validateProgress(string $stage, string $dateName, array $rules = [], array $attributes = []): Collection
+    {
+        $atStage = $this->workersAt($stage);
+        $this->validate([
+            'progressIds' => ['required', 'array', 'min:1'],
+            'progressIds.*' => [Rule::in($atStage->pluck('id')->map(fn (int $id) => (string) $id)->all())],
+        ], ['progressIds.required' => 'Tick at least one worker.', 'progressIds.min' => 'Tick at least one worker.', 'progressIds.*.in' => 'A worker ticked has moved on since. Close this and try again.']);
+
+        $workers = $atStage->whereIn('id', array_map('intval', $this->progressIds))->values();
+        $this->validate(['actionDate' => $this->dateRules($workers->map(fn (PermitRenewalWorker $worker) => $this->reachedOn($worker))->filter()->max())] + $rules,
+            [], ['actionDate' => $dateName] + $attributes);
+
+        return $workers;
+    }
+
+    /** @return Collection<int, PermitRenewalWorker> the renewal's workers at $stage: some, or else a 400 */
+    private function workersAt(string $stage): Collection
+    {
+        abort_unless($this->renewal->isAfterApproval(), 400);
+        $workers = $this->renewal->workers()->where('stage', $stage)->get();
+        abort_if($workers->isEmpty(), 400);
+
+        return $workers;
+    }
+
+    /** When the worker reached the stage they are at: no step can be recorded before it. */
+    private function reachedOn(PermitRenewalWorker $worker): ?CarbonInterface
+    {
+        $approvedOn = $this->renewal->approvalRequest?->decided_at;
+
+        return match ($worker->stage) {
+            'submitted' => $worker->jim_submitted_at,
+            'jim_received' => $worker->jim_received_at,
+            'tp_received' => $worker->tp_received_at ?? $worker->jim_received_at ?? $approvedOn,
+            'contractor_told' => $worker->contractor_told_at,
+            default => $approvedOn,
+        };
+    }
+
+    private function workerCount(Collection $workers): string
+    {
+        return $workers->count() === 1 ? $workers->first()->name : $workers->count().' workers';
+    }
+
+    private function completedNote(): string
+    {
+        return $this->renewal->refresh()->status === 'completed' ? " Renewal {$this->renewal->workorder_no} is complete." : '';
     }
 
     public function startClose(): void
@@ -416,6 +633,18 @@ class Show extends Component implements ViewOnlyInModule
         $this->done('renewal-close', "Renewal {$this->renewal->workorder_no} closed. Its workers can be in another renewal.");
     }
 
+    /**
+     * The workers to be put on hold for a Special Pass now who have none pending or in force: one is applied for.
+     *
+     * @param  Collection<int, PermitRenewalWorker>  $waiting  by renewal worker ID
+     * @param  array<int, string>  $holds  renewal worker ID => PermitRenewal::HOLD_REASONS key
+     * @return Collection<int, PermitRenewalWorker>
+     */
+    private function applyingForSpecialPass(Collection $waiting, array $holds): Collection
+    {
+        return PermitRenewal::withoutSpecialPass(PermitRenewal::newlyHeldForSpecialPass($waiting->only(array_keys($holds)), $holds));
+    }
+
     /** @return list<string> a date from $after up to today */
     private function dateRules(?\DateTimeInterface $after): array
     {
@@ -426,13 +655,13 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType');
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType', 'progressStage', 'progressIds', 'jimChoices', 'specialPassReason');
         $this->renewal->refresh();
     }
 
     public function render()
     {
-        $this->renewal->load('contractor', 'workers.labourWorker', 'approvalSteps', 'logs', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
+        $this->renewal->load('contractor', 'workers.labourWorker', 'workers.specialPass.application', 'approvalSteps', 'logs', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
 
         return view('livewire.renewals.show', [
             'editing' => $this->workerId ? $this->renewal->workers->firstWhere('id', $this->workerId) : null,

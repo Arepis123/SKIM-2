@@ -1,4 +1,5 @@
-{{-- Overview tab: the worker at a glance, labour compliance, status history and leave --}}
+{{-- Overview tab: the worker at a glance, labour compliance, status history and leave.
+     Worker card, 3 to a row: each passport and permit no. beside its expiry, the two pairs one above the other. --}}
 @php
     $activity = $this->activity();
     $employer = $worker->contractor;
@@ -19,13 +20,23 @@
             </div>
 
             <div>
-                <flux:text>Permit no. (PLKS)</flux:text>
-                <flux:heading>{{ $worker->permit_no ?? '—' }}</flux:heading>
+                <flux:text>Passport expiry</flux:text>
+                <x-expiry-date :date="$worker->passport_expires_at" field />
             </div>
 
             <div>
                 <flux:text>Nationality</flux:text>
                 <flux:heading>{{ $worker->nationality }}</flux:heading>
+            </div>
+
+            <div>
+                <flux:text>Permit no. (PLKS)</flux:text>
+                <flux:heading>{{ $worker->permit_no ?? '—' }}</flux:heading>
+            </div>
+
+            <div>
+                <flux:text>Permit expiry</flux:text>
+                <x-expiry-date :date="$worker->permit_expires_at" field />
             </div>
 
             <div>
@@ -38,6 +49,11 @@
                 <flux:heading>{{ $worker->age() ?? '—' }}</flux:heading>
             </div>
 
+            <div>
+                <flux:text>Worker type</flux:text>
+                <flux:heading>{{ $worker->typeLabel() }}</flux:heading>
+            </div>
+
             <div class="sm:col-span-2">
                 <flux:text>Employer</flux:text>
                 <flux:heading>
@@ -46,13 +62,13 @@
             </div>
 
             <div>
-                <flux:text>Worker type</flux:text>
-                <flux:heading>{{ $worker->typeLabel() }}</flux:heading>
+                <flux:text>Work trade</flux:text>
+                <flux:heading>{{ $worker->workTradeLabel() ?? '—' }}</flux:heading>
             </div>
 
             <div>
-                <flux:text>Work trade</flux:text>
-                <flux:heading>{{ $worker->workTradeLabel() ?? '—' }}</flux:heading>
+                <flux:text>Salary</flux:text>
+                <flux:heading>{{ $worker->salary ? 'RM '.number_format($worker->salary, 2) : '—' }}</flux:heading>
             </div>
 
             <div>

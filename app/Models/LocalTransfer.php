@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasOperationStages;
+use App\Models\Concerns\HasTags;
 use App\Notifications\LocalTransferNotice;
 use App\Support\OutsourceContract;
 use Illuminate\Database\Eloquent\Builder;
@@ -33,7 +34,7 @@ use Illuminate\Support\Facades\Notification as Notifier;
  */
 class LocalTransfer extends Model
 {
-    use CanBeMarkedDone, HasOperationStages;
+    use CanBeMarkedDone, HasOperationStages, HasTags;
 
     protected $guarded = [];
 

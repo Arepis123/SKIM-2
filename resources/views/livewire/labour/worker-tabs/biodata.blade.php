@@ -2,9 +2,6 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Personal details</flux:heading>
-        @can('edit-module', 'labour')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'personal'])" wire:navigate aria-label="Edit personal details">Edit</flux:button>
-        @endcan
     </div>
     <div>
         <div>
@@ -52,9 +49,6 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Passport and permit</flux:heading>
-        @can('edit-module', 'labour')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'passport'])" wire:navigate aria-label="Edit passport and permit">Edit</flux:button>
-        @endcan
     </div>
     <div>
         <div>
@@ -103,9 +97,6 @@
     <flux:card size="sm">
         <div class="card-header">
             <flux:heading>Next of kin</flux:heading>
-            @can('edit-module', 'labour')
-                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'kin'])" wire:navigate aria-label="Edit next of kin">Edit</flux:button>
-            @endcan
         </div>
         <div>
             <div>
@@ -128,9 +119,6 @@
     <flux:card size="sm">
         <div class="card-header">
             <flux:heading>Bank and contributions</flux:heading>
-            @can('edit-module', 'labour')
-                <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'bank'])" wire:navigate aria-label="Edit bank and contributions">Edit</flux:button>
-            @endcan
         </div>
         <div>
             <div>
@@ -144,17 +132,17 @@
             </div>
 
             <div>
-                <flux:text>Bank draft no.</flux:text>
+                <flux:text>Bank draft</flux:text>
                 <flux:heading>{{ $worker->bank_draft_no ?? '—' }}</flux:heading>
             </div>
 
             <div>
-                <flux:text>SOCSO no.</flux:text>
+                <flux:text>SOCSO</flux:text>
                 <flux:heading>{{ $worker->socso_no ?? '—' }}</flux:heading>
             </div>
 
             <div>
-                <flux:text>KWSP no.</flux:text>
+                <flux:text>EPF</flux:text>
                 <flux:heading>{{ $worker->kwsp_no ?? '—' }}</flux:heading>
             </div>
         </div>

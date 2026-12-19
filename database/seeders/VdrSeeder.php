@@ -19,6 +19,7 @@ use App\Notifications\ApprovalRequested;
 use App\Notifications\VdrBatchNotice;
 use App\Support\OptionLists;
 use App\Support\OutsourceContract;
+use App\Support\PhoneNumber;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
@@ -334,7 +335,7 @@ class VdrSeeder extends Seeder
     /** A batch's documents: biodata and the receipt when registered, then the e-visa note, insurance, medical, handover and permits. */
     private function batchDocuments(VdrBatch $batch): void
     {
-        $officer = $batch->attending_officer ?? $batch->person_in_charge;
+        $officer = $batch->attending_officer;
         $no = $batch->batch_no;
         $registered = $batch->created_at->copy();
         $workers = $batch->workers()->pluck('name');
@@ -342,14 +343,14 @@ class VdrSeeder extends Seeder
 
         foreach ($workers as $name) {
             if ($this->chance(40)) {
-                $this->document($batch->workorder, $batch, str($name)->upper()->replace(' ', '_').'_BIODATA.pdf', 'Biodata', $batch->person_in_charge, $registered);
+                $this->document($batch->workorder, $batch, str($name)->upper()->replace(' ', '_').'_BIODATA.pdf', 'Biodata', $officer, $registered);
             }
         }
         if ($batch->receipt_no) {
-            $this->document($batch->workorder, $batch, $batch->receipt_no.'.pdf', 'Official receipt for the levy', $batch->person_in_charge, $registered);
+            $this->document($batch->workorder, $batch, $batch->receipt_no.'.pdf', 'Official receipt for the levy', $officer, $registered);
         }
         if ($this->chance(30)) {
-            $this->document($batch->workorder, $batch, 'AKU_JANJI_MAJIKAN_BATCH_'.$no.'.pdf', 'Akujanji Majikan', $batch->person_in_charge, $registered);
+            $this->document($batch->workorder, $batch, 'AKU_JANJI_MAJIKAN_BATCH_'.$no.'.pdf', 'Akujanji Majikan', $officer, $registered);
         }
 
         $stages = [
@@ -600,11 +601,11 @@ class VdrSeeder extends Seeder
             'branch' => $branch,
             'submitted_at' => $batch['at'],
             'receipt_no' => $rank > 0 || $this->chance(50) ? sprintf('OR%06d-%s', mt_rand(100000, 199999), $branch) : null,
-            'person_in_charge' => $this->pick(self::OFFICERS),
-            'attending_officer' => $rank > 0 ? $this->pick(self::OFFICERS) : null,
+            // Whoever keyed it in at the counter; its person in charge is whoever processes it (step)
+            'attending_officer' => $this->pick(self::OFFICERS),
             'sender_name' => $contractor->pic_name,
             'sender_ic_no' => $this->chance(55) ? sprintf('%02d%02d%02d-%02d-%04d', mt_rand(60, 95), mt_rand(1, 12), mt_rand(1, 28), $this->pick([1, 8, 10, 14]), mt_rand(1000, 9999)) : null,
-            'sender_phone' => $contractor->phone,
+            'sender_phone' => PhoneNumber::international($contractor->phone),
             'sender_email' => $this->chance(70) ? $contractor->email : null,
             'is_replacement' => (bool) $replaces,
             'replacement_at' => $replaces ? $batch['at'] : null,
@@ -663,8 +664,8 @@ class VdrSeeder extends Seeder
         $count = $plan['size'];
         $workers = $count.' '.str('worker')->plural($count);
         $at = $batch->created_at->copy();
-        $this->log($batch, $at, "Batch registered as a draft with {$workers}.", $batch->person_in_charge);
-        $this->log($batch->workorder, $at, "Batch {$batch->batch_no} registered: {$workers} from {$batch->country}.", $batch->person_in_charge);
+        $this->log($batch, $at, "Batch registered as a draft with {$workers}.", $batch->attending_officer);
+        $this->log($batch->workorder, $at, "Batch {$batch->batch_no} registered: {$workers} from {$batch->country}.", $batch->attending_officer);
 
         $rank = self::RANK[$plan['status']];
         if ($plan['status'] !== 'draft' || $plan['returned']) {
@@ -711,8 +712,8 @@ class VdrSeeder extends Seeder
      */
     private function round(VdrBatch $batch, int $round, Carbon $at, ?array $stop): array
     {
-        $sender = $this->staffNamed($batch->person_in_charge);
-        $this->log($batch, $at, $round > 1 ? "Sent for approval again (round {$round})." : 'Sent for approval.', $batch->person_in_charge);
+        $sender = $this->staffNamed($batch->attending_officer);
+        $this->log($batch, $at, $round > 1 ? "Sent for approval again (round {$round})." : 'Sent for approval.', $batch->attending_officer);
         $previous = $sender;
 
         foreach (VdrBatch::APPROVAL_STEPS as $step => $info) {
@@ -771,7 +772,7 @@ class VdrSeeder extends Seeder
         if ($rank < 2) {
             return;
         }
-        $officer = $batch->attending_officer ?? $batch->person_in_charge;
+        $officer = $batch->attending_officer;
         $submitted = $approvedAt->copy()->addDays(mt_rand(1, 3))->setTime(mt_rand(9, 16), mt_rand(0, 59));
         $quota = $this->clabQuotaFor($batch, $submitted, $plan['size']);
         $batch->workers()->update(['quota_approval_no' => $quota->approval_no]);
@@ -891,6 +892,10 @@ class VdrSeeder extends Seeder
             'vdr_batch_id' => $batch->id, 'round' => $round, 'step' => $step, 'outcome' => $outcome,
             'user_id' => $by->id, 'by_name' => $by->name, 'comment' => $comment, 'acted_at' => $at,
         ]);
+        // As VdrBatch::stepDone: whoever processed it is its person in charge
+        if ($step === 'processed' && $outcome === 'done') {
+            $batch->update(['person_in_charge' => $by->name]);
+        }
     }
 
     /** The CEO's step as Management saw it: an approval request, asked for by whoever verified for Finance. */

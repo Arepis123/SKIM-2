@@ -1,5 +1,6 @@
 {{-- Labour > All labours > Labour details > Edit: the worker's details, one card per section (EditWorker::SECTIONS).
-     A card's Edit button on the details page opens it scrolled to that card. --}}
+     Actions > Edit worker on the details page opens it scrolled to the first card of the tab being looked at.
+     Save changes lists the changes to confirm, and leaving with changes not saved asks first (ConfirmsChanges). --}}
 <div class="list-page" @if ($focus) x-data x-init="$nextTick(() => document.getElementById('section-{{ $focus }}')?.scrollIntoView({ block: 'start' }))" @endif>
     @php
         $labels = \App\Livewire\Labour\EditWorker::LABELS;
@@ -28,11 +29,11 @@
 
         <div class="detail-actions">
             <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button variant="primary" icon="check" wire:click="submit">Save changes</flux:button>
+            <flux:button variant="primary" icon="check" wire:click="review">Save changes</flux:button>
         </div>
     </div>
 
-    <form wire:submit="submit" class="application-form">
+    <form wire:submit="review" class="application-form">
         <flux:card size="sm" id="section-personal" class="edit-section">
             <flux:heading>{{ $sections['personal']['title'] }}</flux:heading>
             <div class="form-grid card-form">
@@ -53,7 +54,7 @@
                         <flux:select.option :value="$country">{{ $country }}</flux:select.option>
                     @endforeach
                 </flux:select>
-                <flux:input wire:model="form.phone" :label="$labels['phone']" placeholder="e.g. 011-15378574" />
+                <flux:phone wire:model="form.phone" :label="$labels['phone']" country="MY" :country-order="['MY']" :countries="\App\Support\PhoneNumber::countries()" />
                 <flux:field class="span-2">
                     <flux:label>{{ $labels['address_line1'] }}</flux:label>
                     <flux:input wire:model="form.address_line1" />
@@ -85,7 +86,7 @@
                 <flux:input wire:model="form.passport_issue_place" :label="$labels['passport_issue_place']" />
                 <flux:date-picker wire:model="form.passport_expires_at" :label="$labels['passport_expires_at']" selectable-header />
                 <flux:input wire:model="form.permit_no" :label="$labels['permit_no']" placeholder="e.g. EP900516228180525F09" />
-                <flux:date-picker wire:model="form.permit_expires_at" :label="$labels['permit_expires_at']" selectable-header clearable />
+                <flux:date-picker wire:model="form.permit_expires_at" :label="$labels['permit_expires_at']" :max="\App\Models\Worker::latestPermitExpiry($worker->permit_expires_at)->toDateString()" selectable-header clearable />
                 <flux:date-picker wire:model="form.entered_at" :label="$labels['entered_at']" :max="today()->toDateString()" selectable-header clearable />
             </div>
         </flux:card>
@@ -95,7 +96,8 @@
             <div class="form-grid card-form">
                 <flux:input wire:model="form.next_of_kin_name" :label="$labels['next_of_kin_name']" />
                 <flux:input wire:model="form.next_of_kin_relationship" :label="$labels['next_of_kin_relationship']" placeholder="e.g. Father" />
-                <flux:input wire:model="form.next_of_kin_phone" :label="$labels['next_of_kin_phone']" placeholder="With country code" />
+                {{-- Starts on the worker's home country; one in Malaysia is picked like any other --}}
+                <flux:phone wire:model="form.next_of_kin_phone" :label="$labels['next_of_kin_phone']" :country="\App\Support\PhoneNumber::countryFor($worker->nationality)" :country-order="[\App\Support\PhoneNumber::countryFor($worker->nationality), 'MY']" :countries="\App\Support\PhoneNumber::countries()" />
             </div>
         </flux:card>
 
@@ -132,7 +134,6 @@
             <div class="form-grid card-form">
                 <flux:input wire:model="form.green_card_no" :label="$labels['green_card_no']" placeholder="Blank if not registered" />
                 <flux:date-picker wire:model="form.green_card_expires_at" :label="$labels['green_card_expires_at']" selectable-header clearable />
-                <flux:switch wire:model="form.biometric_registered" :label="$labels['biometric_registered']" align="left" />
             </div>
         </flux:card>
 
@@ -169,4 +170,7 @@
             <flux:button type="submit" variant="primary" icon="check">Save changes</flux:button>
         </div>
     </form>
+
+    <x-confirm-changes :changes="$this->changeList" />
+    <x-unsaved-changes :saved="$saved" what="this worker" />
 </div>

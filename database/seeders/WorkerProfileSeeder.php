@@ -5,9 +5,11 @@ namespace Database\Seeders;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\Recruiter;
+use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
 use App\Support\OptionLists;
+use App\Support\PhoneNumber;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 
@@ -19,6 +21,9 @@ use Illuminate\Support\Carbon;
 class WorkerProfileSeeder extends Seeder
 {
     private const STAFF = ['Aida Kamaruddin', 'Chong Mei Ling', 'Faizal Rahim', 'Lim Siew Peng', 'Farhana Zainal'];
+
+    /** Users' ids by name, for documents' uploaders (staff with no account upload as a name only). */
+    private ?array $userIds = null;
 
     /** Towns for place of birth and passport issue, per nationality (VdrSeeder uses them for biodata too). */
     public const TOWNS = [
@@ -41,6 +46,9 @@ class WorkerProfileSeeder extends Seeder
     ];
 
     public const RELATIONSHIPS = ['Father', 'Father', 'Mother', 'Wife', 'Wife', 'Brother', 'Sister'];
+
+    /** A next of kin's mobile at home: the calling code and the start of a mobile number, 8 digits to follow. */
+    private const KIN_MOBILE_PREFIXES = ['Indonesia' => '62812', 'Bangladesh' => '88017', 'Nepal' => '97798', 'Myanmar' => '959', 'India' => '9198', 'Vietnam' => '849'];
 
     private const BANKS = ['Maybank', 'CIMB Bank', 'Bank Islam', 'RHB Bank', 'BSN', 'Bank Rakyat'];
 
@@ -133,11 +141,12 @@ class WorkerProfileSeeder extends Seeder
 
         $w->update([
             'gender' => $this->chance(97) ? 'male' : 'female',
-            'date_of_birth' => today()->subYears(mt_rand(21, 46))->subDays(mt_rand(0, 364)),
+            // 19–40 when they came
+            'date_of_birth' => $entered->copy()->subYears(mt_rand(19, 40))->subDays(mt_rand(0, 364)),
             'place_of_birth' => $this->pick(self::TOWNS[$w->nationality] ?? ['—']),
             'passport_issue_place' => $this->pick(self::TOWNS[$w->nationality] ?? ['—']),
             'old_passport_no' => $this->chance(15) ? chr(mt_rand(65, 90)).sprintf('%07d', mt_rand(0, 9999999)) : null,
-            'phone' => sprintf('01%d-%d%06d', mt_rand(0, 9), mt_rand(1, 9), mt_rand(0, 999999)),
+            'phone' => PhoneNumber::international(sprintf('01%d-%d%06d', [2, 3, 4, 6, 7, 8, 9][mt_rand(0, 6)], mt_rand(1, 9), mt_rand(0, 999999))),
             'address_line1' => $this->chance(40) ? 'Rumah Kongsi, Lot '.mt_rand(1, 400) : 'No. '.mt_rand(1, 120).', '.$this->pick(self::STREETS).' '.mt_rand(1, 12),
             'address_line2' => $this->pick(self::AREAS),
             'address_line3' => $c->hq_city,
@@ -147,7 +156,7 @@ class WorkerProfileSeeder extends Seeder
 
             'next_of_kin_name' => $this->pick(self::KIN[$w->nationality] ?? ['—']).' '.$family,
             'next_of_kin_relationship' => $this->pick(self::RELATIONSHIPS),
-            'next_of_kin_phone' => $this->chance(70) ? '+'.['Indonesia' => '62', 'Bangladesh' => '880', 'Nepal' => '977', 'Myanmar' => '95', 'India' => '91', 'Vietnam' => '84'][$w->nationality].' '.mt_rand(100000000, 999999999) : null,
+            'next_of_kin_phone' => $this->chance(70) ? PhoneNumber::international('+'.self::KIN_MOBILE_PREFIXES[$w->nationality].mt_rand(10000000, 99999999), null) : null,
 
             'salary' => $this->pick([1700, 1700, 1800, 1900, 2000, 2200, 2500]),
             'bank_name' => ($bank = $this->chance(72)) ? $this->pick(self::BANKS) : null,
@@ -161,7 +170,6 @@ class WorkerProfileSeeder extends Seeder
             'scc_ref_no' => $sccAt ? sprintf('SKK/%s/%s/%05d', $trade, $sccAt->format('Y'), mt_rand(1, 99999)) : null,
             'green_card_no' => $greenCardAt ? 'GC'.mt_rand(1000000000, 9999999999) : null,
             'green_card_expires_at' => $greenCardAt?->copy()->addYears(2),
-            'biometric_registered' => $this->chance(90),
 
             // Contracts run with the permit; a few were never extended on record.
             'contract_expires_at' => $this->chance(85) ? $w->permit_expires_at : $entered->copy()->addYears(2),
@@ -277,12 +285,14 @@ class WorkerProfileSeeder extends Seeder
         $add = function (string $type, Carbon $on, ?string $fileNo = null, ?string $description = null) use ($w, &$rows) {
             $sequence = count(array_filter($rows, fn ($r) => $r['type'] === $type)) + 1;
             $at = $on->copy()->min(today())->setTime(mt_rand(9, 17), mt_rand(0, 59));
+            $by = $this->pick(self::STAFF);
             $rows[] = [
                 'worker_id' => $w->id, 'type' => $type, 'sequence' => $sequence,
                 'file_name' => WorkerDocument::storedName($w, $type, $sequence, $type === 'photo' || $type === 'green_card' ? 'jpg' : 'pdf'),
                 'original_name' => null, 'file_no' => $fileNo, 'description' => $description,
                 'size' => mt_rand(60, 2400) * 1024, 'path' => null,
-                'uploaded_by' => $this->pick(self::STAFF), 'uploaded_at' => $at, 'created_at' => $at, 'updated_at' => $at,
+                'uploaded_by' => $by, 'uploaded_by_id' => ($this->userIds ??= User::pluck('id', 'name')->all())[$by] ?? null,
+                'uploaded_at' => $at, 'created_at' => $at, 'updated_at' => $at,
             ];
         };
 

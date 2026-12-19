@@ -18,6 +18,9 @@ class Contractor extends Model
 
     public const CLAB_ID = 'CLAB000000';
 
+    /** CIDB grades, smallest contracts to largest. */
+    public const CIDB_GRADES = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7'];
+
     /** The global scope leaving CLAB's own record out. */
     public const NOT_CLAB = 'not_clab';
 

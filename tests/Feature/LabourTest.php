@@ -328,6 +328,8 @@ class LabourTest extends TestCase
             ->call('showRequest', $request->id)->call('approve')->assertHasNoErrors();
         $this->assertSame('on_leave', $leave->fresh()->status());
         $this->assertSame('Datuk Hamid', $leave->fresh()->decided_by);
+        // The leave had already started: the worker is away from now
+        $this->assertSame(['inactive', 'Leave With Notice'], [$worker->fresh()->status, $worker->fresh()->substatus]);
 
         $this->actingAs($user)->get(route('leave-applications.letter', $leave))->assertOk()
             ->assertSee('Immigration Department of Malaysia')
@@ -341,6 +343,46 @@ class LabourTest extends TestCase
             ->call('act', $leave->id, 'return')->set('returnedOn', today()->toDateString())->call('markReturned')
             ->assertHasNoErrors();
         $this->assertSame('returned', $leave->fresh()->status());
+        $this->assertSame(['active', 'Hired'], [$worker->fresh()->status, $worker->fresh()->substatus]);
+    }
+
+    public function test_a_worker_is_leave_with_notice_from_the_leave_date_until_they_are_back(): void
+    {
+        $c = $this->contractor();
+        $away = $this->worker($c, 'Budi Santoso', ['type' => 'outsource', 'substatus' => 'Renewal In-Progress']);
+        WorkerContract::create(['contract_no' => 'OSC-2606-00001', 'contractor_id' => $c->id, 'worker_id' => $away->id, 'period_months' => 12,
+            'starts_at' => today()->subMonths(6), 'ends_at' => today()->subMonths(6)->addYear()->subDay()]);
+        $leave = $this->leave($away, ['leave_from' => today(), 'return_by' => today()->addDays(14), 'reference_no' => 'LV-2612-00001']);
+        $notYet = $this->leave($this->worker($c, 'Agus Wijaya'), ['leave_from' => today()->addDay()]);
+        $pending = $this->leave($this->worker($c, 'Rizal Hakim'), ['leave_from' => today()->subDay(), 'status' => 'pending']);
+        $runaway = $this->leave($this->worker($c, 'Dedi Kurnia', ['status' => 'inactive', 'substatus' => 'Runaway']), ['leave_from' => today()->subDay()]);
+        $changed = $this->leave($this->worker($c, 'Eko Prasetyo'), ['leave_from' => today()->subDays(3)]);
+
+        $this->artisan('skim:mark-workers-on-leave')->expectsOutput('Marked 2 workers as away on leave.')->assertSuccessful();
+
+        $away->refresh();
+        $this->assertSame(['inactive', 'Leave With Notice'], [$away->status, $away->substatus]);
+        $this->assertSame(['Renewal In-Progress', 'On leave LV-2612-00001, '.today()->format('d M Y').' to '.today()->addDays(14)->format('d M Y').'.', 'SKIM (automatic)'],
+            [$away->statusChanges()->sole()->from_substatus, $away->statusChanges()->sole()->reason, $away->statusChanges()->sole()->changed_by]);
+        $this->assertNull($away->contracts()->sole()->ended_at, 'They are coming back: the outsource contract carries on.');
+        foreach ([$notYet, $pending] as $untouched) {
+            $this->assertSame(['active', 'Hired'], [$untouched->worker->fresh()->status, $untouched->worker->fresh()->substatus]);
+        }
+        $this->assertSame('Runaway', $runaway->worker->fresh()->substatus);
+
+        // Once per leave: staff changing it while the worker is away stands, now and on their return
+        $changed->worker->fresh()->changeSubstatus('Runaway', 'Not at the airport.', 'Aida');
+        $this->artisan('skim:mark-workers-on-leave')->expectsOutput('Marked 0 workers as away on leave.');
+
+        $this->travel(2)->days();
+        $staff = $this->staff();
+        foreach ([$leave, $changed] as $back) {
+            Livewire::actingAs($staff)->test(LeaveApplications::class)
+                ->call('act', $back->id, 'return')->set('returnedOn', today()->toDateString())->call('markReturned')->assertHasNoErrors();
+        }
+        $this->assertSame(['active', 'Renewal In-Progress'], [$away->fresh()->status, $away->fresh()->substatus]);
+        $this->assertSame(['Back from leave LV-2612-00001.', 'Aida'], [$away->statusChanges()->first()->reason, $away->statusChanges()->first()->changed_by]);
+        $this->assertSame('Runaway', $changed->worker->fresh()->substatus);
     }
 
     public function test_leave_can_be_rejected_or_cancelled_with_a_reason(): void

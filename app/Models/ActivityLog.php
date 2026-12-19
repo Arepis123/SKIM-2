@@ -51,7 +51,7 @@ class ActivityLog extends Model
      * records), and each user's recently viewed records and Home boxes.
      */
     public const UNLOGGED_MODELS = [
-        self::class, SignIn::class, TrustedBrowser::class, DatabaseNotification::class, RecentView::class, HomeBox::class,
+        self::class, SignIn::class, TrustedBrowser::class, DatabaseNotification::class, RecentView::class, HomeBox::class, Tag::class,
     ];
 
     /** The modules of the module filter, in menu order: SKIM's modules, then Super Admin's Configuration and Users. */

@@ -21,7 +21,7 @@
     {{-- Steps of the approval chain that are yours to do --}}
     @php $mine = $this->waitingForMe; @endphp
     @if ($mine->isNotEmpty() && ! $waiting)
-        <flux:callout color="amber" icon="user-check">
+        <flux:callout color="amber" icon="user-check" inline>
             <flux:callout.heading>{{ $mine->count() }} {{ str('batch')->plural($mine->count()) }} waiting for you</flux:callout.heading>
             <flux:callout.text>
                 {{ $mine->take(4)->map(fn ($batch) => 'Batch '.$batch->batch_no.' ('.\App\Models\VdrBatch::APPROVAL_STEPS[$batch->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
@@ -36,7 +36,7 @@
     @php $dueBatches = $this->dueBackBatches; @endphp
     @if ($dueBatches->isNotEmpty() && ! $dueBack)
         @php $overdue = $dueBatches->filter(fn ($batch) => $batch->contract_ends_at->isPast())->count(); @endphp
-        <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar">
+        <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar" inline>
             <flux:callout.heading>{{ $dueBatches->count() }} outsource {{ str('batch')->plural($dueBatches->count()) }} due back to CLAB{{ $overdue ? ', '.$overdue.' overdue' : '' }}</flux:callout.heading>
             <flux:callout.text>
                 Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->contract_ends_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
@@ -76,17 +76,13 @@
                 class="list-search"
             />
 
-            <flux:select wire:model.live="quota" variant="listbox" placeholder="Any quota" class="list-status" clearable>
-                @foreach (\App\Models\VdrWorkorder::QUOTA_STATES as $key => $label)
-                    <flux:select.option :value="$key">{{ $label }} ({{ $this->quotaCounts[$key] }})</flux:select.option>
-                @endforeach
-            </flux:select>
-
             <flux:select wire:model.live="stage" variant="listbox" placeholder="Any batch stage" class="list-status" clearable>
                 @foreach (\App\Models\VdrBatch::STAGES as $key => $meta)
                     <flux:select.option :value="$key">{{ $meta['label'] }} ({{ $this->stageCounts[$key] ?? 0 }})</flux:select.option>
                 @endforeach
             </flux:select>
+
+            <x-tag-filter />
 
             <flux:dropdown position="bottom" align="start">
                 <flux:button icon="sliders-horizontal">
@@ -98,6 +94,14 @@
 
                 <flux:popover class="filter-popover">
                     <div class="filter-popover-body">
+                        <flux:select wire:model.live="quota" variant="listbox" label="Quota" placeholder="Any" clearable>
+                            @foreach (\App\Models\VdrWorkorder::QUOTA_STATES as $key => $label)
+                                <flux:select.option :value="$key">{{ $label }} ({{ $this->quotaCounts[$key] }})</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
+                        <flux:separator variant="subtle" />
+
                         <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch is at an approval step that is yours." />
 
                         <flux:switch wire:model.live="dueBack" label="Due back to CLAB" description="Outsourced workers whose contract ends within 60 days or has ended." />
@@ -110,10 +114,19 @@
             @if ($this->hasFilters())
                 <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
             @endif
+
+            <x-remove-tag-button :$tag :total="$this->workorders->total()" />
         </div>
 
-        @if ($waiting || $dueBack)
+        @php $quotaLabel = \App\Models\VdrWorkorder::QUOTA_STATES[$quota] ?? null; @endphp
+        @if ($quotaLabel || $waiting || $dueBack)
             <div class="filter-chips">
+                @if ($quotaLabel)
+                    <flux:badge>
+                        Quota: {{ $quotaLabel }}
+                        <flux:badge.close wire:click="$set('quota', '')" :aria-label="'Remove filter Quota: '.$quotaLabel" />
+                    </flux:badge>
+                @endif
                 @if ($waiting)
                     <flux:badge>
                         Waiting for you
@@ -153,6 +166,7 @@
                     <flux:table.row :key="$workorder->id" class="hover-row">
                         <flux:table.cell sticky class="sticky-col">
                             <flux:link :href="route('vdr.workorders.show', $workorder)" variant="ghost" wire:navigate>{{ $workorder->workorder_no }}</flux:link>
+                            <x-tag-dots :tags="$this->myTags[$workorder->id] ?? null" />
                             <div class="mt-1">
                                 <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }}</flux:badge>
                             </div>
@@ -191,6 +205,7 @@
                                     @if (! $workorder->quotaProblem() && auth()->user()->can('edit-module', 'vdr'))
                                         <flux:menu.item icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:menu.item>
                                     @endif
+                                    <x-tag-menu :model="'rowTags.'.$workorder->id" :tags="$rowTags[$workorder->id] ?? []" />
                                 </flux:menu>
                             </flux:dropdown>
                         </flux:table.cell>
@@ -211,4 +226,6 @@
     </flux:card>
 
     <x-save-view-modal example="Waiting for me" />
+
+    <x-remove-tag-modal type="vdr_workorder" :$tag :total="$this->workorders->total()" />
 </div>

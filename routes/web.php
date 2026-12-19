@@ -5,6 +5,7 @@ use App\Http\Controllers\LeaveLetterController;
 use App\Http\Controllers\LocalTransferContractController;
 use App\Http\Controllers\SpecialPassLetterController;
 use App\Http\Controllers\VdrBatchLetterController;
+use App\Http\Controllers\WorkerDocumentController;
 use App\Http\Controllers\WorkerPhotoController;
 use App\Livewire\ActivityLogs\Index as ActivityLogs;
 use App\Livewire\Auth\ForgotPassword;
@@ -13,6 +14,7 @@ use App\Livewire\Auth\SetPassword;
 use App\Livewire\Configuration\Index as Configuration;
 use App\Livewire\Contractors\ChangeStatus as ContractorChangeStatus;
 use App\Livewire\Contractors\Dashboard as ContractorDashboard;
+use App\Livewire\Contractors\EditContractor as ContractorEdit;
 use App\Livewire\Contractors\Index as ContractorIndex;
 use App\Livewire\Contractors\Show as ContractorShow;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
@@ -74,6 +76,7 @@ Route::middleware('auth')->group(function () {
     Route::middleware("can:module,'contractor'")->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
         Route::middleware("can:edit-module,'contractor'")->group(function () {
+            Route::get('/contractors/{contractor}/edit', ContractorEdit::class)->name('contractors.edit');
             Route::get('/contractors/{contractor}/special-passes/create', SpecialPassCreate::class)->name('contractors.special-passes.create');
         });
 
@@ -150,6 +153,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/contractors/{contractor}', ContractorShow::class)->middleware("can:module,'contractor'")->name('contractors.show');
     Route::get('/labour/workers/{worker}', LabourWorkerDetails::class)->middleware("can:module,'labour'")->name('labour.workers.show');
     Route::get('/labour/workers/{worker}/photo', WorkerPhotoController::class)->middleware("can:module,'labour'")->name('labour.workers.photo');
+    Route::get('/labour/workers/{worker}/documents/{document}', WorkerDocumentController::class)->whereNumber('document')->scopeBindings()->middleware("can:module,'labour'")->name('labour.workers.document');
     Route::get('/special-pass-applications/{application}/approval-letter', [SpecialPassLetterController::class, 'approval'])->middleware("can:module,'contractor'")->name('special-passes.approval-letter');
 
     // Everyone: approvals (the CEO decides, Management see them all, staff follow their requests), alerts and messages.

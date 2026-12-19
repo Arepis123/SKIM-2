@@ -122,7 +122,7 @@ class UploadWorkerDocuments extends Component
             }
             foreach ($this->files as $i => $file) {
                 $row = $this->uploads[$i];
-                WorkerDocument::store($this->worker, $file, $row['type'], auth()->user()->name, $row['file_no'], $row['description']);
+                WorkerDocument::store($this->worker, $file, $row['type'], auth()->user(), $row['file_no'], $row['description']);
             }
         });
 

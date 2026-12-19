@@ -19,6 +19,7 @@ use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\Recruiter;
+use App\Models\Tag;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrBiodata;
@@ -107,7 +108,7 @@ class VdrTest extends TestCase
     {
         $batch = $workorder->batches()->create(array_merge([
             'batch_no' => VdrBatch::nextBatchNo(), 'status' => $status, 'country' => 'Indonesia', 'branch' => 'KL', 'submitted_at' => today()->subDays(10),
-            'person_in_charge' => 'Nurul Nadia', 'sender_name' => 'Encik Izzat', 'sender_phone' => '0123456789',
+            'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Izzat', 'sender_phone' => '0123456789',
         ], $attributes));
         $batch->addWorkers($workers);
 
@@ -201,10 +202,30 @@ class VdrTest extends TestCase
         $batch = VdrBatch::where('batch_no', 601)->sole();
         $this->assertSame('draft', $batch->status);
         $this->assertSame($workorder->id, $batch->vdr_workorder_id);
-        $this->assertSame('Nurul Nadia', $batch->person_in_charge);
+        // Whoever registers it attends to it; it has no person in charge until someone processes it
+        $this->assertSame(['Nurul Nadia', null], [$batch->attending_officer, $batch->person_in_charge]);
         $this->assertSame([['Agus Alwi', 'own', $own->passport_no], ['Muhammad Zaeni', 'clab', $clab->passport_no]],
             $batch->workers->map(fn ($w) => [$w->name, $w->biodata_type, $w->passport_no])->all());
         $this->assertSame(3, $workorder->quotaLeft());
+    }
+
+    public function test_the_batch_sender_phone_is_kept_in_international_form_and_an_incomplete_number_is_refused(): void
+    {
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'));
+
+        // The contractor's phone is on record the Malaysian way (0123456789)
+        $page = Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
+            ->assertSet('senderPhone', '+60123456789')
+            ->set('country', 'Indonesia')
+            ->set('biodataIds', [(string) $this->biodata('Agus Alwi')->id])
+            ->set('senderPhone', '12345')
+            ->call('submit')
+            ->assertHasErrors(['senderPhone' => 'regex'])
+            ->assertSee('Enter one full phone number, e.g. 012-345 6789.');
+        $this->assertSame(0, VdrBatch::count());
+
+        $page->set('senderPhone', '019-876 5432')->call('submit')->assertHasNoErrors();
+        $this->assertSame('+60198765432', VdrBatch::sole()->sender_phone);
     }
 
     public function test_a_batch_cannot_take_more_workers_than_the_quota_has_places_left(): void
@@ -477,6 +498,12 @@ class VdrTest extends TestCase
         $expect(['Alam Bina Sdn. Bhd.']);
         $page->set('stage', '')->set('search', $usedUp->workorder_no);
         $expect(['Cahaya Kota Bhd.']);
+
+        // The quota is in the Filters popover, counted on its button and shown under the bar, as the dashboard opens it
+        $fromDashboard = Livewire::actingAs($this->staff())->withQueryParams(['quota' => 'expiring'])->test(Index::class)
+            ->assertSee('Quota: Expiring within')->assertSee('Bayu Timur Bhd.')->assertDontSee('Alam Bina Sdn. Bhd.');
+        $this->assertSame(1, $fromDashboard->instance()->advancedFilterCount());
+        $fromDashboard->set('quota', '')->assertDontSee('Quota: Expiring within')->assertSee('Alam Bina Sdn. Bhd.');
     }
 
     public function test_a_draft_with_workers_and_a_valid_quota_is_sent_to_operation_for_the_first_step(): void
@@ -517,10 +544,12 @@ class VdrTest extends TestCase
         $page($assistant)->call('completeStep')->assertForbidden();
 
         $page($operation)->call('startStep')->set('stepComment', 'Documents complete.')->call('completeStep')->assertHasNoErrors();
-        $this->assertSame('processed', $batch->fresh()->approval_step);
+        $this->assertSame(['processed', null], [$batch->fresh()->approval_step, $batch->fresh()->person_in_charge]);
         $this->assertSame(1, $assistant->unreadNotifications()->count());
 
+        // Whoever marks it processed is its person in charge
         $page($assistant)->call('completeStep');
+        $this->assertSame(['hou_verified', 'Faizal Rahim'], [$batch->fresh()->approval_step, $batch->fresh()->person_in_charge]);
         $this->assertSame(0, $assistant->unreadNotifications()->count());
         $page($admin)->call('completeStep'); // Super Admin can do any staff step
         $page($finance)->call('completeStep');
@@ -759,6 +788,9 @@ class VdrTest extends TestCase
         Livewire::actingAs($staff)->test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])
             ->assertSet('permitExpiry', [$agus => today()->addYear()->subDay()->toDateString(), $budi => today()->addYear()->subDay()->toDateString()])
             ->set('entries', [$agus => 'EP000001', $budi => 'EP000002'])
+            ->set("permitExpiry.{$agus}", today()->addYear()->addDay()->toDateString())
+            ->call('submit')->assertHasErrors("permitExpiry.{$agus}")->assertSee('A work permit lasts a year: at most '.today()->addYear()->format('d M Y').'.')
+            ->set("permitExpiry.{$agus}", today()->addYear()->subDay()->toDateString())
             ->call('submit')->assertHasNoErrors();
         $this->assertSame(['completed', today()->toDateString()], [$batch->fresh()->status, $batch->fresh()->completed_at->toDateString()]);
         $this->assertSame(['Nurul Nadia', 'PLKS issued for 2 workers. Batch completed.'], [$batch->fresh()->done_by, $batch->fresh()->done_note]);
@@ -1048,5 +1080,28 @@ class VdrTest extends TestCase
         $closed->refresh();
         $this->assertSame(['Nurul Nadia', 'Batch closed: The contractor withdrew.', today()->subWeek()->toDateString()], [$closed->done_by, $closed->done_note, $closed->done_at->toDateString()]);
         $this->assertFalse($open->fresh()->isDone());
+    }
+
+    public function test_each_user_tags_workorders_for_themselves_and_filters_the_list_by_their_tags(): void
+    {
+        $tagged = $this->workorder($this->contractor('Mega Bina Sdn. Bhd.'));
+        $other = $this->workorder($this->contractor('Puncak Jaya Sdn. Bhd.'));
+        $staff = $this->staff();
+        $viewOnly = User::factory()->create(['name' => 'Aida Kamaruddin', 'role' => User::ROLE_STAFF, 'view_only_modules' => ['vdr']]);
+
+        // On the workorder's page, with VDR view only too: tagging changes nothing on the workorder
+        Livewire::actingAs($viewOnly)->test(WorkorderShow::class, ['workorder' => $tagged])
+            ->set('tags', ['blue', 'red'])->assertHasNoErrors()->assertSet('tags', ['red', 'blue'])->assertSee('Your tags: Red, Blue');
+        $this->assertSame(['red', 'blue'], Tag::colorsOf($viewOnly, 'vdr_workorder', $tagged->id));
+        Livewire::actingAs($viewOnly)->test(Index::class)->assertSet("rowTags.{$tagged->id}", ['red', 'blue'])->assertSet("rowTags.{$other->id}", []);
+
+        // From a row's Tag menu in the list, which filters by the user's own colours: not another user's, nor a renewal's
+        Tag::create(['user_id' => $staff->id, 'type' => 'renewal', 'record_id' => $tagged->id, 'color' => 'red']);
+        Livewire::actingAs($staff)->test(Index::class)
+            ->set("rowTags.{$other->id}", ['red'])->assertHasNoErrors()->assertSee('Your tags: Red')
+            ->set('tag', 'red')->assertSee($other->workorder_no)->assertDontSee($tagged->workorder_no)
+            ->assertSee('Remove Red from this one')->call('clearFilters')->assertSet('tag', '')
+            ->set('tag', 'red')->call('removeTag')->assertSet('tag', '');
+        $this->assertSame([[], ['red', 'blue']], [Tag::colorsOf($staff, 'vdr_workorder', $other->id), Tag::colorsOf($viewOnly, 'vdr_workorder', $tagged->id)]);
     }
 }

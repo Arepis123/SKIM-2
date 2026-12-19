@@ -4,6 +4,7 @@ namespace App\Livewire\Renewals;
 
 use App\Models\Contractor;
 use App\Models\PermitRenewal;
+use App\Models\PermitRenewalWorker;
 use App\Models\Worker;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -44,31 +45,42 @@ class Dashboard extends Component
             ->whereNotIn('workers.id', PermitRenewal::workerIdsInOpenRenewals());
     }
 
-    /** @return array{due: int, expired: int, in_approval: int, with_jim: int, to_finish: int, to_collect: int, renewed: int} */
+    /**
+     * After the approval each worker goes on alone, so a renewal is counted at each stage some of its workers are at.
+     *
+     * @return array{due: int, expired: int, in_approval: int, with_jim: int, to_finish: int, to_collect: int, renewed: int}
+     */
     #[Computed]
     public function stats(): array
     {
         $due = $this->dueWorkers()
             ->selectRaw('count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired', [today()->toDateString()])
             ->toBase()->first();
-        $stages = PermitRenewal::inProgress()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        $stages = $this->stageCounts;
 
         return [
             'due' => (int) $due->due,
             'expired' => (int) $due->expired,
-            'in_approval' => (int) ($stages['in_approval'] ?? 0),
-            'with_jim' => (int) ($stages['submitted'] ?? 0),
-            'to_finish' => (int) ($stages['jim_received'] ?? 0) + (int) ($stages['tp_received'] ?? 0) + (int) ($stages['contractor_told'] ?? 0),
-            'to_collect' => (int) ($stages['contractor_told'] ?? 0),
-            'renewed' => (int) PermitRenewal::where('status', 'completed')->whereDate('completed_at', '>=', today()->startOfMonth()->toDateString())->sum('renewed_count'),
+            'in_approval' => $stages['in_approval'] ?? 0,
+            'with_jim' => $stages['submitted'] ?? 0,
+            'to_finish' => PermitRenewal::inProgress()->whereHas('workers', fn (Builder $w) => $w->whereIn('stage', ['jim_received', 'tp_received', 'contractor_told']))->count(),
+            'to_collect' => $stages['contractor_told'] ?? 0,
+            'renewed' => PermitRenewalWorker::where('outcome', 'renewed')->whereDate('jim_received_at', '>=', today()->startOfMonth()->toDateString())->count(),
         ];
+    }
+
+    /** @return array<string, int> renewals at each stage (PermitRenewal::stageCounts()) */
+    #[Computed]
+    public function stageCounts(): array
+    {
+        return PermitRenewal::stageCounts();
     }
 
     /** @return list<array{label: string, count: int, url: string, badge: string}> renewals still being worked on, at each stage */
     #[Computed]
     public function stageRows(): array
     {
-        $counts = PermitRenewal::inProgress()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        $counts = $this->stageCounts;
 
         return collect(PermitRenewal::openStages())->map(fn (string $stage): array => [
             'label' => PermitRenewal::STAGES[$stage]['label'],

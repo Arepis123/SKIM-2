@@ -4,6 +4,7 @@ namespace App\Livewire\Vdr\Workorders;
 
 use App\Livewire\Concerns\KeepsVdrDocuments;
 use App\Livewire\Concerns\KeepsVdrLog;
+use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\VdrLog;
 use App\Models\VdrWorkorder;
@@ -25,6 +26,7 @@ class Show extends Component implements ViewOnlyInModule
 {
     use KeepsVdrDocuments;
     use KeepsVdrLog;
+    use TagsTheRecord;
 
     public VdrWorkorder $workorder;
 
@@ -43,7 +45,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyProperties(): array
     {
-        return [];
+        return ['tags'];
     }
 
     public function mount(VdrWorkorder $workorder): void
@@ -64,6 +66,11 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     protected function documentOwner(): VdrWorkorder
+    {
+        return $this->workorder;
+    }
+
+    protected function taggedRecord(): VdrWorkorder
     {
         return $this->workorder;
     }

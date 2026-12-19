@@ -13,9 +13,6 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Current employment</flux:heading>
-        @can('edit-module', 'labour')
-            <flux:button size="sm" variant="ghost" icon="pencil" inset="top bottom" :href="route('labour.workers.edit', ['worker' => $worker, 'section' => 'employment'])" wire:navigate aria-label="Edit current employment">Edit</flux:button>
-        @endcan
     </div>
     <div>
         <div class="sm:col-span-2">

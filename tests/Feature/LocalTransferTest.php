@@ -11,6 +11,7 @@ use App\Livewire\Notifications\Index as Notifications;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
+use App\Models\Tag;
 use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerContract;
@@ -741,5 +742,30 @@ class LocalTransferTest extends TestCase
         $this->assertSame([null, null, null, null], $tick($stillOpen));
         $this->assertSame([null, null, null, null], $tick($undone));
         $this->assertSame(today()->subDays(5)->toDateString(), $cancelled->doneMarks()->sole()->created_at->toDateString());
+    }
+
+    public function test_each_user_tags_transfers_for_themselves_and_filters_the_list_by_their_tags(): void
+    {
+        $from = $this->contractor('Mega Bina Sdn. Bhd.');
+        $to = $this->contractor('Puncak Jaya Sdn. Bhd.');
+        $tagged = $this->transfer($from, $to, [$this->worker($from, 'Aung Min')]);
+        $other = $this->transfer($from, $to, [$this->worker($from, 'Kyaw Zin')], 'completed');
+        $staff = $this->staff();
+        $viewOnly = User::factory()->create(['name' => 'Nurul Nadia', 'role' => User::ROLE_STAFF, 'view_only_modules' => ['local-transfer']]);
+
+        // On the transfer's page, with Local Transfer view only too: tagging changes nothing on the transfer
+        Livewire::actingAs($viewOnly)->test(Show::class, ['transfer' => $tagged])
+            ->set('tags', ['blue', 'red'])->assertHasNoErrors()->assertSet('tags', ['red', 'blue'])->assertSee('Your tags: Red, Blue');
+        $this->assertSame(['red', 'blue'], Tag::colorsOf($viewOnly, 'local_transfer', $tagged->id));
+        Livewire::actingAs($viewOnly)->test(Index::class)->assertSet("rowTags.{$tagged->id}", ['red', 'blue'])->assertSet("rowTags.{$other->id}", []);
+
+        // From a row's Tag menu in the list, which filters by the user's own colours: not another user's, nor a renewal's
+        Tag::create(['user_id' => $staff->id, 'type' => 'renewal', 'record_id' => $tagged->id, 'color' => 'red']);
+        Livewire::actingAs($staff)->test(Index::class)
+            ->set("rowTags.{$other->id}", ['red'])->assertHasNoErrors()->assertSee('Your tags: Red')
+            ->set('tag', 'red')->assertSee($other->reference_no)->assertDontSee($tagged->reference_no)->assertSee('Tag: Red')
+            ->assertSee('Remove Red from this one')->call('clearFilters')->assertSet('tag', '')
+            ->set('tag', 'red')->call('removeTag')->assertSet('tag', '');
+        $this->assertSame([[], ['red', 'blue']], [Tag::colorsOf($staff, 'local_transfer', $other->id), Tag::colorsOf($viewOnly, 'local_transfer', $tagged->id)]);
     }
 }

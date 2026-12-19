@@ -206,7 +206,7 @@ class NotificationsTest extends TestCase
         Livewire::actingAs($hamid)->test(Notifications::class)->assertSee('Nothing waiting for approval');
     }
 
-    public function test_special_pass_letter_is_uploaded_once_management_approve(): void
+    public function test_the_ceos_approval_issues_the_special_passes_with_no_letter_to_upload(): void
     {
         $staff = $this->staff();
         $hamid = $this->management();
@@ -221,20 +221,25 @@ class NotificationsTest extends TestCase
 
         Livewire::actingAs($hamid)->test(Notifications::class)
             ->call('showRequest', $application->approvalRequest->id)->assertSee('Budi Santoso')->assertSee('Court proceedings')
+            ->assertSee('30 days from the approval')
             ->call('approve')->assertHasNoErrors();
 
-        $this->assertSame('awaiting_letter', $application->fresh()->status());
-        $this->assertSame("Approved by Datuk Hamid. Next: upload the CEO's signed letter to issue the passes.", $staff->notifications()->sole()->data['text']);
+        // Issued at once, from today
+        $application->refresh();
+        $pass = $application->passes->sole();
+        $this->assertSame(['active', today()->toDateString()], [$application->status(), $application->approved_at->toDateString()]);
+        $this->assertSame([today()->toDateString(), today()->addDays(30)->toDateString()], [$pass->issued_at->toDateString(), $pass->expires_at->toDateString()]);
+        $this->assertNotNull($pass->pass_no);
+        $this->assertSame('Approved by Datuk Hamid. The passes are issued, valid for 30 days.', $staff->notifications()->sole()->data['text']);
 
-        // The notification opens the application on the contractor's page, where the letter can now be uploaded.
+        // The notification opens the application on the contractor's page: who approved it, and nothing to upload
         $this->assertSame(
             route('contractors.show', ['contractor' => $contractor->id, 'tab' => 'special-pass', 'application' => $application->id]),
             $application->approvalRequest->fresh()->recordUrl(),
         );
         Livewire::withQueryParams(['application' => $application->id])->actingAs($staff)->test(Show::class, ['contractor' => $contractor])
             ->assertSet('tab', 'special-pass')->assertSet('viewingApplication', $application->id)
-            ->assertSee('Approved by Datuk Hamid')->assertSee("Next: upload the CEO's signed letter")
-            ->call('startApprovalLetter', $application->id)->assertSet('approvingApplication', $application->id);
+            ->assertSee('Approved by')->assertSee('Datuk Hamid')->assertDontSee('Upload approval letter');
     }
 
     public function test_a_rejected_special_pass_frees_its_workers(): void
@@ -252,6 +257,10 @@ class NotificationsTest extends TestCase
 
         $this->assertSame(['rejected', 'Rejected'], [$application->fresh()->status(), $application->fresh()->statusLabel()]);
         $this->assertSame([], $contractor->workerIdsWithOpenPass());
+
+        // The application shows the CEO's reason where the approval letter would be
+        Livewire::actingAs($staff)->test(Show::class, ['contractor' => $contractor])->call('viewApplication', $application->id)
+            ->assertSee('Rejection reason')->assertSee('The workers should be repatriated instead.');
     }
 
     public function test_the_ceo_ticks_several_requests_and_approves_them_at_once_leaving_those_that_cannot_be_approved_yet(): void

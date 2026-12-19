@@ -97,7 +97,7 @@
             </div>
             <div>
                 <flux:text>Validity</flux:text>
-                <flux:heading>{{ \App\Models\SpecialPassApplication::VALID_DAYS }} days from the letter date</flux:heading>
+                <flux:heading>{{ \App\Models\SpecialPassApplication::VALID_DAYS }} days from the approval</flux:heading>
             </div>
             <div>
                 <flux:text>Application status</flux:text>

@@ -7,6 +7,7 @@ use App\Models\VdrBatch;
 use App\Models\VdrBiodata;
 use App\Models\VdrLog;
 use App\Models\VdrWorkorder;
+use App\Support\PhoneNumber;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
@@ -14,9 +15,10 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * Register batch: a new application for workers from one country under a workorder, with who sent it and
- * who at CLAB handles it. The workers come from the recruitment system's biodata, no more than the quota has
- * places for. The batch starts as a draft, so workers can still be added or taken out.
+ * Register batch: a new application for workers from one country under a workorder, with who sent it. Whoever
+ * registers it at the counter is its attending officer; its person in charge is whoever processes it (VdrBatch::stepDone).
+ * The workers come from the recruitment system's biodata, no more than the quota has places for. The batch starts as
+ * a draft, so workers can still be added or taken out.
  */
 #[Layout('layouts.app')]
 #[Title('Register batch')]
@@ -34,14 +36,11 @@ class Create extends Component
 
     public string $receiptNo = '';
 
-    public string $personInCharge = '';
-
-    public string $attendingOfficer = '';
-
     public string $senderName = '';
 
     public string $senderIcNo = '';
 
+    /** International, as flux:phone gives it (PhoneNumber) */
     public string $senderPhone = '';
 
     public string $senderEmail = '';
@@ -62,9 +61,8 @@ class Create extends Component
         $this->country = $last?->country ?? '';
         $this->branch = $last?->branch ?? 'KL';
         $this->submittedAt = today()->toDateString();
-        $this->personInCharge = auth()->user()->name;
         $this->senderName = $contractor->pic_name;
-        $this->senderPhone = $contractor->phone;
+        $this->senderPhone = PhoneNumber::international($contractor->phone);
         $this->senderEmail = $contractor->email ?? '';
 
         // From a batch with workers who did not turn up: a replacement for them, from the same country
@@ -102,25 +100,26 @@ class Create extends Component
 
     public function submit()
     {
+        // Typed the Malaysian way, it is checked as flux:phone would give it
+        $this->senderPhone = PhoneNumber::international($this->senderPhone);
+
         $this->validate(array_merge([
             'country' => ['required', Rule::in(VdrBiodata::COUNTRIES)],
             'branch' => ['required', Rule::in(array_keys(VdrBatch::BRANCHES))],
             'submittedAt' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$this->workorder->submitted_at->toDateString()],
             'receiptNo' => ['nullable', 'string', 'max:50'],
-            'personInCharge' => ['required', 'string', 'max:255'],
-            'attendingOfficer' => ['nullable', 'string', 'max:255'],
             'senderName' => ['required', 'string', 'max:255'],
             'senderIcNo' => ['nullable', 'string', 'max:20'],
-            'senderPhone' => ['required', 'string', 'max:30'],
+            'senderPhone' => ['required', 'string', 'regex:'.PhoneNumber::INTERNATIONAL],
             'senderEmail' => ['nullable', 'email', 'max:255'],
             'replacementAt' => [Rule::requiredIf($this->isReplacement), 'nullable', 'date', 'before_or_equal:today'],
             'replacementReason' => [Rule::requiredIf($this->isReplacement), 'nullable', 'string', 'max:255'],
         ], $this->biodataRules()), array_merge($this->biodataMessages(), [
             'submittedAt.after_or_equal' => 'The batch cannot be submitted before the workorder ('.$this->workorder->submitted_at->format('d M Y').').',
+            'senderPhone.regex' => PhoneNumber::MESSAGE,
         ]), [
             'submittedAt' => 'submit date',
             'receiptNo' => 'receipt no.',
-            'personInCharge' => 'person in charge',
             'senderIcNo' => 'sender IC no.',
             'senderPhone' => 'sender phone',
             'senderEmail' => 'sender email',
@@ -136,8 +135,7 @@ class Create extends Component
                 'branch' => $this->branch,
                 'submitted_at' => $this->submittedAt,
                 'receipt_no' => trim($this->receiptNo) ?: null,
-                'person_in_charge' => trim($this->personInCharge),
-                'attending_officer' => trim($this->attendingOfficer) ?: null,
+                'attending_officer' => auth()->user()->name,
                 'sender_name' => trim($this->senderName),
                 'sender_ic_no' => trim($this->senderIcNo) ?: null,
                 'sender_phone' => trim($this->senderPhone),

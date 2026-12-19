@@ -28,7 +28,7 @@ class ApprovalDecided extends Notification
             'color' => $approved ? 'green' : 'red',
             'title' => $request->title().($approved ? ' approved' : ' rejected'),
             'text' => $approved
-                ? "Approved by {$by}. Next: ".lcfirst($request->nextStep())
+                ? "Approved by {$by}. ".$request->approvedNote()
                 : "Rejected by {$by}: {$request->decision_note}",
         ];
     }

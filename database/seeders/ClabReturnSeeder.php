@@ -95,7 +95,9 @@ class ClabReturnSeeder extends Seeder
 
         foreach (self::AGED as $position => $months) {
             if ($worker = $workers->get($position % max($workers->count(), 1))) {
-                $worker->update(['entered_at' => today()->subYears(Worker::MAX_YEARS_IN_MALAYSIA)->addMonths($months)->subDays(10)]);
+                $entered = today()->subYears(Worker::MAX_YEARS_IN_MALAYSIA)->addMonths($months)->subDays(10);
+                // Still 19 or older when they came
+                $worker->update(['entered_at' => $entered, 'date_of_birth' => $worker->date_of_birth?->min($entered->copy()->subYears(19))]);
                 $aged->push($worker);
             }
         }

@@ -15,14 +15,29 @@
         $lastReturn = $draft ? $renewal->lastReturn() : null;
         // A return in the latest round: the renewal came back to Operation and has not been sent again yet
         $returned = $lastReturn && $lastReturn->round === $renewal->approval_round ? $lastReturn : null;
-        $next = $renewal->nextAction();
+        // After the CEO's approval each worker goes on alone: the steps waiting, earliest first, and who is on hold
+        $pending = $renewal->pendingSteps();
+        $first = collect($pending)->first(fn ($step) => $step['workers']->isNotEmpty()) ?? $pending[0] ?? null;
         $canMarkDone = $renewal->canMarkDone(auth()->user());
         $workers = $renewal->workers;
         $expired = $workers->filter->wasExpired()->count();
         $documentsIn = count(\App\Models\PermitRenewal::REQUIRED_DOCUMENTS) - count($renewal->missingDocuments());
-        $hasResult = (bool) $renewal->jim_received_at;
+        $hasResult = $workers->whereNotNull('outcome')->isNotEmpty();
+        // Where each worker stands, while the renewal is past the approval and not finished
+        $afterApproval = $renewal->isAfterApproval();
+        // Approved and nothing recorded since: the CEO's approval is still the news
+        $untouched = $renewal->status === 'approved' && $workers->every(fn ($worker) => $worker->stage === 'approved' && ! $worker->hold_reason && ! $worker->outcome);
+        // Who is to submit to JIM, and may be left out instead
+        $canLeaveOut = $editsRenewals && $renewal->isAfterApproval() && $workers->contains('stage', 'approved');
+        // " · Aung Min and Kyaw Zin", " · 5 workers", or nothing when it is every worker
+        $whom = fn ($some) => $some->count() === $workers->count() ? '' : ' · '.($some->count() <= 3 ? $some->pluck('name')->join(', ', ' and ') : $some->count().' workers');
         $typeWarning = $editable ? $renewal->typeWarning() : null;
         $fromEclab = $renewal->isFromEclab();
+        // Each worker's Special Pass; until a worker goes to JIM, staff apply for one if none is pending or in force
+        $specialPasses = $this->specialPasses;
+        $needsPass = fn ($worker) => $editsRenewals && $worker->isBeforeJim() && ! $specialPasses->get($worker->id)?->isOpen();
+        $canApplyForPass = $workers->contains($needsPass);
+        $hasActions = $editable || $canLeaveOut || $canApplyForPass;
     @endphp
 
     <x-breadcrumbs :items="[
@@ -37,6 +52,7 @@
             <flux:heading size="xl" level="1">PLKS renewal</flux:heading>
             <div class="identity-line">
                 <flux:text variant="strong">{{ $renewal->workorder_no }}</flux:text>
+                <x-tag-dots :tags="$tags" />
                 <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
                 <flux:link :href="route('contractors.show', $contractor)" variant="ghost" wire:navigate>{{ $contractor->name }}</flux:link>
                 <flux:badge size="sm">Normal workers</flux:badge>
@@ -45,43 +61,50 @@
                     <flux:badge size="sm" color="indigo" icon="globe">{{ $renewal->eclab_no }}</flux:badge>
                 @endif
                 <flux:badge size="sm" :color="$renewal->stageColor()">{{ $renewal->stageLabel() }}</flux:badge>
+                @if ($onHold = $workers->filter->isOnHold()->count())
+                    <flux:badge size="sm" color="amber" icon="clock">{{ $onHold }} on hold</flux:badge>
+                @endif
+                {{-- Workers with a Special Pass pending or in force, seen from any tab: opens the Workers tab --}}
+                @if ($withPass = $specialPasses->filter->isOpen()->count())
+                    <flux:badge as="button" size="sm" color="amber" icon="id-card-lanyard" wire:click="$set('tab', 'workers')">{{ $withPass }} with a Special Pass</flux:badge>
+                @endif
                 <x-done-badge :record="$renewal" />
             </div>
         </div>
 
-        @if ($editable || $myStep || ($editsRenewals && ($next || $renewal->canClose())) || $canMarkDone)
-            <div class="detail-actions">
-                @if ($editable)
-                    @if ($sendProblem)
-                        <flux:tooltip :content="$sendProblem">
-                            <div>
-                                <flux:button variant="primary" icon="send" disabled>Send for approval</flux:button>
-                            </div>
-                        </flux:tooltip>
-                    @else
-                        <flux:button variant="primary" icon="send" wire:click="startSend">Send for approval</flux:button>
-                    @endif
-                @elseif ($myStep)
-                    <flux:button icon="undo-2" wire:click="startReturn">Return to Operation</flux:button>
-                    <flux:button variant="primary" icon="check" wire:click="startStep">{{ $waiting['action'] }}</flux:button>
-                @elseif ($editsRenewals && $next && isset($next['page']))
-                    <flux:button variant="primary" :icon="$next['icon']" :href="route($next['page'], $renewal)" wire:navigate>{{ $next['action'] }}</flux:button>
-                @elseif ($editsRenewals && $next)
-                    <flux:button variant="primary" :icon="$next['icon']" wire:click="startProgress">{{ $next['action'] }}</flux:button>
-                @elseif ($canMarkDone)
-                    <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
+        <div class="detail-actions">
+            @if ($editable)
+                @if ($sendProblem)
+                    <flux:tooltip :content="$sendProblem">
+                        <div>
+                            <flux:button variant="primary" icon="send" disabled>Send for approval</flux:button>
+                        </div>
+                    </flux:tooltip>
+                @else
+                    <flux:button variant="primary" icon="send" wire:click="startSend">Send for approval</flux:button>
                 @endif
+            @elseif ($myStep)
+                <flux:button icon="undo-2" wire:click="startReturn">Return to Operation</flux:button>
+                <flux:button variant="primary" icon="check" wire:click="startStep">{{ $waiting['action'] }}</flux:button>
+            @elseif ($editsRenewals && $first && isset($first['page']))
+                <flux:button variant="primary" :icon="$first['icon']" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
+            @elseif ($editsRenewals && $first)
+                <flux:button variant="primary" :icon="$first['icon']" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+            @elseif ($canMarkDone)
+                <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
+            @endif
 
-                @if ($editsRenewals && $renewal->canClose())
-                    <flux:dropdown position="bottom" align="end">
-                        <flux:button icon="ellipsis" aria-label="More actions" />
-                        <flux:menu>
-                            <flux:menu.item icon="archive" variant="danger" wire:click="startClose">Close renewal</flux:menu.item>
-                        </flux:menu>
-                    </flux:dropdown>
-                @endif
-            </div>
-        @endif
+            <flux:dropdown position="bottom" align="end">
+                <flux:button icon="ellipsis" aria-label="More actions" />
+                <flux:menu>
+                    <x-tag-menu model="tags" :$tags />
+                    @if ($editsRenewals && $renewal->canClose())
+                        <flux:menu.separator />
+                        <flux:menu.item icon="archive" variant="danger" wire:click="startClose">Close renewal</flux:menu.item>
+                    @endif
+                </flux:menu>
+            </flux:dropdown>
+        </div>
     </div>
 
     <flux:card class="stat-strip">
@@ -97,8 +120,16 @@
             {{ $renewal->receipt_no ? ($fromEclab ? 'e-CLAB payment ref. ' : 'Receipt ').$renewal->receipt_no : 'No '.lcfirst($renewal->receiptLabel()).' yet' }}
         </x-stat>
 
-        <x-stat label="Renewed" icon="id-card" color="amber" :value="$hasResult ? $renewal->renewed_count.' of '.$workers->count() : '—'">
-            {{ $hasResult ? 'Received from JIM '.$renewal->jim_received_at->format('d M Y') : 'After JIM\'s result' }}
+        @php
+            $withJim = $workers->where('stage', 'submitted')->count();
+            $lastResult = $workers->max('jim_received_at');
+        @endphp
+        <x-stat label="Renewed" icon="id-card" color="amber" :value="$hasResult ? $workers->where('outcome', 'renewed')->count().' of '.$workers->count() : '—'">
+            {{ match (true) {
+                $withJim > 0 => $withJim.' still with JIM',
+                (bool) $lastResult => 'Last from JIM '.$lastResult->format('d M Y'),
+                default => 'After JIM\'s result',
+            } }}
         </x-stat>
     </flux:card>
 
@@ -106,8 +137,14 @@
     @if ($returned)
         <div class="approval-callout">
             <flux:callout color="red" icon="undo-2"
-                :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')"
-                :text="'Reason: '.$returned->comment.' Put it right, then send the renewal for approval again.'" />
+                :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')">
+                <flux:callout.text>
+                    Reason: {{ $returned->comment }}
+                    <x-info about="the return">
+                        <p>Put it right, then send the renewal for approval again.</p>
+                    </x-info>
+                </flux:callout.text>
+            </flux:callout>
         </div>
     @elseif ($waiting && $waiting['position'])
         @php
@@ -116,24 +153,100 @@
         @endphp
         <div class="approval-callout">
             <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'"
-                :text="$myStep
-                    ? 'Check the application, then '.mb_strtolower($waiting['action']).' it, or return it to Operation with the reason.'
-                    : ($holders->isNotEmpty() ? $holders->join(', ', ' or ').' can do this step.' : 'No one holds the '.$waiting['holder'].' position yet.').' They have been notified.'" />
+                :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'">
+                <flux:callout.text>
+                    @if ($myStep)
+                        Check the application, then {{ mb_strtolower($waiting['action']) }} it.
+                        <x-info about="your step">
+                            <p>If something is wrong, return it to Operation with the reason.</p>
+                        </x-info>
+                    @elseif ($holders->isNotEmpty())
+                        {{ $holders->join(', ', ' or ') }} can do this step.
+                        <x-info about="this step">
+                            <p>They have been notified.</p>
+                        </x-info>
+                    @else
+                        No one holds the {{ $waiting['holder'] }} approval step yet.
+                        <x-info about="this step">
+                            <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
+                        </x-info>
+                    @endif
+                </flux:callout.text>
+            </flux:callout>
         </div>
-    @elseif ($renewal->approvalRequest && in_array($renewal->status, ['in_approval', 'approved'], true))
+    @elseif ($renewal->approvalRequest && ($renewal->isInApproval() || $untouched))
         {{-- The CEO's step: decided in Notifications --}}
-        <x-approval-callout :request="$renewal->approvalRequest" :next="$renewal->status === 'approved'" />
-    @elseif ($next)
-        <div class="approval-callout">
-            <flux:callout color="sky" :icon="$next['icon']" :heading="'Next: '.$next['action']" :text="$next['text']" />
-        </div>
+        <x-approval-callout :request="$renewal->approvalRequest" :next="$untouched" />
+    @elseif ($pending !== [])
+        {{-- Each step some workers wait for (the others don't wait for them), then who is on hold --}}
+        @foreach ($pending as $step)
+            @if ($step['workers']->isNotEmpty())
+                <div class="approval-callout" wire:key="next-{{ $step['stage'] }}">
+                    <flux:callout color="sky" :icon="$step['icon']" :heading="'Next: '.$step['action'].$whom($step['workers'])" inline>
+                        <flux:callout.text>
+                            {{ $step['text'] }}
+                            @isset($step['info'])
+                                <x-info :about="$step['action']">
+                                    @foreach ($step['info'] as $point)
+                                        <p>{{ $point }}</p>
+                                    @endforeach
+                                </x-info>
+                            @endisset
+                        </flux:callout.text>
+                        @if ($editsRenewals && $step['stage'] !== $first['stage'])
+                            <x-slot name="actions">
+                                @if (isset($step['page']))
+                                    <flux:button size="sm" :href="route($step['page'], $renewal)" wire:navigate>{{ $step['action'] }}</flux:button>
+                                @else
+                                    <flux:button size="sm" wire:click="startProgress('{{ $step['stage'] }}')">{{ $step['action'] }}</flux:button>
+                                @endif
+                            </x-slot>
+                        @endif
+                    </flux:callout>
+                </div>
+            @endif
+        @endforeach
+        @if (($held = $pending[0]['stage'] === 'approved' ? $pending[0]['held'] : collect())->isNotEmpty())
+            @php
+                $holdDays = \App\Models\PermitRenewal::HOLD_DAYS;
+                $overdue = fn ($worker) => (bool) $worker->held_at?->lt(today()->subDays($holdDays));
+                $late = $held->filter($overdue)->count();
+                $since = fn ($worker) => $worker->holdLabel().($worker->held_at ? ' since '.$worker->held_at->format('d M Y') : '');
+            @endphp
+            {{-- One line: the reason (and since when, for one worker), and a follow-up once over HOLD_DAYS; each worker and what to do in Info --}}
+            <div class="approval-callout" wire:key="held">
+                <flux:callout color="amber" icon="clock" :heading="'On hold'.($whom($held) ?: ' · every worker')" inline>
+                    <flux:callout.text>
+                        {{ $held->count() === 1 ? $since($held->first()) : $held->groupBy('hold_reason')->map(fn ($some) => $some->first()->holdLabel().' ('.$some->count().')')->join(', ') }}.
+                        @if ($late)
+                            {{ $held->count() === 1 ? 'Over '.$holdDays.' days' : $late.' over '.$holdDays.' days' }}: follow {{ $late === 1 ? 'it' : 'them' }} up with Immigration.
+                        @endif
+                        <x-info about="the workers on hold">
+                            @if ($held->count() > 1)
+                                @foreach ($held as $worker)
+                                    <p>{{ $worker->name }}: {{ $since($worker) }}{{ $overdue($worker) ? ', over '.$holdDays.' days' : '' }}.</p>
+                                @endforeach
+                            @endif
+                            <p>Follow a hold up with Immigration once it is over {{ $holdDays }} days.</p>
+                            <p>Submit to JIM once Immigration let them through, or leave them out on the Workers tab.</p>
+                        </x-info>
+                    </flux:callout.text>
+                    @if ($editsRenewals && $first['stage'] !== 'approved')
+                        <x-slot name="actions">
+                            <flux:button size="sm" wire:click="startProgress('approved')">Submit to JIM</flux:button>
+                        </x-slot>
+                    @endif
+                </flux:callout>
+            </div>
+        @endif
     @elseif ($renewal->status === 'completed')
+        @php $handovers = $workers->pluck('handover_type')->filter()->unique(); @endphp
         <div class="approval-callout">
             <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$renewal->completed_at->format('d M Y')"
-                :text="$renewal->renewed_count.' of '.$workers->count().' '.str('permit')->plural($workers->count()).' renewed. '.match (true) {
+                :text="$workers->where('outcome', 'renewed')->count().' of '.$workers->count().' '.str('permit')->plural($workers->count()).' renewed. '.match (true) {
                     $fromEclab => 'ePass and temporary pass uploaded to e-CLAB.',
-                    $renewal->handover_type === 'courier' => 'Passports sent back by reverse courier.',
+                    $handovers->count() > 1 => 'Passports handed back, some by reverse courier.',
+                    $handovers->first() === 'courier' => 'Passports sent back by reverse courier.',
                     default => 'Passports handed back at the counter.',
                 }" />
         </div>
@@ -143,8 +256,25 @@
         </div>
     @elseif ($editable)
         <div class="approval-callout" x-data="{ open: true }" x-show="open">
-            <flux:callout icon="pencil" color="sky" heading="Draft: check it, then send it for approval"
-                :text="$sendProblem ?? 'Workers can still be taken out, and their new passport or permit date changed.'">
+            @php $missingDocuments = $sendProblem && $sendProblem === $renewal->documentsProblem() ? $renewal->missingDocuments() : []; @endphp
+            <flux:callout icon="pencil" color="sky" heading="Draft: check it, then send it for approval">
+                <flux:callout.text>
+                    @if ($missingDocuments)
+                        Tick off {{ count($missingDocuments) }} required {{ str('document')->plural(count($missingDocuments)) }} first.
+                        <x-info about="the documents still to tick off">
+                            @foreach ($missingDocuments as $document)
+                                <p>{{ $document }}</p>
+                            @endforeach
+                        </x-info>
+                    @elseif ($sendProblem)
+                        {{ $sendProblem }}
+                    @else
+                        Workers can still be changed.
+                        <x-info about="changing the workers">
+                            <p>Take a worker out, or change their new passport or permit date.</p>
+                        </x-info>
+                    @endif
+                </flux:callout.text>
                 <x-slot name="controls">
                     <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
                 </x-slot>
@@ -158,7 +288,7 @@
 
     @if ($typeWarning)
         <div class="approval-callout">
-            <flux:callout color="amber" icon="triangle-exclamation-point" :heading="'Check the workorder type: '.$renewal->workorderTypeLabel()" :text="$typeWarning">
+            <flux:callout color="amber" icon="triangle-exclamation-point" :heading="'Check the workorder type: '.$renewal->workorderTypeLabel()" :text="$typeWarning" inline>
                 <x-slot name="actions">
                     <flux:button size="sm" wire:click="$set('tab', 'details')">Change it</flux:button>
                 </x-slot>
@@ -169,21 +299,21 @@
     {{-- Tabs --}}
     <flux:tab.group class="detail-tabs">
         <flux:tabs wire:model.live="tab" scrollable>
+            <flux:tab name="details">Details</flux:tab>
             <flux:tab name="workers">Workers</flux:tab>
-            <flux:tab name="documents">
-                Documents &amp; payment
-                @if ($renewal->missingDocuments() !== [] || ! $renewal->receipt_no)
-                    <flux:badge size="sm" color="amber" class="tab-count">!</flux:badge>
-                @endif
-            </flux:tab>
-            <flux:tab name="approval">Approval</flux:tab>
             <flux:tab name="log">
                 Tracking log
                 @if ($open = $renewal->logs->filter->isOpen()->count())
                     <flux:badge size="sm" color="amber" class="tab-count">{{ $open }}</flux:badge>
                 @endif
             </flux:tab>
-            <flux:tab name="details">Details</flux:tab>
+            <flux:tab name="approval">Approval</flux:tab>
+            <flux:tab name="documents">
+                Documents &amp; payment
+                @if ($renewal->missingDocuments() !== [] || ! $renewal->receipt_no)
+                    <flux:badge size="sm" color="amber" class="tab-count">!</flux:badge>
+                @endif
+            </flux:tab>
         </flux:tabs>
 
         {{-- The workers (the legacy "List of FCL") --}}
@@ -193,7 +323,7 @@
                     <div>
                         <flux:heading>Workers</flux:heading>
                         <flux:text class="card-header-text">
-                            {{ $workers->count() }} {{ str('worker')->plural($workers->count()) }}. Each new permit runs a year from the last one unless changed.@if ($hasResult) A renewed permit is saved on the worker's record.@endif
+                            {{ $workers->count() }} {{ str('worker')->plural($workers->count()) }}. Each new permit runs a year from the last one unless changed.@if ($afterApproval) Since the approval each worker goes on alone: a worker Immigration hold up waits on hold, and the others don't wait.@endif
                         </flux:text>
                     </div>
                 </div>
@@ -202,6 +332,13 @@
                     <flux:table.columns>
                         <flux:table.column align="end">No.</flux:table.column>
                         <flux:table.column>Worker</flux:table.column>
+                        {{-- Where each worker stands comes first, while the renewal is past the approval --}}
+                        @if ($afterApproval)
+                            <flux:table.column>Progress</flux:table.column>
+                        @endif
+                        @if ($hasResult)
+                            <flux:table.column>JIM result</flux:table.column>
+                        @endif
                         <flux:table.column>Passport no.</flux:table.column>
                         <flux:table.column>New passport no.</flux:table.column>
                         <flux:table.column>Date of birth</flux:table.column>
@@ -210,11 +347,8 @@
                         <flux:table.column>Last permit date</flux:table.column>
                         <flux:table.column>New permit date</flux:table.column>
                         <flux:table.column align="end">Year of renewal</flux:table.column>
-                        @if ($hasResult)
-                            <flux:table.column>JIM result</flux:table.column>
-                        @endif
-                        @if ($editable)
-                            <flux:table.column><span class="sr-only">Actions</span></flux:table.column>
+                        @if ($hasActions)
+                            <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
                         @endif
                     </flux:table.columns>
 
@@ -228,7 +362,37 @@
                                     @else
                                         {{ $worker->name }}
                                     @endif
+                                    {{-- Their Special Pass, so it isn't missed: opens the application in the contractor's Special Pass tab --}}
+                                    @if ($pass = $specialPasses->get($worker->id))
+                                        <a href="{{ route('contractors.show', [$contractor, 'application' => $pass->application_id]) }}" wire:navigate class="special-pass-link" title="{{ $pass->application->reference_no }}">
+                                            <flux:badge size="sm" :color="$pass->statusColor()" icon="id-card-lanyard">Special Pass · {{ $pass->statusLabel() }}</flux:badge>
+                                        </a>
+                                    @endif
                                 </flux:table.cell>
+                                @if ($afterApproval)
+                                    <flux:table.cell class="cell-wrap">
+                                        @if ($worker->stage)
+                                            <flux:badge size="sm" :color="$worker->progressColor()" :inset="$worker->progressDetail() ? null : 'top bottom'">{{ $worker->progressLabel() }}</flux:badge>
+                                            @if ($detail = $worker->progressDetail())
+                                                <flux:text size="sm">{{ $detail }}</flux:text>
+                                            @endif
+                                        @else
+                                            —
+                                        @endif
+                                    </flux:table.cell>
+                                @endif
+                                @if ($hasResult)
+                                    <flux:table.cell class="cell-wrap">
+                                        @if ($worker->outcome)
+                                            <flux:badge size="sm" :color="$worker->outcomeColor()" inset="top bottom">{{ $worker->outcomeLabel() }}</flux:badge>
+                                        @else
+                                            —
+                                        @endif
+                                        @if ($worker->outcome_note)
+                                            <flux:text size="sm">{{ $worker->outcome_note }}</flux:text>
+                                        @endif
+                                    </flux:table.cell>
+                                @endif
                                 <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
                                 <flux:table.cell>
                                     {{ $worker->new_passport_no ?? '—' }}
@@ -249,26 +413,29 @@
                                 </flux:table.cell>
                                 <flux:table.cell class="tabular">{{ $worker->new_permit_expires_at->format('d M Y') }}</flux:table.cell>
                                 <flux:table.cell align="end" class="tabular">{{ $worker->renewal_year ?? '—' }}</flux:table.cell>
-                                @if ($hasResult)
-                                    <flux:table.cell class="cell-wrap">
-                                        <flux:badge size="sm" :color="$worker->outcomeColor()" inset="top bottom">{{ $worker->outcomeLabel() ?? '—' }}</flux:badge>
-                                        @if ($worker->outcome_note)
-                                            <flux:text size="sm">{{ $worker->outcome_note }}</flux:text>
-                                        @endif
-                                    </flux:table.cell>
-                                @endif
-                                @if ($editable)
-                                    <flux:table.cell align="end">
+                                @if ($hasActions)
+                                    <flux:table.cell sticky align="end" class="sticky-col">
                                         <div class="flex justify-end gap-1">
-                                            <flux:button variant="ghost" size="sm" icon="pencil" inset="top bottom" wire:click="editWorker({{ $worker->id }})" aria-label="Change {{ $worker->name }}" />
-                                            <flux:button variant="ghost" size="sm" icon="user-minus" inset="top bottom" wire:click="confirmRemove({{ $worker->id }})" aria-label="Take {{ $worker->name }} out" />
+                                            @if ($needsPass($worker))
+                                                <flux:tooltip content="Apply for a Special Pass">
+                                                    <flux:button variant="ghost" size="sm" icon="id-card-lanyard" inset="top bottom" wire:click="startSpecialPass({{ $worker->id }})" aria-label="Apply for a Special Pass for {{ $worker->name }}" />
+                                                </flux:tooltip>
+                                            @endif
+                                            @if ($editable)
+                                                <flux:button variant="ghost" size="sm" icon="pencil" inset="top bottom" wire:click="editWorker({{ $worker->id }})" aria-label="Change {{ $worker->name }}" />
+                                                <flux:button variant="ghost" size="sm" icon="user-minus" inset="top bottom" wire:click="confirmRemove({{ $worker->id }})" aria-label="Take {{ $worker->name }} out" />
+                                            @elseif ($canLeaveOut && $worker->stage === 'approved')
+                                                <flux:tooltip content="Leave out: not submitted to JIM">
+                                                    <flux:button variant="ghost" size="sm" icon="user-minus" inset="top bottom" wire:click="confirmRemove({{ $worker->id }})" aria-label="Leave {{ $worker->name }} out" />
+                                                </flux:tooltip>
+                                            @endif
                                         </div>
                                     </flux:table.cell>
                                 @endif
                             </flux:table.row>
                         @empty
                             <flux:table.row>
-                                <flux:table.cell :colspan="10 + ($hasResult ? 1 : 0) + ($editable ? 1 : 0)">
+                                <flux:table.cell :colspan="10 + ($hasResult ? 1 : 0) + ($afterApproval ? 1 : 0) + ($hasActions ? 1 : 0)">
                                     <div class="table-empty">
                                         <flux:heading>No workers in this renewal</flux:heading>
                                         <flux:text>{{ $editable ? 'Close this draft and start a new renewal with the workers due.' : 'The workers in this renewal will appear here.' }}</flux:text>
@@ -283,37 +450,45 @@
 
         {{-- Required documents (picking the date received ticks one off; none from e-CLAB) and the payment, as on the legacy renewal workorder --}}
         <flux:tab.panel name="documents" class="tab-panel">
-            <div class="grid gap-4 lg:grid-cols-2 items-start">
-                @if ($fromEclab)
-                    <flux:card size="sm">
-                        <flux:heading>Required documents</flux:heading>
-                        <flux:text class="card-header-text">Not needed: the application came from e-CLAB ({{ $renewal->eclab_no }}), so the contractor brings nothing to the counter.</flux:text>
-                    </flux:card>
-                @else
-                    <flux:card size="sm">
-                        <div class="card-header">
-                            <div>
-                                <flux:heading>Required documents</flux:heading>
-                                <flux:text class="card-header-text">
-                                    {{ $editable ? 'Pick the date each was received to tick it off; clear the date to undo. All are needed before sending for approval.' : 'As received with the application.' }}
-                                </flux:text>
-                            </div>
-                            <flux:badge size="sm" :color="$documentsIn === count(\App\Models\PermitRenewal::REQUIRED_DOCUMENTS) ? 'green' : 'zinc'">{{ $documentsIn }} of {{ count(\App\Models\PermitRenewal::REQUIRED_DOCUMENTS) }} received</flux:badge>
+            {{-- Both cards alike: what is needed and a badge for where it stands, then a row per item (item-list) --}}
+            @php
+                $documentCount = count(\App\Models\PermitRenewal::REQUIRED_DOCUMENTS);
+                $covered = $renewal->fees ?? [];
+            @endphp
+            <div class="grid gap-4 lg:grid-cols-2">
+                <flux:card size="sm">
+                    <div class="card-header">
+                        <div>
+                            <flux:heading>Required documents</flux:heading>
+                            <flux:text class="card-header-text">
+                                {{ match (true) {
+                                    $fromEclab => 'The application came from e-CLAB ('.$renewal->eclab_no.'), so the contractor brings nothing to the counter.',
+                                    $editable => 'Pick the date each was received to tick it off; clear the date to undo. All are needed before sending for approval.',
+                                    default => 'As received with the application.',
+                                } }}
+                            </flux:text>
                         </div>
+                        @if ($fromEclab)
+                            <flux:badge size="sm">Not needed</flux:badge>
+                        @else
+                            <flux:badge size="sm" :color="$documentsIn === $documentCount ? 'green' : 'zinc'">{{ $documentsIn }} of {{ $documentCount }} received</flux:badge>
+                        @endif
+                    </div>
 
-                        <div class="required-docs">
+                    @unless ($fromEclab)
+                        <div class="item-list">
                             @foreach (\App\Models\PermitRenewal::REQUIRED_DOCUMENTS as $key => $label)
                                 @php $got = $renewal->documentReceived($key); @endphp
-                                <div class="required-doc" wire:key="required-{{ $key }}">
-                                    <div class="required-doc-text">
+                                <div class="item-row" wire:key="required-{{ $key }}">
+                                    <div class="item-row-text">
                                         <flux:text variant="strong">{{ $loop->iteration }}. {{ $label }}</flux:text>
                                         @if ($got)
-                                            <div class="required-doc-by">
-                                                <flux:badge size="sm" color="green" icon="check">Received · ticked off by {{ $got['by'] }}</flux:badge>
+                                            <div class="item-row-badge">
+                                                <flux:badge size="sm" color="green">Received by {{ $got['by'] }}</flux:badge>
                                             </div>
                                         @endif
                                     </div>
-                                    <div class="required-doc-date">
+                                    <div class="item-row-value">
                                         @if ($editable)
                                             <flux:date-picker wire:model.live="received.{{ $key }}" size="sm" placeholder="Not received" :max="today()->toDateString()" clearable aria-label="Date received: {{ $label }}" />
                                             <flux:error name="received.{{ $key }}" />
@@ -324,49 +499,77 @@
                                 </div>
                             @endforeach
                         </div>
-                    </flux:card>
-                @endif
+                    @endunless
+                </flux:card>
 
                 <flux:card size="sm">
-                    <flux:heading>Payment</flux:heading>
-                    <flux:text class="card-header-text">
-                        {{ $fromEclab ? 'Paid in e-CLAB, which sends only the payment\'s ref. no.' : 'The official receipt no. is needed before sending for approval.' }}
-                    </flux:text>
-                    <div class="card-form flex flex-col gap-4">
-                        @if ($fromEclab)
-                            @if ($editable)
-                                <flux:input wire:model.blur="receiptNo" label="e-CLAB payment ref. no." placeholder="e.g. OR-L-123456-1234" />
-                            @else
-                                <div>
-                                    <flux:text>e-CLAB payment ref. no.</flux:text>
-                                    <flux:heading>{{ $renewal->receipt_no ?? '—' }}</flux:heading>
-                                </div>
-                            @endif
-                        @elseif ($editable)
-                            <flux:input wire:model.blur="receiptNo" label="Official receipt no." placeholder="e.g. OR100001-KL" />
+                    <div class="card-header">
+                        <div>
+                            <flux:heading>Payment</flux:heading>
+                            <flux:text class="card-header-text">
+                                {{ match (true) {
+                                    $fromEclab => 'Paid in e-CLAB, which sends only the payment\'s ref. no.',
+                                    $editable => 'Key in the official receipt no. and tick the fees it covers. The receipt no. is needed before sending for approval.',
+                                    default => 'As paid with the application.',
+                                } }}
+                            </flux:text>
+                        </div>
+                        <flux:badge size="sm" :color="$renewal->receipt_no ? 'green' : 'zinc'">{{ $renewal->receipt_no ? 'Paid' : ($fromEclab ? 'No ref. no. yet' : 'No receipt no. yet') }}</flux:badge>
+                    </div>
 
-                            <flux:checkbox.group wire:model.live="fees" label="The receipt covers">
-                                @foreach (\App\Models\PermitRenewal::FEES as $key => $fee)
-                                    <flux:checkbox :value="$key" :label="$fee['label']" :description="$fee['description']" wire:key="fee-{{ $key }}" />
-                                @endforeach
-                            </flux:checkbox.group>
-                        @else
-                            <div>
-                                <flux:text>Official receipt no.</flux:text>
-                                <flux:heading>{{ $renewal->receipt_no ?? '—' }}</flux:heading>
+                    <div class="item-list">
+                        <div class="item-row">
+                            <div class="item-row-text">
+                                <flux:text variant="strong">{{ $renewal->receiptLabel() }}</flux:text>
                             </div>
-                            <div class="flex flex-col gap-2">
-                                <flux:text>The receipt covers</flux:text>
-                                @forelse (array_intersect_key(\App\Models\PermitRenewal::FEES, array_flip($renewal->fees ?? [])) as $fee)
-                                    <div>
-                                        <flux:text variant="strong">{{ $fee['label'] }}</flux:text>
-                                        <flux:text size="sm">{{ $fee['description'] }}</flux:text>
+                            <div class="item-row-value">
+                                @if ($editable)
+                                    <flux:input wire:model.live.blur="receiptNo" size="sm" :placeholder="$fromEclab ? 'e.g. OR-L-123456-1234' : 'e.g. OR100001-KL'" :aria-label="$renewal->receiptLabel()" />
+                                    <flux:error name="receiptNo" />
+                                @else
+                                    <flux:text>{{ $renewal->receipt_no ?? '—' }}</flux:text>
+                                @endif
+                            </div>
+                        </div>
+
+                        {{-- The fees the official receipt covers: e-CLAB sends none --}}
+                        @unless ($fromEclab)
+                            @if ($editable)
+                                <flux:checkbox.group wire:model.live="fees">
+                                    <div class="item-row">
+                                        <div class="item-row-text">
+                                            <flux:text variant="strong">The receipt covers</flux:text>
+                                        </div>
+                                        <div class="item-row-value">
+                                            <flux:checkbox.all label="Tick all" />
+                                        </div>
                                     </div>
-                                @empty
-                                    <flux:heading>—</flux:heading>
-                                @endforelse
-                            </div>
-                        @endif
+                                    @foreach (\App\Models\PermitRenewal::FEES as $key => $fee)
+                                        <div class="item-row" wire:key="fee-{{ $key }}">
+                                            <div class="item-row-text">
+                                                <flux:text variant="strong">{{ $fee['label'] }}</flux:text>
+                                                <flux:text size="sm">{{ $fee['description'] }}</flux:text>
+                                            </div>
+                                            <div class="item-row-value">
+                                                <flux:checkbox :value="$key" label="Covered" />
+                                            </div>
+                                        </div>
+                                    @endforeach
+                                </flux:checkbox.group>
+                            @else
+                                @foreach (\App\Models\PermitRenewal::FEES as $key => $fee)
+                                    <div class="item-row" wire:key="fee-{{ $key }}">
+                                        <div class="item-row-text">
+                                            <flux:text variant="strong">{{ $fee['label'] }}</flux:text>
+                                            <flux:text size="sm">{{ $fee['description'] }}</flux:text>
+                                        </div>
+                                        <div class="item-row-value">
+                                            <flux:text>{{ in_array($key, $covered, true) ? 'Covered' : 'Not covered' }}</flux:text>
+                                        </div>
+                                    </div>
+                                @endforeach
+                            @endif
+                        @endunless
                     </div>
                 </flux:card>
             </div>
@@ -377,16 +580,26 @@
             @php
                 $round = $renewal->roundSteps();
                 $earlierReturns = $renewal->approvalSteps->where('outcome', 'returned')->where('round', '<', $renewal->approval_round);
+                // After the CEO's approval, each step for the workers it is for (renewed: only those JIM renewed, or may yet):
+                // when it was done for them, by whom, and what was noted. Each worker goes on alone, so a step can be part done.
+                $toJim = $workers->where('outcome', '!=', 'not_submitted');
+                $renewed = $workers->whereNotIn('outcome', ['not_renewed', 'not_submitted']);
+                $notes = fn ($some, $note) => $some->map($note)->filter()->unique()->join('; ') ?: null;
                 $after = [
-                    ['label' => 'Submitted to JIM', 'by' => $renewal->jim_submitted_by, 'on' => $renewal->jim_submitted_at, 'note' => $renewal->jim_submission_note, 'stage' => 'approved'],
-                    ['label' => 'Received from JIM', 'by' => $renewal->jim_received_by, 'on' => $renewal->jim_received_at, 'note' => $renewal->jim_ref_no ? 'Ref. no. '.$renewal->jim_ref_no : null, 'stage' => 'submitted'],
-                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'by' => $renewal->tp_received_by, 'on' => $renewal->tp_received_at, 'note' => null, 'stage' => 'jim_received'],
+                    ['label' => 'Submitted to JIM', 'for' => $toJim, 'on' => 'jim_submitted_at', 'by' => 'jim_submitted_by', 'stage' => 'approved',
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_submission_note)],
+                    ['label' => 'Received from JIM', 'for' => $toJim, 'on' => 'jim_received_at', 'by' => 'jim_received_by', 'stage' => 'submitted',
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_ref_no ? 'Ref. no. '.$w->jim_ref_no : null)],
+                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'jim_received',
+                        'note' => fn ($done) => null],
                     ...($fromEclab ? [
-                        ['label' => 'ePass and TP uploaded to e-CLAB', 'by' => $renewal->completed_by, 'on' => $renewal->completed_at, 'note' => $renewal->eclab_no, 'stage' => 'tp_received'],
+                        ['label' => 'ePass and TP uploaded to e-CLAB', 'for' => $renewed, 'on' => 'completed_at', 'by' => 'completed_by', 'stage' => 'tp_received',
+                            'note' => fn ($done) => $done->isNotEmpty() ? $renewal->eclab_no : null],
                     ] : [
-                        ['label' => 'Contractor told', 'by' => $renewal->contractor_told_by, 'on' => $renewal->contractor_told_at, 'note' => $renewal->toldViaLabel(), 'stage' => 'tp_received'],
-                        ['label' => 'Handed over', 'by' => $renewal->completed_by, 'on' => $renewal->completed_at,
-                            'note' => $renewal->handover_type ? $renewal->handoverTypeLabel().($renewal->courier_tracking_no ? ' · '.$renewal->courier_tracking_no : '') : null, 'stage' => 'contractor_told'],
+                        ['label' => 'Contractor told', 'for' => $workers, 'on' => 'contractor_told_at', 'by' => 'contractor_told_by', 'stage' => 'tp_received',
+                            'note' => fn ($done) => $notes($done, fn ($w) => $w->toldViaLabel())],
+                        ['label' => 'Handed over', 'for' => $workers, 'on' => 'completed_at', 'by' => 'completed_by', 'stage' => 'contractor_told',
+                            'note' => fn ($done) => $notes($done, fn ($w) => $w->handoverTypeLabel() ? $w->handoverTypeLabel().($w->courier_tracking_no ? ' · '.$w->courier_tracking_no : '') : null)],
                     ]),
                 ];
             @endphp
@@ -433,9 +646,14 @@
 
                         @foreach ($after as $row)
                             @php
+                                $done = $row['for']->filter(fn ($w) => $w->{$row['on']} !== null);
+                                $firstOn = $done->min($row['on']);
+                                $lastOn = $done->max($row['on']);
                                 [$label, $color] = match (true) {
-                                    (bool) $row['on'] => ['Done', 'green'],
-                                    $renewal->status === $row['stage'] => ['Next', 'sky'],
+                                    $row['for']->isEmpty() && $afterApproval => ['Not needed', 'zinc'],
+                                    $done->isNotEmpty() && $done->count() === $row['for']->count() => ['Done', 'green'],
+                                    $done->isNotEmpty() => [$done->count().' of '.$row['for']->count().' done', 'sky'],
+                                    $row['for']->contains('stage', $row['stage']) => ['Next', 'sky'],
                                     default => ['Not yet', 'zinc'],
                                 };
                             @endphp
@@ -444,9 +662,15 @@
                                 <flux:table.cell>
                                     <flux:badge size="sm" :color="$color" inset="top bottom">{{ $label }}</flux:badge>
                                 </flux:table.cell>
-                                <flux:table.cell>{{ $row['by'] ?? '—' }}</flux:table.cell>
-                                <flux:table.cell class="tabular">{{ $row['on']?->format('d M Y') ?? '—' }}</flux:table.cell>
-                                <flux:table.cell class="cell-wrap">{{ $row['note'] ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $done->pluck($row['by'])->filter()->unique()->join(', ') ?: '—' }}</flux:table.cell>
+                                <flux:table.cell class="tabular">
+                                    {{ match (true) {
+                                        ! $firstOn => '—',
+                                        $firstOn->isSameDay($lastOn) => $firstOn->format('d M Y'),
+                                        default => $firstOn->format('d M').' – '.$lastOn->format('d M Y'),
+                                    } }}
+                                </flux:table.cell>
+                                <flux:table.cell class="cell-wrap">{{ $row['note']($done) ?? '—' }}</flux:table.cell>
                             </flux:table.row>
                         @endforeach
                     </flux:table.rows>
@@ -467,7 +691,7 @@
 
         {{-- The application, who sent it, and the contractor --}}
         <flux:tab.panel name="details" class="tab-panel">
-            <div class="grid gap-4 lg:grid-cols-2 items-start">
+            <div class="grid gap-4">
                 <flux:card size="sm">
                     <flux:heading>Application</flux:heading>
                     <div>
@@ -505,12 +729,12 @@
                             <flux:heading>{{ $renewal->branchLabel() }}</flux:heading>
                         </div>
                         <div>
-                            <flux:text>Person in charge (CLAB)</flux:text>
-                            <flux:heading>{{ $renewal->person_in_charge }}</flux:heading>
-                        </div>
-                        <div>
                             <flux:text>Attending officer</flux:text>
                             <flux:heading>{{ $renewal->attending_officer ?? '—' }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>Person in charge (CLAB)</flux:text>
+                            <flux:heading>{{ $renewal->person_in_charge ?? '—' }}</flux:heading>
                         </div>
                         <div>
                             <flux:text>Keyed in by</flux:text>
@@ -648,20 +872,96 @@
         @endif
     </flux:modal>
 
-    {{-- Draft: take a worker out --}}
+    {{-- Draft: take a worker out. After the approval: leave out a worker still to submit to JIM, with why --}}
     <flux:modal name="renewal-remove-worker" class="save-view-modal">
-        @if ($editable && $editing)
+        @if ($editing && ($editable || ($canLeaveOut && $editing->stage === 'approved')))
             <form wire:submit="removeWorker" class="modal-form">
                 <div>
-                    <flux:heading size="lg">Take {{ $editing->name }} out of renewal {{ $renewal->workorder_no }}?</flux:heading>
-                    <flux:text class="card-header-text">Give the passport back to the sender. The worker can be in another renewal.</flux:text>
+                    @if ($editable)
+                        <flux:heading size="lg">Take {{ $editing->name }} out of renewal {{ $renewal->workorder_no }}?</flux:heading>
+                        <flux:text class="card-header-text">Give the passport back to the sender. The worker can be in another renewal.</flux:text>
+                    @else
+                        <flux:heading size="lg">Leave {{ $editing->name }} out of renewal {{ $renewal->workorder_no }}?</flux:heading>
+                        <flux:text class="card-header-text">
+                            They won't be submitted to JIM, so their permit is not renewed here.{{ $fromEclab ? '' : ' Their passport goes back to the contractor with the others.' }}
+                        </flux:text>
+                    @endif
                 </div>
+
+                @unless ($editable)
+                    <flux:textarea wire:model="actionReason" label="Reason" rows="2"
+                        :placeholder="$editing->isOnHold() ? 'e.g. '.$editing->holdLabel().': Immigration would not clear them.' : 'e.g. The contractor withdrew this worker.'" />
+                @endunless
+
+                {{-- Still Renewal In-Progress: staff choose the status from now, seeing the permit and passport dates --}}
+                @if ($editing->needsStatusChoice())
+                    @php $statusGroups = \App\Support\OptionLists::groups('substatuses'); @endphp
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <flux:text>Permit expiry</flux:text>
+                            <x-expiry-date :date="$editing->permit_expires_at" field />
+                        </div>
+                        <div>
+                            <flux:text>Passport expiry</flux:text>
+                            <x-expiry-date :date="$editing->passportExpiry()" field />
+                        </div>
+                    </div>
+
+                    <flux:select wire:model.live="substatusAfter" variant="listbox" searchable label="Substatus from now" placeholder="Choose a substatus"
+                        :description="'They are Renewal In-Progress.'.($editing->substatus_before ? ' Before the renewal: '.\App\Models\Worker::STATUSES[$editing->status_before]['label'].' · '.$editing->substatus_before.'.' : '')">
+                        @foreach ($editing->substatusChoices() as $option)
+                            <flux:select.option :value="$option">{{ $option }} ({{ \App\Models\Worker::STATUSES[$statusGroups[$option] ?? 'active']['label'] }})</flux:select.option>
+                        @endforeach
+                    </flux:select>
+
+                    <flux:select wire:model="statusAfter" label="Status from now" description="Follows the substatus. Change it if needed.">
+                        @foreach (\App\Models\Worker::STATUSES as $key => $status)
+                            <flux:select.option :value="$key">{{ $status['label'] }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                @endif
 
                 <div class="modal-actions">
                     <flux:modal.close>
                         <flux:button variant="ghost">Keep worker</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="danger">Take out</flux:button>
+                    <flux:button type="submit" variant="danger">{{ $editable ? 'Take out' : 'Leave out' }}</flux:button>
+                </div>
+            </form>
+        @endif
+    </flux:modal>
+
+    {{-- A worker found to need a Special Pass, until they go to JIM: applied for here, and sent to the CEO --}}
+    <flux:modal name="renewal-special-pass" class="save-view-modal">
+        @if ($editing && $editsRenewals && $editing->isBeforeJim())
+            <form wire:submit="applyForSpecialPass" class="modal-form">
+                <div>
+                    <flux:heading size="lg">Apply for a Special Pass</flux:heading>
+                    <div class="card-header-text">
+                        <flux:text inline>For {{ $editing->name }}. It goes to the CEO for approval.</flux:text>
+                        <x-info about="the Special Pass application">
+                            <p>Saved in the contractor's Special Pass tab, like an application made there, and shown on this worker here.</p>
+                            <p>The CEO decides it in Notifications. Once approved, the pass is issued, valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.</p>
+                        </x-info>
+                    </div>
+                </div>
+
+                <flux:field>
+                    <flux:label>Reason</flux:label>
+                    <flux:autocomplete wire:model="specialPassReason" placeholder="Choose or type a reason">
+                        @foreach (\App\Support\OptionLists::values('special-pass-reasons') as $option)
+                            <flux:autocomplete.item>{{ $option }}</flux:autocomplete.item>
+                        @endforeach
+                    </flux:autocomplete>
+                    <flux:error name="specialPassReason" />
+                </flux:field>
+                <flux:date-picker wire:model="actionDate" label="Application date" :max="today()->toDateString()" />
+
+                <div class="modal-actions">
+                    <flux:modal.close>
+                        <flux:button variant="ghost">Cancel</flux:button>
+                    </flux:modal.close>
+                    <flux:button type="submit" variant="primary" icon="send">Send to the CEO</flux:button>
                 </div>
             </form>
         @endif

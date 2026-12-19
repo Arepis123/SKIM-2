@@ -23,6 +23,7 @@
             <flux:heading size="xl" level="1">Workorder details</flux:heading>
             <div class="identity-line">
                 <flux:text variant="strong">{{ $workorder->workorder_no }}</flux:text>
+                <x-tag-dots :tags="$tags" />
                 <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
                 <flux:text variant="strong">{{ $contractor->name }}</flux:text>
                 <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }} workers</flux:badge>
@@ -36,8 +37,8 @@
             </div>
         </div>
 
-        @can('edit-module', 'vdr')
-            <div class="detail-actions">
+        <div class="detail-actions">
+            @can('edit-module', 'vdr')
                 @if ($problem)
                     <flux:tooltip :content="$problem">
                         <div>
@@ -47,8 +48,15 @@
                 @else
                     <flux:button variant="primary" icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:button>
                 @endif
-            </div>
-        @endcan
+            @endcan
+
+            <flux:dropdown position="bottom" align="end">
+                <flux:button icon="ellipsis" aria-label="More actions" />
+                <flux:menu>
+                    <x-tag-menu model="tags" :$tags />
+                </flux:menu>
+            </flux:dropdown>
+        </div>
     </div>
 
     {{-- The quota: approved, applied for, left, and until when --}}
@@ -239,22 +247,22 @@
             <flux:badge size="sm" :color="$receivedCount === count(\App\Models\VdrWorkorder::REQUIRED_DOCUMENTS) ? 'green' : 'zinc'">{{ $receivedCount }} of {{ count(\App\Models\VdrWorkorder::REQUIRED_DOCUMENTS) }} received</flux:badge>
         </div>
 
-        <div class="required-docs">
+        <div class="item-list">
             @foreach (\App\Models\VdrWorkorder::REQUIRED_DOCUMENTS as $key => $document)
                 @php $got = $workorder->documentReceived($key); @endphp
-                <div class="required-doc" wire:key="required-{{ $key }}">
-                    <div class="required-doc-text">
+                <div class="item-row" wire:key="required-{{ $key }}">
+                    <div class="item-row-text">
                         <flux:text variant="strong">{{ $loop->iteration }}. {{ $document['label'] }}</flux:text>
                         @if ($document['note'])
                             <flux:text size="sm">{{ $document['note'] }}</flux:text>
                         @endif
                         @if ($got)
-                            <div class="required-doc-by">
+                            <div class="item-row-badge">
                                 <flux:badge size="sm" color="green" icon="check">Received · ticked off by {{ $got['by'] }}</flux:badge>
                             </div>
                         @endif
                     </div>
-                    <div class="required-doc-date">
+                    <div class="item-row-value">
                         @can('edit-module', 'vdr')
                             <flux:date-picker wire:model.live="received.{{ $key }}" size="sm" placeholder="Not received" :max="today()->toDateString()" clearable aria-label="Date received: {{ $document['label'] }}" />
                             <flux:error name="received.{{ $key }}" />

@@ -11,7 +11,7 @@
 @if ($record->isDone())
     <div class="approval-callout">
         <flux:callout color="green" icon="lock" :heading="'Done: ticked by '.$record->done_by.' on '.$record->done_at->format('d M Y, g:i a')"
-            :text="($record->done_note ? 'Remark: '.$record->done_note.' ' : '').'Locked for audit: the '.$what.' can no longer be changed.'">
+            :text="($record->done_note ? 'Remark: '.$record->done_note.' ' : '').'Locked for audit: the '.$what.' can no longer be changed.'" inline>
             @if ($record->canUndoDone(auth()->user()))
                 <x-slot name="actions">
                     <flux:button size="sm" icon="lock-open" wire:click="startUndoDone">Undo done</flux:button>

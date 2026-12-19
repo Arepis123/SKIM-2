@@ -29,6 +29,7 @@
             <flux:table.column>From</flux:table.column>
             <flux:table.column>To</flux:table.column>
             <flux:table.column>Reference</flux:table.column>
+            <flux:table.column>Worker type</flux:table.column>
             <flux:table.column>Status</flux:table.column>
             <flux:table.column>Submitted</flux:table.column>
             <flux:table.column>Transferred</flux:table.column>
@@ -42,10 +43,13 @@
                         <flux:link :href="route('labour.workers.show', $row->worker)" variant="ghost" wire:navigate>{{ $row->worker->name }}</flux:link>
                     </flux:table.cell>
                     <flux:table.cell>{{ $row->worker->passport_no }}</flux:table.cell>
-                    <flux:table.cell>{{ $transfer->fromContractor->name }}</flux:table.cell>
-                    <flux:table.cell>{{ $transfer->toContractor->name }}</flux:table.cell>
+                    <flux:table.cell class="cell-name">{{ $transfer->fromContractor->name }}</flux:table.cell>
+                    <flux:table.cell class="cell-name">{{ $transfer->toContractor->name }}</flux:table.cell>
                     <flux:table.cell>
                         <flux:link :href="route('local-transfers.show', ['transfer' => $transfer, 'tab' => 'workers'])" variant="ghost" wire:navigate>{{ $transfer->reference_no }}</flux:link>
+                    </flux:table.cell>
+                    <flux:table.cell>
+                        <flux:badge size="sm" :color="$transfer->isOutsource() ? 'sky' : null" inset="top bottom">{{ $transfer->workerTypeLabel() }}</flux:badge>
                     </flux:table.cell>
                     <flux:table.cell>
                         <flux:badge size="sm" :color="$transfer->stageColor()" inset="top bottom">{{ $transfer->stageLabel() }}</flux:badge>
@@ -56,7 +60,7 @@
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="8">
+                    <flux:table.cell colspan="9">
                         <div class="table-empty">
                             <flux:heading>No workers found</flux:heading>
                             <flux:text>Try a different search or clear the filters.</flux:text>

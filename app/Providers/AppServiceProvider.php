@@ -23,7 +23,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // The pages that both show and change a module keep it view only on the server, whatever the browser sends.
+        // Here, not in boot(): Livewire connects component hooks to pages as it boots, which is before this provider's
+        // boot(), so one added there was never connected (only a later app in the same process, such as the next test,
+        // picked it up).
+        Livewire::componentHook(EnforceViewOnly::class);
     }
 
     /**
@@ -54,8 +58,5 @@ class AppServiceProvider extends ServiceProvider
 
         // Adding, changing or deleting in a module: not for those Super Admin set to view only there.
         Gate::define('edit-module', fn (User $user, string $module) => $user->canEdit($module));
-
-        // The pages that both show and change a module keep it view only on the server, whatever the browser sends.
-        Livewire::componentHook(EnforceViewOnly::class);
     }
 }

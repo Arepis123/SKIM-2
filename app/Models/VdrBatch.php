@@ -77,19 +77,25 @@ class VdrBatch extends Model
 
     /**
      * After the CEO's approval: what staff record next at each stage, in a modal on the batch page, or on a page of
-     * its own ("page", a RecordStage stage) when every worker has an entry.
+     * its own ("page", a RecordStage stage) when every worker has an entry. 'text' is the one line shown; 'info' the
+     * points behind it, in an Info tooltip.
      */
     public const NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to FWCMS', 'icon' => 'send', 'page' => 'fwcms',
-            'text' => "Submit it to FWCMS under one of CLAB's quotas, with each worker's FWCMS reference."],
+            'text' => "Submit it to FWCMS under one of CLAB's quotas.",
+            'info' => ["Record each worker's FWCMS reference."]],
         'submitted' => ['action' => 'Record Calling Visa', 'icon' => 'stamp', 'page' => 'calling-visa',
-            'text' => "Once FWCMS approve the Calling Visa, record each worker's CV receipt. If FWCMS reject the batch, record that instead."],
+            'text' => "Record each worker's CV receipt once FWCMS approve the Calling Visa.",
+            'info' => ['If FWCMS reject the batch, record that instead.']],
         'visa_approved' => ['action' => 'Record arrival', 'icon' => 'plane-landing', 'modal' => 'batch-arrival',
-            'text' => 'On the arrival date, record who came. A worker who did not turn up is PTM, and the place stays used.'],
+            'text' => 'On the arrival date, record who came.',
+            'info' => ['A worker who did not turn up is PTM, and the place stays used.']],
         'arrived' => ['action' => 'Hand over', 'icon' => 'handshake', 'modal' => 'batch-handover',
-            'text' => 'Hand the workers over to the contractor. They are added to Labour, and their work permits (PLKS) are applied for.'],
+            'text' => 'Hand the workers over to the contractor.',
+            'info' => ['They are added to Labour, and their work permits (PLKS) are applied for.']],
         'handed_over' => ['action' => 'Record PLKS', 'icon' => 'id-card', 'page' => 'plks',
-            'text' => "Once Immigration issue the work permits (PLKS), record each worker's permit. The batch is then complete."],
+            'text' => "Record each worker's work permit (PLKS) once Immigration issue it.",
+            'info' => ['The batch is then complete.']],
     ];
 
     /** Stages a batch can be closed at: before its workers arrive (in approval, a step returns it first). */
@@ -106,7 +112,8 @@ class VdrBatch extends Model
 
     /** An outsource batch's step before the handover, once its workers arrive (see nextAction()). */
     public const CONTRACT_ACTION = ['action' => 'Generate contract', 'icon' => 'file-text', 'modal' => 'batch-contract',
-        'text' => "Outsource workers go to the contractor on CLAB's contract, usually for a year. Generate it and print it for both parties to sign, then hand the workers over."];
+        'text' => "Generate CLAB's contract and print it for both parties to sign.",
+        'info' => ["Outsource workers go to the contractor on CLAB's contract, usually for a year.", 'Then hand the workers over.']];
 
     /** CLAB branches that receive batches. */
     public const BRANCHES = ['KL' => 'Kuala Lumpur', 'JB' => 'Johor Bahru', 'PG' => 'Pulau Pinang', 'KTN' => 'Kuantan'];
@@ -508,6 +515,14 @@ class VdrBatch extends Model
     }
 
     // ----- Approval chain (HasApprovalChain) -----
+
+    /** Processed by the Operation Assistant: whoever processed it is its person in charge. */
+    protected function stepDone(string $step, User $by): void
+    {
+        if ($step === 'processed') {
+            $this->update(['person_in_charge' => $by->name]);
+        }
+    }
 
     /** Why the draft can't be sent for approval, or null. */
     public function sendProblem(): ?string

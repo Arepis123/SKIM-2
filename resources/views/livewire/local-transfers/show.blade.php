@@ -25,6 +25,7 @@
             {{-- Which transfer this is: visible on every tab --}}
             <div class="identity-line">
                 <flux:text variant="strong">{{ $transfer->reference_no }}</flux:text>
+                <x-tag-dots :tags="$tags" />
                 <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
                 <flux:text variant="strong">{{ $from->name }} → {{ $to->name }}</flux:text>
                 <flux:badge size="sm" :color="$transfer->stageColor()">{{ $transfer->stageLabel() }}</flux:badge>
@@ -43,27 +44,32 @@
 
         {{-- Outsource: generate the contract, then hand over. Normal: hand over. --}}
         @php $needsContract = $editsTransfers && $transfer->canGenerateContract() && ! $transfer->hasContract(); @endphp
-        @if (($editsTransfers && ($transfer->canHandOver() || $transfer->canCancel())) || $transfer->hasContract() || $canMarkDone)
-            <div class="detail-actions">
-                @if ($editsTransfers && $transfer->canCancel())
-                    <flux:button icon="undo-2" wire:click="startCancel">Cancel transfer</flux:button>
-                @endif
-                @if ($myStep)
-                    <flux:button icon="x" wire:click="startReject">Reject</flux:button>
-                    <flux:button variant="primary" icon="check" wire:click="startVerify">Verify</flux:button>
-                @endif
-                @if ($transfer->hasContract())
-                    <flux:button icon="printer" :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
-                @endif
-                @if ($needsContract)
-                    <flux:button variant="primary" icon="file-text" wire:click="startContract">Generate Contract</flux:button>
-                @elseif ($editsTransfers && $transfer->canHandOver())
-                    <flux:button variant="primary" icon="handshake" wire:click="startHandover">Handover</flux:button>
-                @elseif ($canMarkDone)
-                    <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
-                @endif
-            </div>
-        @endif
+        <div class="detail-actions">
+            @if ($editsTransfers && $transfer->canCancel())
+                <flux:button icon="undo-2" wire:click="startCancel">Cancel transfer</flux:button>
+            @endif
+            @if ($myStep)
+                <flux:button icon="x" wire:click="startReject">Reject</flux:button>
+                <flux:button variant="primary" icon="check" wire:click="startVerify">Verify</flux:button>
+            @endif
+            @if ($transfer->hasContract())
+                <flux:button icon="printer" :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
+            @endif
+            @if ($needsContract)
+                <flux:button variant="primary" icon="file-text" wire:click="startContract">Generate Contract</flux:button>
+            @elseif ($editsTransfers && $transfer->canHandOver())
+                <flux:button variant="primary" icon="handshake" wire:click="startHandover">Handover</flux:button>
+            @elseif ($canMarkDone)
+                <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
+            @endif
+
+            <flux:dropdown position="bottom" align="end">
+                <flux:button icon="ellipsis" aria-label="More actions" />
+                <flux:menu>
+                    <x-tag-menu model="tags" :$tags />
+                </flux:menu>
+            </flux:dropdown>
+        </div>
     </div>
 
     {{-- Key figures: how far the transfer has gone --}}
@@ -135,10 +141,28 @@
         @php $holders = \App\Models\User::inPosition('hou_operation', \App\Models\LocalTransfer::MODULE)->orderBy('name')->pluck('name'); @endphp
         <div class="approval-callout">
             <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                :heading="($myStep ? 'Your step: ' : 'Waiting for HOU Operation: ').'verify the transfer (step 1 of 2)'"
-                :text="$myStep
-                    ? 'Check the contractors and the workers, then verify it for the CEO\'s approval, or reject it with the reason.'
-                    : ($holders->isNotEmpty() ? $holders->join(', ', ' or ').' can do this step, and have been notified.' : 'No one holds the HOU Operation position yet.').' The CEO approves it next.'" />
+                :heading="($myStep ? 'Your step: ' : 'Waiting for HOU Operation: ').'verify the transfer (step 1 of 2)'">
+                <flux:callout.text>
+                    @if ($myStep)
+                        Check the contractors and the workers, then verify it.
+                        <x-info about="your step">
+                            <p>The CEO approves it next.</p>
+                            <p>If something is wrong, reject it with the reason.</p>
+                        </x-info>
+                    @elseif ($holders->isNotEmpty())
+                        {{ $holders->join(', ', ' or ') }} can do this step.
+                        <x-info about="this step">
+                            <p>They have been notified. The CEO approves it next.</p>
+                        </x-info>
+                    @else
+                        No one holds the HOU Operation approval step yet.
+                        <x-info about="this step">
+                            <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
+                            <p>The CEO approves it next.</p>
+                        </x-info>
+                    @endif
+                </flux:callout.text>
+            </flux:callout>
         </div>
     @elseif ($houRejected)
         <div class="approval-callout">
@@ -175,7 +199,7 @@
 
         {{-- The two contractors, then the transfer itself --}}
         <flux:tab.panel name="contractors" class="tab-panel">
-            <div class="grid gap-4 lg:grid-cols-2 items-start">
+            <div class="grid gap-4">
                 @foreach (['Sending contractor' => $from, 'Receiving contractor' => $to] as $role => $contractor)
                     <flux:card size="sm" wire:key="contractor-{{ $contractor->id }}">
                         <div class="card-header">

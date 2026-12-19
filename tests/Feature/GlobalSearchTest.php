@@ -245,4 +245,19 @@ class GlobalSearchTest extends TestCase
         $this->actingAs($management)->get(route('labour.workers.edit', $worker))->assertOk();
         $this->get(route('contractors.show', $c))->assertOk()->assertSee('href="'.route('contractors.index').'"', false);
     }
+
+    public function test_the_search_shortcut_follows_the_keyboard(): void
+    {
+        $this->actingAs($this->staff());
+
+        $this->withHeader('User-Agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0 Safari/537.36')
+            ->get(route('home'))
+            ->assertSee('⌘K')->assertSee('keydown.cmd.k.document', false)
+            ->assertDontSee('Ctrl K')->assertDontSee('keydown.ctrl.k', false);
+
+        $this->withHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36')
+            ->get(route('home'))
+            ->assertSee('Ctrl K')->assertSee('keydown.ctrl.k.document', false)
+            ->assertDontSee('⌘K')->assertDontSee('keydown.cmd.k', false);
+    }
 }

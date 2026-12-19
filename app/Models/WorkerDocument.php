@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
  * A document on file for a worker. Every version is kept: a work permit (PLKS) for each year, each
  * passport, and a new photo with every permit renewal. Versions are numbered per type (PLKS-1, PLKS-2…)
  * and stored under a name built from the passport no., e.g. E2087904-PLKS-2.pdf.
+ * Staff delete only what they uploaded; a Super Admin deletes any (canBeDeletedBy).
  */
 class WorkerDocument extends Model
 {
@@ -56,6 +57,18 @@ class WorkerDocument extends Model
         return $this->belongsTo(Worker::class);
     }
 
+    /** Who uploaded it; null for one from before uploads were linked to users, or whose user is gone. */
+    public function uploader(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'uploaded_by_id');
+    }
+
+    /** Staff who edit Labour delete only their own uploads; a Super Admin deletes any. */
+    public function canBeDeletedBy(User $user): bool
+    {
+        return $user->isSuperAdmin() || ($user->canEdit('labour') && $this->uploaded_by_id === $user->id);
+    }
+
     /** The police report this document links to: one file shared by every worker named in it. */
     public function policeReport(): BelongsTo
     {
@@ -84,6 +97,15 @@ class WorkerDocument extends Model
         return in_array(strtolower(pathinfo($this->file_name, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png', 'webp'], true);
     }
 
+    /** Files that open in the browser (View), by extension, with the type they are sent as. Others are only downloaded. */
+    public const VIEWABLE_TYPES = ['pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'];
+
+    /** The type to send the file as when viewed, or null when it only downloads. */
+    public function viewableType(): ?string
+    {
+        return self::VIEWABLE_TYPES[strtolower(pathinfo($this->file_name, PATHINFO_EXTENSION))] ?? null;
+    }
+
     public function sizeForHumans(): string
     {
         return $this->size >= 1048576
@@ -97,7 +119,7 @@ class WorkerDocument extends Model
     }
 
     /** Store a file as the worker's next version of its type, named like E2087904-PLKS-2.pdf. */
-    public static function store(Worker $worker, UploadedFile $file, string $type, string $by, ?string $fileNo = null, ?string $description = null): self
+    public static function store(Worker $worker, UploadedFile $file, string $type, User $by, ?string $fileNo = null, ?string $description = null): self
     {
         $sequence = self::nextSequence($worker, $type);
         $name = self::storedName($worker, $type, $sequence, $file->getClientOriginalExtension() ?: (string) $file->extension());
@@ -111,7 +133,8 @@ class WorkerDocument extends Model
             'description' => trim((string) $description) ?: null,
             'size' => $file->getSize(),
             'path' => $file->storeAs("worker-documents/{$worker->id}", $name),
-            'uploaded_by' => $by,
+            'uploaded_by' => $by->name,
+            'uploaded_by_id' => $by->id,
             'uploaded_at' => now(),
         ]);
     }

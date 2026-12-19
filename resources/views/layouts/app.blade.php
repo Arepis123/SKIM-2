@@ -9,6 +9,8 @@
         $boxMenu = auth()->user()->usesBoxMenu();
         // Sidebar groups the user closed on this device (resources/js/sidebar-groups.js), kept closed on every page.
         $closedGroups = explode(',', (string) request()->cookie('skim_sidebar_closed'));
+        // Search shortcut: ⌘K on Apple keyboards (Mac, iPad, iPhone), Ctrl K on Windows and Linux.
+        $appleKeyboard = str_contains((string) request()->userAgent(), 'Mac OS X');
     @endphp
 
     @unless ($boxMenu)
@@ -56,9 +58,9 @@
             <flux:sidebar.toggle class="mobile-only" icon="menu" icon:variant="outline" size="sm" inset="left" />
         @endif
 
-        {{-- Pro: command palette, opens with ⌘K --}}
-        <flux:modal.trigger name="search" shortcut="cmd.k">
-            <flux:input as="button" class="header-search" icon="search" icon:variant="outline" placeholder="Search passport, company, CLAB ID..." size="sm" kbd="⌘K" />
+        {{-- Pro: command palette, opens with ⌘K (Ctrl K on Windows) --}}
+        <flux:modal.trigger name="search" :shortcut="$appleKeyboard ? 'cmd.k' : 'ctrl.k'">
+            <flux:input as="button" class="header-search" icon="search" icon:variant="outline" placeholder="Search passport, company, CLAB ID..." size="sm" :kbd="$appleKeyboard ? '⌘K' : 'Ctrl K'" />
         </flux:modal.trigger>
 
         @unless ($boxMenu)
@@ -129,7 +131,7 @@
         </div>
     </flux:header>
 
-    {{-- ⌘K: contractors, labours, applications, actions and menus --}}
+    {{-- ⌘K / Ctrl K: contractors, labours, applications, actions and menus --}}
     <flux:modal name="search" variant="bare" class="search-modal">
         <livewire:global-search />
     </flux:modal>

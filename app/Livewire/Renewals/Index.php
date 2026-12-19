@@ -3,9 +3,13 @@
 namespace App\Livewire\Renewals;
 
 use App\Livewire\Concerns\SavesViews;
+use App\Livewire\Concerns\TagsListRows;
 use App\Models\PermitRenewal;
+use App\Models\Tag;
 use Flux\Flux;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -23,13 +27,14 @@ use Livewire\WithPagination;
 class Index extends Component
 {
     use SavesViews;
+    use TagsListRows;
     use WithPagination;
 
     private const SORTABLE = [
         'workorder_no' => 'permit_renewals.id', 'contractor' => 'contractors.name', 'submitted_at' => 'permit_renewals.submitted_at',
     ];
 
-    private const FILTERS = ['search', 'stage', 'followUp', 'waiting'];
+    private const FILTERS = ['search', 'stage', 'tag', 'followUp', 'waiting'];
 
     #[Url(except: '')]
     public string $search = '';
@@ -102,7 +107,7 @@ class Index extends Component
 
     public function hasFilters(): bool
     {
-        return trim($this->search) !== '' || isset(PermitRenewal::STAGES[$this->stage]) || isset(PermitRenewal::FOLLOW_UPS[$this->followUp]) || $this->waiting;
+        return trim($this->search) !== '' || isset(PermitRenewal::STAGES[$this->stage]) || isset(Tag::COLORS[$this->tag]) || isset(PermitRenewal::FOLLOW_UPS[$this->followUp]) || $this->waiting;
     }
 
     /** The callout's button: only the renewals waiting for you. */
@@ -122,7 +127,18 @@ class Index extends Component
 
     /** By workorder no., eCLAB no., contractor (name or CLAB ID), or a worker's name or passport no. */
     #[Computed]
-    public function renewals()
+    public function renewals(): LengthAwarePaginator
+    {
+        return $this->filteredRecords()->paginate(10);
+    }
+
+    protected function shownRecords(): LengthAwarePaginator
+    {
+        return $this->renewals;
+    }
+
+    /** Every renewal the search and filters leave, in the list's order. */
+    protected function filteredRecords(): Builder
     {
         $column = self::SORTABLE[$this->sortBy] ?? 'permit_renewals.submitted_at';
         $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
@@ -133,29 +149,32 @@ class Index extends Component
             ->select('permit_renewals.*')
             ->join('contractors', 'contractors.id', '=', 'permit_renewals.contractor_id')
             ->with('contractor')
+            ->withCount(['workers as held_count' => fn ($w) => $w->where('stage', 'approved')->whereNotNull('hold_reason')])
             ->when($term !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('permit_renewals.workorder_no', 'like', $like)
                 ->orWhere('permit_renewals.eclab_no', 'like', $like)
                 ->orWhere('contractors.name', 'like', $like)
                 ->orWhere('contractors.clab_id', 'like', $like)
                 ->orWhereHas('workers', fn ($w) => $w->where('name', 'like', $like)->orWhere('passport_no', 'like', $like)->orWhere('new_passport_no', 'like', $like))))
-            ->when(isset(PermitRenewal::STAGES[$this->stage]), fn ($q) => $q->where('permit_renewals.status', $this->stage))
+            ->when(isset(PermitRenewal::STAGES[$this->stage]), fn ($q) => $q->atStage($this->stage))
+            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
             ->when(isset(PermitRenewal::FOLLOW_UPS[$this->followUp]), fn ($q) => $q->followUp($this->followUp))
             ->when($this->waiting, fn ($q) => $q->waitingFor(auth()->user()))
             ->orderBy($column, $direction)
-            ->orderByDesc('permit_renewals.id')
-            ->paginate(10);
+            ->orderByDesc('permit_renewals.id');
     }
 
-    /** @return array<string, int> renewals at each stage (for the stage filter) */
+    /** @return array<string, int> renewals at each stage (for the stage filter): after the approval, any worker's stage */
     #[Computed]
     public function stageCounts(): array
     {
-        return PermitRenewal::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
+        return PermitRenewal::stageCounts();
     }
 
     public function render()
     {
+        $this->fillRowTags();
+
         return view('livewire.renewals.index');
     }
 }

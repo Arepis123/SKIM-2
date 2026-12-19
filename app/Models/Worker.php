@@ -40,10 +40,14 @@ class Worker extends Model
         return $substatus === $this->substatus ? "Already {$substatus}." : null;
     }
 
-    /** Record the change in the worker's status history and apply it (status follows the substatus). */
-    public function changeSubstatus(string $substatus, string $reason, string $by): void
+    /**
+     * Record the change in the worker's status history and apply it. The status follows the substatus, unless $status
+     * is given (in a renewal, a worker is Renewal In-Progress as Active or Inactive as they were). A worker who stops
+     * working leaves any outsource contract they were on, unless $keepContract (away on leave: they're coming back).
+     */
+    public function changeSubstatus(string $substatus, string $reason, string $by, bool $keepContract = false, ?string $status = null): void
     {
-        $status = self::statusForSubstatus($substatus);
+        $status ??= self::statusForSubstatus($substatus);
 
         $this->statusChanges()->create([
             'from_status' => $this->status,
@@ -57,8 +61,7 @@ class Worker extends Model
 
         $this->update(['status' => $status, 'substatus' => $substatus]);
 
-        // A worker who stops working leaves any outsource contract they were on.
-        if ($status === 'inactive') {
+        if ($status === 'inactive' && ! $keepContract) {
             WorkerContract::endFor($this, today(), "No longer working: {$substatus}.");
         }
     }
@@ -71,6 +74,12 @@ class Worker extends Model
     public function leaveApplications(): HasMany
     {
         return $this->hasMany(LeaveApplication::class)->latest('leave_from');
+    }
+
+    /** The leave the worker is away on: approved, started and not recorded as back, even past its return date. */
+    public function currentLeave(): ?LeaveApplication
+    {
+        return $this->leaveApplications->first(fn (LeaveApplication $leave) => in_array($leave->status(), ['on_leave', 'overdue'], true));
     }
 
     /**
@@ -87,6 +96,18 @@ class Worker extends Model
     ];
 
     public const GENDERS = ['male' => 'Male', 'female' => 'Female'];
+
+    /**
+     * A work permit (PLKS) lasts a year. A renewal runs from the last permit's expiry, so one renewed early can end up
+     * to about 15 months from today (legacy: 99.9% of renewals since 2024 add one year exactly, most applied for up to
+     * 3 months early); a permit that has lapsed, or a first one, runs from when it is issued.
+     */
+    public static function latestPermitExpiry(?CarbonInterface $lastPermit, ?CarbonInterface $issuedOn = null): CarbonInterface
+    {
+        $from = $issuedOn ?? today();
+
+        return ($lastPermit?->gt($from) ? $lastPermit : $from)->copy()->addYearNoOverflow();
+    }
 
     /** The most years a foreign worker may work in Malaysia, counted from the entry date (Normal and Outsource alike). */
     public const MAX_YEARS_IN_MALAYSIA = 13;
@@ -141,7 +162,6 @@ class Worker extends Model
             'cv_expires_at' => 'date',
             'cv_fee_paid_at' => 'date',
             'salary' => 'decimal:2',
-            'biometric_registered' => 'boolean',
             'jtk_submitted' => 'boolean',
         ];
     }
@@ -208,10 +228,10 @@ class Worker extends Model
 
         return [
             'green_card' => ['label' => 'CIDB Green Card', 'ok' => $greenCard[0], 'note' => $greenCard[1]],
-            'biometric' => ['label' => 'Biometric', 'ok' => $this->biometric_registered, 'note' => $this->biometric_registered ? 'Registered' : 'Not registered'],
             'skk' => ['label' => 'Skill certificate (SKK)', 'ok' => (bool) $this->scc_ref_no, 'note' => $this->scc_ref_no ? 'Accredited' : 'Not accredited'],
             'bank' => ['label' => 'Bank account', 'ok' => (bool) $this->bank_account_no, 'note' => $this->bank_account_no ? $this->bank_name : 'Not registered'],
             'socso' => ['label' => 'SOCSO', 'ok' => (bool) $this->socso_no, 'note' => $this->socso_no ? 'Registered' : 'Not registered'],
+            'epf' => ['label' => 'EPF', 'ok' => (bool) $this->kwsp_no, 'note' => $this->kwsp_no ? 'Registered' : 'Not registered'],
         ];
     }
 

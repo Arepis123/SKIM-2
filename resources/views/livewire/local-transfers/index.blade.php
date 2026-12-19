@@ -21,7 +21,7 @@
     {{-- Outsourced workers CLAB must get back: contracts ending within 60 days, or already ended --}}
     @if ($dueBack = $this->dueBackCounts['total'])
         @php $overdueBack = $this->dueBackCounts['overdue']; @endphp
-        <flux:callout :color="$overdueBack ? 'red' : 'amber'" icon="undo-2">
+        <flux:callout :color="$overdueBack ? 'red' : 'amber'" icon="undo-2" inline>
             <flux:callout.heading>
                 {{ $dueBack }} outsource {{ str('transfer')->plural($dueBack) }} due back to CLAB{{ $overdueBack ? ', '.$overdueBack.' overdue' : '' }}
             </flux:callout.heading>

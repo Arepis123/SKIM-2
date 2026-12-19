@@ -32,7 +32,7 @@ class ActivityLogSeeder extends Seeder
             [$by('aida.kamaruddin@example.com') + $about($workers[0]), 'updated', ['permit_expires_at' => [today()->addMonths(2)->toDateString(), today()->addMonths(14)->toDateString()]], $day(13, 9)],
             [$by('aida.kamaruddin@example.com') + $about($workers[1]), 'updated', ['status' => ['active', 'inactive'], 'substatus' => [null, 'Runaway']], $day(12, 11)],
             [$by('aida.kamaruddin@example.com'), 'exported', 'Workers list: 120 workers (CSV)', $day(11, 15)],
-            [$by('chong.meiling@example.com') + $about($contractors[0]), 'updated', ['phone' => ['0123456789', '0129876543']], $day(10, 10)],
+            [$by('chong.meiling@example.com') + $about($contractors[0]), 'updated', ['phone' => ['+60123456789', '+60129876543']], $day(10, 10)],
             [$by('chong.meiling@example.com') + $about($workers[2]), 'downloaded', 'Document: PLKS.pdf', $day(9, 14)],
             [$by('lim.siewpeng@example.com') + ($transfer ? $about($transfer) : []), 'updated', ['approval_step' => ['hou_verified', 'ceo_approved']], $day(8, 9)],
             [['user_id' => null, 'user_name' => ActivityLog::SKIM] + $about($contractors[1]), 'updated', ['status' => ['active', 'suspended']], $day(7, 0)],

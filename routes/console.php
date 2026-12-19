@@ -14,6 +14,9 @@ Artisan::command('inspire', function () {
 // Users whose access end date has passed are deactivated (Super Admin > Users).
 Schedule::command('skim:end-access')->dailyAt('00:05');
 
+// Workers whose approved leave has started are set to Leave With Notice until they're back.
+Schedule::command('skim:mark-workers-on-leave')->dailyAt('00:10');
+
 // CLAB rule: expired worker permits without an update suspend the contractor.
 Schedule::command('skim:suspend-expired-permits')->dailyAt('00:30');
 
