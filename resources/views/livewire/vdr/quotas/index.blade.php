@@ -12,7 +12,7 @@
         </div>
 
         @can('edit-module', 'vdr')
-            <flux:button variant="primary" icon="plus" :href="route('vdr.quotas.create')" wire:navigate>New CLAB quota</flux:button>
+            <flux:button variant="primary" :href="route('vdr.quotas.create')" wire:navigate>New CLAB quota</flux:button>
         @endcan
     </div>
 
@@ -68,7 +68,7 @@
             <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
     </div>
@@ -177,7 +177,7 @@
                                 @elseif ($kind === 'clab')
                                     <flux:text>Add CLAB's quota approvals from KDN to submit batches to FWCMS under them.</flux:text>
                                     @can('edit-module', 'vdr')
-                                        <flux:button size="sm" icon="plus" :href="route('vdr.quotas.create')" wire:navigate>New CLAB quota</flux:button>
+                                        <flux:button size="sm" :href="route('vdr.quotas.create')" wire:navigate>New CLAB quota</flux:button>
                                     @endcan
                                 @else
                                     <flux:text>A contractor's quota and its 446 approval are added with a new workorder.</flux:text>

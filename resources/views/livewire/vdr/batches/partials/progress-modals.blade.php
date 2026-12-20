@@ -14,9 +14,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="danger" icon="circle-x">Record rejection</flux:button>
+                <flux:button type="submit" variant="danger">Record rejection</flux:button>
             </div>
         </form>
     @endif
@@ -53,9 +53,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="plane-landing">
+                <flux:button type="submit" variant="primary">
                     Record arrival: {{ $batch->workers->count() - count($ptmIds) }} of {{ $batch->workers->count() }} came
                 </flux:button>
             </div>
@@ -81,7 +81,7 @@
             {{-- Usually 12 months; now and then shorter --}}
             <flux:select wire:model.live="contractMonths" label="Contract length">
                 @foreach (range(\App\Support\OutsourceContract::MAX_MONTHS, 1) as $months)
-                    <flux:select.option :value="$months">{{ $months }} {{ str('month')->plural($months) }}{{ $months === \App\Support\OutsourceContract::MONTHS ? ' (usual)' : '' }}</flux:select.option>
+                    <flux:select.option :value="$months">{{ $months }} {{ str('month')->plural($months) }}</flux:select.option>
                 @endforeach
             </flux:select>
 
@@ -97,9 +97,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="file-text">Generate contract</flux:button>
+                <flux:button type="submit" variant="primary">Generate contract</flux:button>
             </div>
         </form>
     @endif
@@ -125,15 +125,15 @@
 
             @if ($batch->hasContract() && $actionDate)
                 @php $handoverOn = \Illuminate\Support\Carbon::parse($actionDate); @endphp
-                <flux:callout icon="file-text" color="sky" :heading="'Contract '.$batch->contract_no.': '.$handoverOn->format('d M Y').' to '.\App\Support\OutsourceContract::end($handoverOn, $batch->contractMonths())->format('d M Y')"
+                <flux:callout icon="file-text" color="sky" :heading="'Contract: '.$handoverOn->format('d M Y').' to '.\App\Support\OutsourceContract::end($handoverOn, $batch->contractMonths())->format('d M Y')"
                     :text="'The '.$batch->contractPeriodLabel().' runs from the handover date. The workers are due back with CLAB when it ends.'" />
             @endif
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="handshake">Hand over</flux:button>
+                <flux:button type="submit" variant="primary">Hand over</flux:button>
             </div>
         </form>
     @endif
@@ -153,9 +153,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="danger" icon="archive">Close batch</flux:button>
+                <flux:button type="submit" variant="danger">Close batch</flux:button>
             </div>
         </form>
     @endif

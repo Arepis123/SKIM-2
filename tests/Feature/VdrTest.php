@@ -17,7 +17,6 @@ use App\Livewire\Vdr\Workorders\Index;
 use App\Livewire\Vdr\Workorders\Show as WorkorderShow;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
-use App\Models\LocalTransfer;
 use App\Models\Recruiter;
 use App\Models\Tag;
 use App\Models\User;
@@ -423,11 +422,6 @@ class VdrTest extends TestCase
             'arrived_at' => today()->subDays(3),
         ]);
         $batch->workers()->where('name', 'Dedi Riyadi')->update(['is_ptm' => true]);
-        // Contract numbers run on from the local transfers' contracts
-        LocalTransfer::create([
-            'from_contractor_id' => $this->contractor('Tiang Utama Bhd.')->id, 'to_contractor_id' => $contractor->id, 'reference_no' => 'LT-2612-00001',
-            'workers_count' => 1, 'worker_type' => 'outsource', 'status' => 'approved', 'submitted_at' => today(), 'contract_no' => 'OSC-'.now()->format('ym').'-00003',
-        ]);
 
         // The contract comes before the handover
         Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch])->set('actionDate', today()->toDateString())->call('handOver')->assertStatus(400);
@@ -439,10 +433,10 @@ class VdrTest extends TestCase
             ->set('actionDate', today()->addDays(2)->toDateString())->set('contractMonths', '13')->call('generateContract')->assertHasErrors(['contractMonths' => 'max'])
             ->set('contractMonths', '12')->call('generateContract')->assertHasNoErrors();
         $batch->refresh();
-        $this->assertSame(['OSC-'.now()->format('ym').'-00004', today()->addDays(2)->toDateString(), today()->addDays(2)->addYear()->subDay()->toDateString()],
-            [$batch->contract_no, $batch->contract_starts_at->toDateString(), $batch->contract_ends_at->toDateString()]);
+        $this->assertSame([today()->addDays(2)->toDateString(), today()->addDays(2)->addYear()->subDay()->toDateString()],
+            [$batch->contract_starts_at->toDateString(), $batch->contract_ends_at->toDateString()]);
         $this->get(route('vdr.batches.letter', [$batch, 'contract']))->assertOk()
-            ->assertSee([$batch->contract_no, 'Mmiit Resources', 'Agus Alwi', 'Budi Santoso', 'The dates are planned'])->assertDontSee('Dedi Riyadi');
+            ->assertSee(['Contract for the placement of outsourced workers', 'Mmiit Resources', 'Agus Alwi', 'Budi Santoso', 'The dates are planned'])->assertDontSee('Dedi Riyadi');
 
         // The handover date starts the year; the workers join Labour as outsource workers on the contract
         $page->assertSee('Next: Hand over')->call('startProgress')->call('handOver')->assertHasNoErrors();
@@ -451,12 +445,12 @@ class VdrTest extends TestCase
         $this->assertSame([today()->toDateString(), $end->toDateString()], [$batch->contract_starts_at->toDateString(), $batch->contract_ends_at->toDateString()]);
         $labour = Worker::where('contractor_id', $contractor->id)->orderBy('name')->get();
         $this->assertSame([['outsource', $end->toDateString()], ['outsource', $end->toDateString()]], $labour->map(fn ($worker) => [$worker->type, $worker->contract_expires_at->toDateString()])->all());
-        $this->assertStringContainsString("On contract {$batch->contract_no}, due back with CLAB by {$end->format('d M Y')}.", $batch->logs()->latest('id')->first()->remarks);
+        $this->assertStringContainsString("On contract for 1 year, due back with CLAB by {$end->format('d M Y')}.", $batch->logs()->latest('id')->first()->remarks);
         // Each worker has their own contract row, as e-Salary reads it
         $this->assertSame(
-            $labour->map(fn ($worker) => [$worker->id, $contractor->id, $batch->contract_no, 12, today()->toDateString(), $end->toDateString()])->all(),
+            $labour->map(fn ($worker) => [$worker->id, $contractor->id, 12, today()->toDateString(), $end->toDateString()])->all(),
             WorkerContract::where('vdr_batch_id', $batch->id)->orderBy('worker_id')->get()
-                ->map(fn ($contract) => [$contract->worker_id, $contract->contractor_id, $contract->contract_no, $contract->period_months, $contract->starts_at->toDateString(), $contract->ends_at->toDateString()])->all());
+                ->map(fn ($contract) => [$contract->worker_id, $contract->contractor_id, $contract->period_months, $contract->starts_at->toDateString(), $contract->ends_at->toDateString()])->all());
 
         // Within 60 days of the end: due back to CLAB, on the batch, All VDRs, Home and the worker's page
         $this->travel(11)->months();
@@ -466,7 +460,7 @@ class VdrTest extends TestCase
         Livewire::withQueryParams(['due_back' => 1])->test(Index::class)->assertSee(['Due back to CLAB', 'Mmiit Resources']);
         $this->assertContains('1 VDR batch due back to CLAB', array_column(MenuAlerts::summary($staff), 'label'));
         Livewire::test(WorkerDetails::class, ['worker' => $labour[0]])->set('tab', 'employment')
-            ->assertSee(['Due back to CLAB', $end->format('d M Y'), 'Outsource contracts', $batch->contract_no, 'VDR batch '.$batch->batch_no, 'Current']);
+            ->assertSee(['Due back to CLAB', $end->format('d M Y'), 'Outsource contracts', 'VDR batch '.$batch->batch_no, 'Current']);
 
         // Once none of its workers is still with the contractor, nothing is due back
         Worker::whereKey($labour->modelKeys())->update(['status' => 'inactive']);
@@ -625,10 +619,17 @@ class VdrTest extends TestCase
         $batch = $this->batch($workorder, [$this->biodata('Budi Santoso')], 'handed_over');
         $staff = $this->staff();
 
+        // Not to follow up unless switched on: a plain remark, nothing to mark done
         $page = Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch])
             ->call('startLog')->call('addLog')->assertHasErrors('logRemarks')
-            ->set('logRemarks', '2 worker cards not handed over yet.')->call('addLog')->assertHasNoErrors();
-        $note = $batch->logs()->sole();
+            ->set('logRemarks', 'Called the contractor.')->call('addLog')->assertHasNoErrors();
+        $remark = $batch->logs()->sole();
+        $this->assertSame(['remark', false], [$remark->kind, $remark->isOpen()]);
+        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch])->call('startComplete', $remark->id)->assertStatus(400);
+
+        $page->call('startLog')->assertSet('logFollowUp', false)
+            ->set('logRemarks', '2 worker cards not handed over yet.')->set('logFollowUp', true)->call('addLog')->assertHasNoErrors();
+        $note = $batch->logs()->where('remarks', '2 worker cards not handed over yet.')->sole();
         $this->assertTrue($note->isOpen());
 
         // The workorder keeps its own log: a batch's notes are not on it, nor can they be marked done from it

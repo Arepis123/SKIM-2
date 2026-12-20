@@ -410,8 +410,8 @@ class LocalTransferTest extends TestCase
         $page->set('contractStart', today()->addDays(10)->toDateString())->call('generateContract')->assertHasNoErrors();
 
         $transfer->refresh();
-        $this->assertSame(['OSC-'.now()->format('ym').'-00001', today()->addDays(10)->toDateString(), today()->addDays(10)->addYear()->subDay()->toDateString(), 'Faizal'],
-            [$transfer->contract_no, $transfer->contract_starts_at->toDateString(), $transfer->contract_ends_at->toDateString(), $transfer->contract_generated_by]);
+        $this->assertSame([today()->addDays(10)->toDateString(), today()->addDays(10)->addYear()->subDay()->toDateString(), 'Faizal'],
+            [$transfer->contract_starts_at->toDateString(), $transfer->contract_ends_at->toDateString(), $transfer->contract_generated_by]);
         $this->assertSame('Hand over the workers.', $request->fresh()->nextStep());
 
         // The year runs from the handover, not the planned start; the worker's contract expiry follows it.
@@ -427,7 +427,7 @@ class LocalTransferTest extends TestCase
     private function onContract(Worker $worker, Contractor $contractor, int $monthsAgo = 6): WorkerContract
     {
         return WorkerContract::create([
-            'contract_no' => 'OSC-2606-00001', 'contractor_id' => $contractor->id, 'worker_id' => $worker->id, 'period_months' => 12,
+            'contractor_id' => $contractor->id, 'worker_id' => $worker->id, 'period_months' => 12,
             'starts_at' => today()->subMonths($monthsAgo), 'ends_at' => today()->subMonths($monthsAgo)->addYear()->subDay(),
         ]);
     }
@@ -532,8 +532,8 @@ class LocalTransferTest extends TestCase
         $page->call('startHandover')->call('handOver')->assertHasNoErrors();
         $this->assertSame([today()->toDateString(), "Transferred to Mega Bina Sdn. Bhd. by {$transfer->reference_no}."], [$before->fresh()->ended_at->toDateString(), $before->fresh()->end_reason]);
         $now = $ram->contracts()->first();
-        $this->assertSame([$mega->id, $transfer->fresh()->contract_no, $transfer->id, 6, today()->toDateString(), $end, null, 'Faizal'],
-            [$now->contractor_id, $now->contract_no, $now->local_transfer_id, $now->period_months, $now->starts_at->toDateString(), $now->ends_at->toDateString(), $now->ended_at, $now->created_by]);
+        $this->assertSame([$mega->id, $transfer->id, 6, today()->toDateString(), $end, null, 'Faizal'],
+            [$now->contractor_id, $now->local_transfer_id, $now->period_months, $now->starts_at->toDateString(), $now->ends_at->toDateString(), $now->ended_at, $now->created_by]);
         Livewire::test(WorkerDetails::class, ['worker' => $ram])->set('tab', 'employment')
             ->assertSee(['Outsource contracts', 'Current', '6 months', 'Ended early', 'Transferred to Mega Bina Sdn. Bhd.']);
     }
@@ -578,7 +578,8 @@ class LocalTransferTest extends TestCase
 
         $transfer->generateContract(today(), 'Aida');
         $this->actingAs($staff)->get(route('local-transfers.contract', $transfer))->assertOk()
-            ->assertSee([$transfer->contract_no, 'Mega Bina Sdn. Bhd.', 'Ram Bahadur Rai', today()->addYear()->subDay()->format('d F Y')]);
+            ->assertSee(['Contract for '.$transfer->reference_no, 'Mega Bina Sdn. Bhd.', 'Ram Bahadur Rai', today()->addYear()->subDay()->format('d F Y')])
+            ->assertDontSee('Contract no.');
         $this->actingAs($this->management())->get(route('local-transfers.contract', $transfer))->assertForbidden();
     }
 
@@ -587,7 +588,7 @@ class LocalTransferTest extends TestCase
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
         $placed = fn (string $name, int $endsInDays, array $worker = []) => $this->transfer($bina, $mega, [$this->worker($mega, $name, ['type' => 'outsource'] + $worker)], 'completed', 400, [
-            'worker_type' => 'outsource', 'completed_at' => today()->addDays($endsInDays)->subYear(), 'contract_no' => 'OSC-'.$name,
+            'worker_type' => 'outsource', 'completed_at' => today()->addDays($endsInDays)->subYear(), 'contract_generated_at' => today()->addDays($endsInDays)->subYear(),
             'contract_starts_at' => today()->addDays($endsInDays)->subYear(), 'contract_ends_at' => today()->addDays($endsInDays),
         ]);
         $soon = $placed('Ram Bahadur Rai', 20);

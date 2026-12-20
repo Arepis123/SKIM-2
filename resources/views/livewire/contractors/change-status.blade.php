@@ -51,7 +51,7 @@
                         </flux:select>
 
                         @if ($historySearch !== '' || $historyStatus !== '')
-                            <flux:button variant="filled" icon="x" wire:click="clearHistoryFilters">Clear filters</flux:button>
+                            <flux:button variant="filled" wire:click="clearHistoryFilters">Clear filters</flux:button>
                         @endif
                     </div>
                 </div>
@@ -225,7 +225,7 @@
                             @enderror
 
                             <div class="flex justify-end">
-                                <flux:button type="submit" variant="primary" icon:trailing="chevron-right">
+                                <flux:button type="submit" variant="primary">
                                     Review {{ count($selected) ?: '' }} {{ Str::plural('change', count($selected) ?: 2) }}
                                 </flux:button>
                             </div>
@@ -246,7 +246,7 @@
                                     </flux:text>
                                 </div>
 
-                                <flux:button size="sm" icon="download" wire:click="downloadTemplate">Download template</flux:button>
+                                <flux:button size="sm" wire:click="downloadTemplate">Download template</flux:button>
                             </div>
 
                             <flux:file-upload wire:model="file" accept=".csv,.xlsx">
@@ -266,7 +266,7 @@
                             @enderror
 
                             <div class="flex justify-end">
-                                <flux:button type="submit" variant="primary" icon:trailing="chevron-right" :disabled="! $file">Review changes</flux:button>
+                                <flux:button type="submit" variant="primary" :disabled="! $file">Review changes</flux:button>
                             </div>
                         </form>
                     </flux:card>
@@ -302,11 +302,11 @@
 
                 <div class="flex items-center gap-2">
                     @if ($applied)
-                        <flux:button size="sm" variant="primary" icon="refresh-cw" wire:click="startOver">Start another change</flux:button>
+                        <flux:button size="sm" variant="primary" wire:click="startOver">Start another change</flux:button>
                     @else
-                        <flux:button size="sm" icon="arrow-left" wire:click="startOver">Back</flux:button>
+                        <flux:button size="sm" wire:click="startOver">Back</flux:button>
                         <flux:modal.trigger name="confirm-apply">
-                            <flux:button size="sm" variant="primary" icon="check" :disabled="! $ready">Apply {{ $ready }} {{ Str::plural('change', $ready) }}</flux:button>
+                            <flux:button size="sm" variant="primary" :disabled="! $ready">Apply {{ $ready }} {{ Str::plural('change', $ready) }}</flux:button>
                         </flux:modal.trigger>
                     @endif
                 </div>
@@ -377,7 +377,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button variant="primary" wire:click="applyChanges">Apply changes</flux:button>
                 </div>

@@ -339,6 +339,8 @@ class User extends Authenticatable
         return DB::table('approval_requests')->where('requested_by', $this->id)->orWhere('decided_by', $this->id)->exists()
             || DB::table('vdr_approval_steps')->where('user_id', $this->id)->exists()
             || DB::table('permit_renewal_approval_steps')->where('user_id', $this->id)->exists()
+            || DB::table('outsource_renewal_approval_steps')->where('user_id', $this->id)->exists()
+            || DB::table('payment_request_approval_steps')->where('user_id', $this->id)->exists()
             || DB::table('local_transfers')->where('requested_by_id', $this->id)->orWhere('hou_user_id', $this->id)->exists();
     }
 

@@ -46,21 +46,21 @@
         @php $needsContract = $editsTransfers && $transfer->canGenerateContract() && ! $transfer->hasContract(); @endphp
         <div class="detail-actions">
             @if ($editsTransfers && $transfer->canCancel())
-                <flux:button icon="undo-2" wire:click="startCancel">Cancel transfer</flux:button>
+                <flux:button wire:click="startCancel">Cancel transfer</flux:button>
             @endif
             @if ($myStep)
-                <flux:button icon="x" wire:click="startReject">Reject</flux:button>
-                <flux:button variant="primary" icon="check" wire:click="startVerify">Verify</flux:button>
+                <flux:button wire:click="startReject">Reject</flux:button>
+                <flux:button variant="primary" wire:click="startVerify">Verify</flux:button>
             @endif
             @if ($transfer->hasContract())
-                <flux:button icon="printer" :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
+                <flux:button :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
             @endif
             @if ($needsContract)
-                <flux:button variant="primary" icon="file-text" wire:click="startContract">Generate Contract</flux:button>
+                <flux:button variant="primary" wire:click="startContract">Generate Contract</flux:button>
             @elseif ($editsTransfers && $transfer->canHandOver())
-                <flux:button variant="primary" icon="handshake" wire:click="startHandover">Handover</flux:button>
+                <flux:button variant="primary" wire:click="startHandover">Handover</flux:button>
             @elseif ($canMarkDone)
-                <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
+                <flux:button variant="primary" wire:click="startMarkDone">Mark as done</flux:button>
             @endif
 
             <flux:dropdown position="bottom" align="end">
@@ -99,7 +99,7 @@
             $days = $contractEnd ? (int) abs(today()->diffInDays($contractEnd)) : 0;
             $inDays = $days.' '.str('day')->plural($days);
             [$moved, $movedNote] = match (true) {
-                $transfer->returnDueAt() !== null => [$contractEnd->format('d M Y'), $returnTone === 'overdue' ? 'Overdue by '.$inDays : 'In '.$inDays.' · '.$transfer->contract_no],
+                $transfer->returnDueAt() !== null => [$contractEnd->format('d M Y'), $returnTone === 'overdue' ? 'Overdue by '.$inDays : 'In '.$inDays],
                 $transfer->status === 'completed' => [$contractEnd?->format('d M Y') ?? '—', 'Workers no longer on the contract'],
                 $transfer->status === 'approved' && $transfer->hasContract() => [$contractEnd->format('d M Y'), 'If handed over on '.$transfer->contract_starts_at->format('d M Y')],
                 $transfer->status === 'approved' => ['—', 'Generate the contract first'],
@@ -127,66 +127,68 @@
         </x-stat>
     </flux:card>
 
-    {{-- Where it stands, while there is something to act on or explain. Staff can close it for this visit. --}}
-    @if ($transfer->status === 'cancelled')
-        <div class="approval-callout" x-data="{ open: true }" x-show="open">
-            <flux:callout icon="undo-2" :heading="'Cancelled by '.$transfer->cancelled_by.' on '.$transfer->cancelled_at->format('d M Y')" :text="'Reason: '.$transfer->cancel_reason">
-                <x-slot name="controls">
-                    <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
-                </x-slot>
-            </flux:callout>
-        </div>
-    @elseif ($transfer->isWaitingForHou())
-        {{-- HOU Operation's step, then the CEO's --}}
-        @php $holders = \App\Models\User::inPosition('hou_operation', \App\Models\LocalTransfer::MODULE)->orderBy('name')->pluck('name'); @endphp
-        <div class="approval-callout">
-            <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                :heading="($myStep ? 'Your step: ' : 'Waiting for HOU Operation: ').'verify the transfer (step 1 of 2)'">
-                <flux:callout.text>
-                    @if ($myStep)
-                        Check the contractors and the workers, then verify it.
-                        <x-info about="your step">
-                            <p>The CEO approves it next.</p>
-                            <p>If something is wrong, reject it with the reason.</p>
-                        </x-info>
-                    @elseif ($holders->isNotEmpty())
-                        {{ $holders->join(', ', ' or ') }} can do this step.
-                        <x-info about="this step">
-                            <p>They have been notified. The CEO approves it next.</p>
-                        </x-info>
-                    @else
-                        No one holds the HOU Operation approval step yet.
-                        <x-info about="this step">
-                            <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
-                            <p>The CEO approves it next.</p>
-                        </x-info>
-                    @endif
-                </flux:callout.text>
-            </flux:callout>
-        </div>
-    @elseif ($houRejected)
-        <div class="approval-callout">
-            <flux:callout color="red" icon="circle-x" :heading="'Rejected by '.$transfer->hou_by.' (HOU Operation) on '.$transfer->hou_at->format('d M Y')"
-                :text="'Reason: '.$transfer->hou_note" />
-        </div>
-    @elseif ($transfer->status !== 'completed')
-        <x-approval-callout :request="$request" :next="$transfer->status === 'approved'" closable />
-    @elseif ($transfer->needsContract() && $returnTone)
-        {{-- Outsourced workers must come back to CLAB when the contract ends --}}
-        @php $onContract = $transfer->workersOnContract(); @endphp
-        <div class="approval-callout" x-data="{ open: true }" x-show="open">
-            <flux:callout :color="$returnTone === 'overdue' ? 'red' : 'amber'" icon="calendar"
-                :heading="($returnTone === 'overdue' ? 'Overdue: workers were due back to CLAB on ' : 'Workers due back to CLAB by ').$contractEnd->format('d M Y')"
-                :text="$onContract->count().' outsourced '.str('worker')->plural($onContract->count()).' still with the receiving contractor on contract '.$transfer->contract_no.'. Arrange their return to CLAB.'">
-                <x-slot name="controls">
-                    <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
-                </x-slot>
-            </flux:callout>
-        </div>
-    @endif
+    <x-callout-stack>
+        {{-- Where it stands, while there is something to act on or explain. Staff can close it for this visit. --}}
+        @if ($transfer->status === 'cancelled')
+            <div class="approval-callout is-info" x-data="{ open: true }" x-show="open">
+                <flux:callout icon="undo-2" :heading="'Cancelled by '.$transfer->cancelled_by.' on '.$transfer->cancelled_at->format('d M Y')" :text="'Reason: '.$transfer->cancel_reason">
+                    <x-slot name="controls">
+                        <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @elseif ($transfer->isWaitingForHou())
+            {{-- HOU Operation's step, then the CEO's --}}
+            @php $holders = \App\Models\User::inPosition('hou_operation', \App\Models\LocalTransfer::MODULE)->orderBy('name')->pluck('name'); @endphp
+            <div @class(['approval-callout', 'is-info' => ! $myStep])>
+                <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
+                    :heading="($myStep ? 'Your step: ' : 'Waiting for HOU Operation: ').'verify the transfer (step 1 of 2)'">
+                    <flux:callout.text>
+                        @if ($myStep)
+                            Check the contractors and the workers, then verify it.
+                            <x-info about="your step">
+                                <p>The CEO approves it next.</p>
+                                <p>If something is wrong, reject it with the reason.</p>
+                            </x-info>
+                        @elseif ($holders->isNotEmpty())
+                            {{ $holders->join(', ', ' or ') }} can do this step.
+                            <x-info about="this step">
+                                <p>They have been notified. The CEO approves it next.</p>
+                            </x-info>
+                        @else
+                            No one holds the HOU Operation approval step yet.
+                            <x-info about="this step">
+                                <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
+                                <p>The CEO approves it next.</p>
+                            </x-info>
+                        @endif
+                    </flux:callout.text>
+                </flux:callout>
+            </div>
+        @elseif ($houRejected)
+            <div class="approval-callout is-info">
+                <flux:callout color="red" icon="circle-x" :heading="'Rejected by '.$transfer->hou_by.' (HOU Operation) on '.$transfer->hou_at->format('d M Y')"
+                    :text="'Reason: '.$transfer->hou_note" />
+            </div>
+        @elseif ($transfer->status !== 'completed')
+            <x-approval-callout :request="$request" :next="$transfer->status === 'approved'" closable />
+        @elseif ($transfer->needsContract() && $returnTone)
+            {{-- Outsourced workers must come back to CLAB when the contract ends --}}
+            @php $onContract = $transfer->workersOnContract(); @endphp
+            <div class="approval-callout" x-data="{ open: true }" x-show="open">
+                <flux:callout :color="$returnTone === 'overdue' ? 'red' : 'amber'" icon="calendar"
+                    :heading="($returnTone === 'overdue' ? 'Overdue: workers were due back to CLAB on ' : 'Workers due back to CLAB by ').$contractEnd->format('d M Y')"
+                    :text="$onContract->count().' outsourced '.str('worker')->plural($onContract->count()).' still with the receiving contractor on the contract. Arrange their return to CLAB.'">
+                    <x-slot name="controls">
+                        <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
 
-    {{-- Once it has ended: marked as done for audit, or to mark --}}
-    <x-done-callout :record="$transfer" what="transfer" />
+        {{-- Once it has ended: marked as done for audit, or to mark --}}
+        <x-done-callout :record="$transfer" what="transfer" />
+    </x-callout-stack>
 
     {{-- Tabs --}}
     <flux:tab.group class="detail-tabs">
@@ -205,7 +207,7 @@
                         <div class="card-header">
                             <flux:heading>{{ $role }}</flux:heading>
                             @can('module', 'contractor')
-                                <flux:button size="xs" variant="subtle" icon:trailing="chevron-right" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
+                                <flux:button size="xs" variant="subtle" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
                             @endcan
                         </div>
                         <div>
@@ -268,12 +270,6 @@
                         <flux:heading>{{ $transfer->workerTypeLabel() }} · {{ match (true) { $transfer->isReturn() => 'returned to CLAB', $transfer->needsContract() => $transfer->contractPeriodLabel().' contract', default => 'moved for good' } }}</flux:heading>
                     </div>
                     @if ($transfer->hasContract())
-                        <div>
-                            <flux:text>Contract no.</flux:text>
-                            <flux:heading>
-                                <flux:link :href="route('local-transfers.contract', $transfer)" target="_blank">{{ $transfer->contract_no }}</flux:link>
-                            </flux:heading>
-                        </div>
                         <div>
                             <flux:text>Contract period</flux:text>
                             <flux:heading>{{ $transfer->contract_starts_at->format('d M Y') }} – {{ $transfer->contract_ends_at->format('d M Y') }}{{ $transfer->status === 'completed' ? '' : ' (planned)' }}</flux:heading>
@@ -448,7 +444,7 @@
 
                 @php $handoverOn = $handoverDate ? \Illuminate\Support\Carbon::parse($handoverDate) : null; @endphp
                 @if ($transfer->needsContract() && $transfer->hasContract() && $handoverOn)
-                    <flux:callout icon="file-text" color="sky" :heading="'Contract '.$transfer->contract_no.': '.$handoverOn->format('d M Y').' to '.\App\Models\LocalTransfer::contractEnd($handoverOn, $transfer->contractMonths())->format('d M Y')"
+                    <flux:callout icon="file-text" color="sky" :heading="'Contract: '.$handoverOn->format('d M Y').' to '.\App\Models\LocalTransfer::contractEnd($handoverOn, $transfer->contractMonths())->format('d M Y')"
                         :text="'The contract runs '.$transfer->contractPeriodLabel().' from the handover date. The workers must be back with CLAB when it ends.'" />
                 @endif
 
@@ -458,7 +454,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="primary" :disabled="(bool) $problem">Hand over {{ $transfer->workersLabel() }}</flux:button>
                 </div>
@@ -483,7 +479,7 @@
                 {{-- Usually 12 months; now and then shorter --}}
                 <flux:select wire:model.live="contractMonths" label="Contract length">
                     @foreach (range(\App\Support\OutsourceContract::MAX_MONTHS, 1) as $months)
-                        <flux:select.option :value="$months">{{ $months }} {{ str('month')->plural($months) }}{{ $months === \App\Support\OutsourceContract::MONTHS ? ' (usual)' : '' }}</flux:select.option>
+                        <flux:select.option :value="$months">{{ $months }} {{ str('month')->plural($months) }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
@@ -498,9 +494,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary" icon="file-text">Generate Contract</flux:button>
+                    <flux:button type="submit" variant="primary">Generate Contract</flux:button>
                 </div>
             </form>
         @endif
@@ -519,9 +515,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary" icon="check">Verify</flux:button>
+                    <flux:button type="submit" variant="primary">Verify</flux:button>
                 </div>
             </form>
         @endif
@@ -539,9 +535,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="danger" icon="x">Reject transfer</flux:button>
+                    <flux:button type="submit" variant="danger">Reject transfer</flux:button>
                 </div>
             </form>
         @endif
@@ -562,7 +558,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Keep transfer</flux:button>
+                        <flux:button variant="filled">Keep transfer</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="danger">Cancel transfer</flux:button>
                 </div>

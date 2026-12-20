@@ -6,7 +6,7 @@
     $contractor = $transfer->toContractor;
     $request = $transfer->approvalRequest;
     $planned = $transfer->status !== 'completed';
-    $title = 'Contract '.$transfer->contract_no;
+    $title = 'Contract for '.$transfer->reference_no;
 @endphp
 <!DOCTYPE html>
 <html lang="en">
@@ -16,10 +16,10 @@
 <body class="letter-body">
     {{-- Screen-only toolbar --}}
     <div class="letter-toolbar">
-        <flux:text>Contract {{ $transfer->contract_no }} for {{ $transfer->reference_no }}</flux:text>
+        <flux:text>Contract for {{ $transfer->reference_no }}</flux:text>
         <div class="letter-toolbar-actions">
-            <flux:button size="sm" variant="ghost" x-data x-on:click="window.close()">Close</flux:button>
-            <flux:button size="sm" variant="primary" icon="printer" x-data x-on:click="window.print()">Print</flux:button>
+            <flux:button size="sm" variant="filled" x-data x-on:click="window.close()">Close</flux:button>
+            <flux:button size="sm" variant="primary" x-data x-on:click="window.print()">Print</flux:button>
         </div>
     </div>
 
@@ -29,7 +29,6 @@
         </header>
 
         <table class="letter-meta">
-            <tr><td>Contract no.</td><td>{{ $transfer->contract_no }}</td></tr>
             <tr><td>Transfer ref.</td><td>{{ $transfer->reference_no }}</td></tr>
             <tr><td>Date</td><td>{{ $transfer->contract_generated_at->format('d F Y') }}</td></tr>
         </table>

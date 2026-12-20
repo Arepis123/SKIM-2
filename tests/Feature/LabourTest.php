@@ -350,7 +350,7 @@ class LabourTest extends TestCase
     {
         $c = $this->contractor();
         $away = $this->worker($c, 'Budi Santoso', ['type' => 'outsource', 'substatus' => 'Renewal In-Progress']);
-        WorkerContract::create(['contract_no' => 'OSC-2606-00001', 'contractor_id' => $c->id, 'worker_id' => $away->id, 'period_months' => 12,
+        WorkerContract::create(['contractor_id' => $c->id, 'worker_id' => $away->id, 'period_months' => 12,
             'starts_at' => today()->subMonths(6), 'ends_at' => today()->subMonths(6)->addYear()->subDay()]);
         $leave = $this->leave($away, ['leave_from' => today(), 'return_by' => today()->addDays(14), 'reference_no' => 'LV-2612-00001']);
         $notYet = $this->leave($this->worker($c, 'Agus Wijaya'), ['leave_from' => today()->addDay()]);
@@ -585,7 +585,7 @@ class LabourTest extends TestCase
         $gone = $this->worker($c, 'Budi Santoso', ['type' => 'outsource']);
         $renewing = $this->worker($c, 'Agus Wijaya', ['type' => 'outsource']);
         foreach ([$gone, $renewing] as $worker) {
-            WorkerContract::create(['contract_no' => 'OSC-2606-00001', 'contractor_id' => $c->id, 'worker_id' => $worker->id, 'period_months' => 12,
+            WorkerContract::create(['contractor_id' => $c->id, 'worker_id' => $worker->id, 'period_months' => 12,
                 'starts_at' => today()->subMonths(6), 'ends_at' => today()->subMonths(6)->addYear()->subDay()]);
         }
 

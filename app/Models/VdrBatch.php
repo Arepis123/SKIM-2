@@ -359,7 +359,7 @@ class VdrBatch extends Model
                 $labour->employments()->create(['contractor_id' => $contractor->id, 'started_at' => $on]);
                 $worker->update(['worker_id' => $labour->id]);
                 if ($contractEnd) {
-                    WorkerContract::startFor([$labour], $contractor->id, $this->contract_no, $on, $this->contractMonths(), ['vdr_batch_id' => $this->id], $by->name);
+                    WorkerContract::startFor([$labour], $contractor->id, $on, $this->contractMonths(), ['vdr_batch_id' => $this->id], $by->name);
                 }
             }
             $contractor->update(['workers' => $contractor->workerRecords()->count()]);
@@ -368,7 +368,7 @@ class VdrBatch extends Model
                 + ($contractEnd ? ['contract_starts_at' => $on, 'contract_ends_at' => $contractEnd] : []));
             $count = $arrived->count();
             VdrLog::event($this, "Handed over to the contractor: {$count} ".str('worker')->plural($count).' added to Labour. PLKS applied for.'
-                .($contractEnd ? " On contract {$this->contract_no}, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $by->name);
+                .($contractEnd ? " On contract for {$this->contractPeriodLabel()}, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $by->name);
         });
     }
 
@@ -382,7 +382,7 @@ class VdrBatch extends Model
 
     public function hasContract(): bool
     {
-        return $this->contract_no !== null;
+        return $this->contract_generated_at !== null;
     }
 
     /** How long the contract runs: usually 12 months. */
@@ -403,14 +403,13 @@ class VdrBatch extends Model
         abort_unless($this->canGenerateContract(), 400);
 
         $this->update([
-            'contract_no' => $this->contract_no ?? OutsourceContract::nextNo(),
             'contract_months' => $months,
             'contract_starts_at' => $startsOn,
             'contract_ends_at' => OutsourceContract::end($startsOn, $months),
             'contract_generated_at' => now(),
             'contract_generated_by' => $by->name,
         ]);
-        VdrLog::event($this, "Contract {$this->contract_no} generated: {$this->contractPeriodLabel()} with {$this->workorder->contractor->name}, planned from {$startsOn->format('d M Y')}.", $by->name);
+        VdrLog::event($this, "Contract generated: {$this->contractPeriodLabel()} with {$this->workorder->contractor->name}, planned from {$startsOn->format('d M Y')}.", $by->name);
     }
 
     /**
@@ -451,7 +450,7 @@ class VdrBatch extends Model
     /** Outsource batches whose workers are due back with CLAB within 60 days, or overdue, and still placed. */
     public function scopeDueBackToClab(Builder $query): Builder
     {
-        return $query->whereNotNull('vdr_batches.contract_no')
+        return $query->whereNotNull('vdr_batches.contract_generated_at')
             ->whereNotNull('vdr_batches.handed_over_at')
             ->whereDate('vdr_batches.contract_ends_at', '<=', today()->addDays(60))
             ->whereHas('workers.labourWorker', fn ($q) => $q->where('workers.status', 'active')

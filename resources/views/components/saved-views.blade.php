@@ -12,6 +12,6 @@
     @endforeach
 
     <flux:modal.trigger name="save-view">
-        <flux:button variant="filled" icon="plus" :disabled="! $canSave">Save view</flux:button>
+        <flux:button variant="filled" :disabled="! $canSave">Save view</flux:button>
     </flux:modal.trigger>
 </div>

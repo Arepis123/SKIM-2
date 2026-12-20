@@ -119,7 +119,7 @@
         </flux:card>
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="route('users.index')" wire:navigate>Cancel</flux:button>
+            <flux:button variant="filled" :href="route('users.index')" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary">{{ $editing ? 'Save' : 'Add user and email the link' }}</flux:button>
         </div>
     </form>
@@ -142,7 +142,7 @@
                 </div>
 
                 @unless ($isSelf || $editing->isDeactivated())
-                    <flux:button size="sm" icon="log-out" wire:click="confirmSignOut({{ $editing->id }})">Sign out everywhere</flux:button>
+                    <flux:button size="sm" wire:click="confirmSignOut({{ $editing->id }})">Sign out everywhere</flux:button>
                 @endunless
             </div>
 
@@ -185,7 +185,7 @@
                     <flux:text class="card-header-text">What they added, changed, deleted, exported or downloaded, latest first.</flux:text>
                 </div>
 
-                <flux:button size="sm" icon="clipboard-list" :href="route('activity-logs', ['user' => $editing->id])" wire:navigate>View all</flux:button>
+                <flux:button size="sm" :href="route('activity-logs', ['user' => $editing->id])" wire:navigate>View all</flux:button>
             </div>
 
             @php $pages = \App\Models\ActivityLog::pagesFor($this->activity); @endphp

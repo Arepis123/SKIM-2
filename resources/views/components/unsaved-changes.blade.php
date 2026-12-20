@@ -74,7 +74,7 @@
             </div>
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Keep editing</flux:button>
+                    <flux:button variant="filled">Keep editing</flux:button>
                 </flux:modal.close>
                 <flux:button variant="danger" x-on:click="leave()">Leave without saving</flux:button>
             </div>

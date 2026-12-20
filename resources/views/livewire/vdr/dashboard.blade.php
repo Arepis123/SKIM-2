@@ -9,7 +9,7 @@
             <flux:subheading>New foreign workers brought in for contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
-        <flux:button icon="id-card-lanyard" :href="route('vdr.workorders.index')" wire:navigate>All VDRs</flux:button>
+        <flux:button :href="route('vdr.workorders.index')" wire:navigate>All VDRs</flux:button>
     </div>
 
     @include('livewire.vdr.partials.stat-strip')
@@ -56,7 +56,7 @@
                     <flux:heading>CLAB quotas</flux:heading>
                     <flux:text class="card-header-text">Places left, expiring soonest first.</flux:text>
                 </div>
-                <flux:button size="sm" variant="ghost" :href="route('vdr.quotas.index')" wire:navigate>View all</flux:button>
+                <flux:button size="sm" variant="filled" :href="route('vdr.quotas.index')" wire:navigate>View all</flux:button>
             </div>
 
             <div class="due-list">
@@ -81,7 +81,7 @@
                     <flux:text class="card-header-text">Within {{ \App\Models\VdrQuota::EXPIRING_WITHIN }} days, places unused.</flux:text>
                 </div>
                 @if ($this->stats['expiring'])
-                    <flux:button size="sm" variant="ghost" :href="route('vdr.workorders.index', ['quota' => 'expiring'])" wire:navigate>View all</flux:button>
+                    <flux:button size="sm" variant="filled" :href="route('vdr.workorders.index', ['quota' => 'expiring'])" wire:navigate>View all</flux:button>
                 @endif
             </div>
 

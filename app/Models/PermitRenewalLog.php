@@ -6,8 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * PLKS renewal tracking log: what happened to the application (an event, recorded by SKIM), or a note from staff to
- * follow up (e.g. "Special pass from JIM, valid for a month"), marked done with the action taken.
+ * PLKS renewal tracking log: what happened to the application (an event, recorded by SKIM), a plain remark from staff,
+ * or a note from staff to follow up (e.g. "Special pass from JIM, valid for a month"), marked done with the action taken.
  */
 class PermitRenewalLog extends Model
 {
@@ -35,6 +35,7 @@ class PermitRenewalLog extends Model
         ]);
     }
 
+    /** A note to follow up (staff's plain remarks are kind "remark"). */
     public function isNote(): bool
     {
         return $this->kind === 'note';

@@ -2,18 +2,21 @@
 
 namespace App\Livewire\Concerns;
 
+use App\Models\OutsourceRenewal;
 use App\Models\PermitRenewal;
-use App\Models\PermitRenewalLog;
 use Flux\Flux;
 
 /**
- * The tracking log on a PLKS renewal page, as on VDR's: SKIM records what happens, and staff add notes to follow up
- * (e.g. a special pass from JIM, or telling the contractor the passports are ready), then mark each one done with
- * the action taken and when. See the vdr.partials.tracking-log view.
+ * The tracking log on a renewal page (PLKS or outsource), as on VDR's: SKIM records what happens, and staff add plain remarks
+ * or notes to follow up (e.g. a special pass from JIM, or telling the contractor the passports are ready), then mark each
+ * note done with the action taken and when. See the vdr.partials.tracking-log view.
  */
 trait KeepsRenewalLog
 {
     public string $logRemarks = '';
+
+    /** Off: a plain log entry. On: a note to follow up, open until someone marks it done. */
+    public bool $logFollowUp = false;
 
     public ?int $completingLogId = null;
 
@@ -21,12 +24,12 @@ trait KeepsRenewalLog
 
     public string $logCompletedAt = '';
 
-    abstract protected function logOwner(): PermitRenewal;
+    abstract protected function logOwner(): PermitRenewal|OutsourceRenewal;
 
     public function startLog(): void
     {
         $this->logOwner()->ensureNotDone();
-        $this->reset('logRemarks');
+        $this->reset('logRemarks', 'logFollowUp');
         $this->resetValidation();
         Flux::modal('tracking-log-new')->show();
     }
@@ -36,9 +39,8 @@ trait KeepsRenewalLog
         $this->logOwner()->ensureNotDone();
         $this->validate(['logRemarks' => ['required', 'string', 'max:1000']], [], ['logRemarks' => 'remarks']);
 
-        PermitRenewalLog::create([
-            'permit_renewal_id' => $this->logOwner()->id,
-            'kind' => 'note',
+        $this->logOwner()->logs()->create([
+            'kind' => $this->logFollowUp ? 'note' : 'remark',
             'logged_at' => now(),
             'attend_by' => auth()->user()->name,
             'remarks' => trim($this->logRemarks),
@@ -46,7 +48,7 @@ trait KeepsRenewalLog
 
         Flux::modal('tracking-log-new')->close();
         Flux::toast(variant: 'success', text: 'Added to the tracking log.');
-        $this->reset('logRemarks');
+        $this->reset('logRemarks', 'logFollowUp');
     }
 
     public function startComplete(int $logId): void

@@ -16,7 +16,7 @@
             <flux:subheading>{{ number_format($this->workers->total()) }} {{ Str::plural('worker', $this->workers->total()) }}</flux:subheading>
         </div>
 
-        <flux:button icon="download" wire:click="export">Export</flux:button>
+        <flux:button wire:click="export">Export</flux:button>
     </div>
 
     <div class="filter-area">
@@ -40,7 +40,7 @@
 
             {{-- Pro: popover with the less-used filters --}}
             <flux:dropdown position="bottom" align="start">
-                <flux:button icon="sliders-horizontal">
+                <flux:button>
                     Filters
                     @if ($this->advancedFilterCount())
                         <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
@@ -95,7 +95,7 @@
             <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 

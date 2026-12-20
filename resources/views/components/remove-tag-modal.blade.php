@@ -18,9 +18,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button variant="primary" icon="tag" wire:click="removeTag">Remove {{ $name }}</flux:button>
+                <flux:button variant="primary" wire:click="removeTag">Remove {{ $name }}</flux:button>
             </div>
         </div>
     @endif

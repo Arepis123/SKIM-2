@@ -3,6 +3,7 @@
 namespace App\Livewire\Concerns;
 
 use App\Models\LocalTransfer;
+use App\Models\OutsourceRenewal;
 use App\Models\PermitRenewal;
 use App\Models\VdrBatch;
 use Flux\Flux;
@@ -20,7 +21,7 @@ trait MarksDone
     public string $undoDoneReason = '';
 
     /** The application on this page. */
-    abstract protected function doneRecord(): VdrBatch|PermitRenewal|LocalTransfer;
+    abstract protected function doneRecord(): VdrBatch|PermitRenewal|LocalTransfer|OutsourceRenewal;
 
     public function startMarkDone(): void
     {

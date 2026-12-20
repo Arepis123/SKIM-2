@@ -147,7 +147,7 @@ class Show extends Component implements ViewOnlyInModule
         }
 
         $transfer->generateContract(Carbon::parse($this->contractStart), auth()->user()->name, (int) $this->contractMonths);
-        $this->closeAction('contract', "Contract {$transfer->contract_no} generated. Print it for both parties to sign before the handover.");
+        $this->closeAction('contract', 'Contract generated. Print it for both parties to sign before the handover.');
     }
 
     // ----- HOU Operation's step -----

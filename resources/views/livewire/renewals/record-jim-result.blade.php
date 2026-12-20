@@ -137,8 +137,8 @@
         </flux:card>
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button type="submit" variant="primary" icon="stamp">Record JIM result</flux:button>
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button type="submit" variant="primary">Record JIM result</flux:button>
         </div>
     </form>
 </div>

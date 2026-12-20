@@ -3,6 +3,8 @@
 use App\Http\Controllers\AccountSwitchController;
 use App\Http\Controllers\LeaveLetterController;
 use App\Http\Controllers\LocalTransferContractController;
+use App\Http\Controllers\OutsourceRenewalContractController;
+use App\Http\Controllers\ReportPrintController;
 use App\Http\Controllers\SpecialPassLetterController;
 use App\Http\Controllers\VdrBatchLetterController;
 use App\Http\Controllers\WorkerDocumentController;
@@ -34,12 +36,18 @@ use App\Livewire\LocalTransfers\Dashboard as LocalTransferDashboard;
 use App\Livewire\LocalTransfers\Index as LocalTransferIndex;
 use App\Livewire\LocalTransfers\Show as LocalTransferShow;
 use App\Livewire\Notifications\Index as Notifications;
+use App\Livewire\OutsourceRenewals\Contracts as OutsourceRenewalContracts;
+use App\Livewire\OutsourceRenewals\Create as OutsourceRenewalCreate;
+use App\Livewire\OutsourceRenewals\Index as OutsourceRenewalIndex;
+use App\Livewire\OutsourceRenewals\RecordEpassResult as OutsourceRenewalEpassResult;
+use App\Livewire\OutsourceRenewals\Show as OutsourceRenewalShow;
 use App\Livewire\Profile;
 use App\Livewire\Renewals\Create as RenewalCreate;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
 use App\Livewire\Renewals\Index as RenewalIndex;
 use App\Livewire\Renewals\RecordJimResult as RenewalJimResult;
 use App\Livewire\Renewals\Show as RenewalShow;
+use App\Livewire\Reports\Index as ReportIndex;
 use App\Livewire\Settings;
 use App\Livewire\Users\AccessOverview as UserAccessOverview;
 use App\Livewire\Users\Form as UserForm;
@@ -141,11 +149,17 @@ Route::middleware('auth')->group(function () {
         Route::middleware("can:edit-module,'renewal'")->group(function () {
             Route::get('/renewals/create', RenewalCreate::class)->name('renewals.create');
             Route::get('/renewals/{renewal}/jim-result', RenewalJimResult::class)->name('renewals.jim-result');
+            Route::get('/outsource-renewals/create', OutsourceRenewalCreate::class)->name('outsource-renewals.create');
+            Route::get('/outsource-renewals/contracts', OutsourceRenewalContracts::class)->name('outsource-renewals.contracts');
+            Route::get('/outsource-renewals/{renewal}/epass', OutsourceRenewalEpassResult::class)->name('outsource-renewals.epass');
         });
 
         Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
         Route::get('/renewals', RenewalIndex::class)->name('renewals.index');
         Route::get('/renewals/{renewal}', RenewalShow::class)->name('renewals.show');
+        Route::get('/outsource-renewals', OutsourceRenewalIndex::class)->name('outsource-renewals.index');
+        Route::get('/outsource-renewals/contracts/{contract}', OutsourceRenewalContractController::class)->name('outsource-renewals.contract');
+        Route::get('/outsource-renewals/{renewal}', OutsourceRenewalShow::class)->name('outsource-renewals.show');
     });
 
     // Contractor and labour details, for those who open the module. Registered after the module's pages, so
@@ -161,6 +175,10 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', Profile::class)->name('profile');
     Route::get('/settings', Settings::class)->name('settings');
     Route::post('/accounts/{user}/switch', AccountSwitchController::class)->name('accounts.switch');
+
+    // Everyone: each report is for those who open its module (App\Support\Reports\Report), checked by the page.
+    Route::get('/reports/{report?}', ReportIndex::class)->name('reports.index');
+    Route::get('/reports/{report}/print', ReportPrintController::class)->name('reports.print');
 
     // Super Admin: what SKIM offers staff (the sign-in page's CLAB systems, each module's lists), one section at a time.
     Route::get('/configuration/{section?}', Configuration::class)->middleware('can:super-admin')->name('configuration');

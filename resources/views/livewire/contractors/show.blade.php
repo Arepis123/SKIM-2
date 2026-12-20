@@ -178,7 +178,7 @@
                     <div class="card-header">
                         <flux:heading>Activity</flux:heading>
                         <flux:modal.trigger name="activity-log">
-                            <flux:button variant="subtle" size="xs" icon:trailing="chevron-right" inset="top bottom right">View more</flux:button>
+                            <flux:button variant="subtle" size="xs" inset="top bottom right">View more</flux:button>
                         </flux:modal.trigger>
                     </div>
                     <flux:timeline align="start" class="activity">

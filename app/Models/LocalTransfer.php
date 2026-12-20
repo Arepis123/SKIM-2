@@ -501,7 +501,7 @@ class LocalTransfer extends Model
             }
 
             if ($contractEnd) {
-                WorkerContract::startFor($this->workers, $this->to_contractor_id, $this->contract_no, $on, $this->contractMonths(), ['local_transfer_id' => $this->id], $by);
+                WorkerContract::startFor($this->workers, $this->to_contractor_id, $on, $this->contractMonths(), ['local_transfer_id' => $this->id], $by);
             }
 
             foreach ([$this->fromContractor, $this->toContractor] as $contractor) {
@@ -525,7 +525,7 @@ class LocalTransfer extends Model
 
     public function hasContract(): bool
     {
-        return $this->contract_no !== null;
+        return $this->contract_generated_at !== null;
     }
 
     /** How long the contract runs: usually 12 months. */
@@ -546,17 +546,10 @@ class LocalTransfer extends Model
         return OutsourceContract::end($start, $months);
     }
 
-    /** "OSC-2612-00004": the next contract number for the month, shared with VDR batches' contracts. */
-    public static function nextContractNo(?Carbon $on = null): string
-    {
-        return OutsourceContract::nextNo($on);
-    }
-
     /** Record the contract, planned to start on $startsOn for $months months (the handover date sets the final dates). */
     public function generateContract(Carbon $startsOn, string $by, int $months = OutsourceContract::MONTHS): void
     {
         $this->update([
-            'contract_no' => $this->contract_no ?? self::nextContractNo(),
             'contract_months' => $months,
             'contract_starts_at' => $startsOn,
             'contract_ends_at' => self::contractEnd($startsOn, $months),
@@ -648,7 +641,7 @@ class LocalTransfer extends Model
         }
 
         if ($this->contract_generated_at) {
-            $events[] = ['type' => 'contract', 'at' => $this->contract_generated_at, 'timed' => true, 'by' => $this->contract_generated_by, 'text' => "{$this->contract_no}, {$this->contractPeriodLabel()} with {$this->toContractor->name}"];
+            $events[] = ['type' => 'contract', 'at' => $this->contract_generated_at, 'timed' => true, 'by' => $this->contract_generated_by, 'text' => "{$this->contractPeriodLabel()} with {$this->toContractor->name}"];
         }
 
         if ($this->status === 'completed') {
@@ -722,7 +715,7 @@ class LocalTransfer extends Model
             'decided' => fn () => $branch('ar.status', 'ar.decided_at', 'time(ar.decided_at)', 3, ['decider.name', 'ar.decision_note'], fromRequest: true)
                 ->when($searching, fn (QueryBuilder $q) => $q->leftJoin('users as decider', 'decider.id', '=', 'ar.decided_by'))
                 ->whereIn('ar.status', in_array($event, ['approved', 'rejected'], true) ? [$event] : ['approved', 'rejected']),
-            'contract' => fn () => $branch("'contract'", 't.contract_generated_at', 'time(t.contract_generated_at)', 4, ['t.contract_generated_by', 't.contract_no'])
+            'contract' => fn () => $branch("'contract'", 't.contract_generated_at', 'time(t.contract_generated_at)', 4, ['t.contract_generated_by'])
                 ->whereNotNull('t.contract_generated_at'),
             'transferred' => fn () => $branch("'transferred'", 't.completed_at', "time('23:59:59')", 5, ['t.completed_by'])
                 ->where('t.status', 'completed'),

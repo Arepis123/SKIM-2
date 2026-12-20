@@ -8,7 +8,7 @@
             <flux:text class="card-header-text">What happened to this {{ $what }}, and notes to follow up. Mark a note done once it has been acted on.</flux:text>
         </div>
         @unless ($locked)
-            <flux:button size="sm" icon="plus" wire:click="startLog">New log</flux:button>
+            <flux:button size="sm" wire:click="startLog">New log</flux:button>
         @endunless
     </div>
 
@@ -41,7 +41,7 @@
                     <flux:table.cell>{{ $log->completed_at?->format('d M Y') ?? '—' }}</flux:table.cell>
                     <flux:table.cell align="end">
                         @if ($log->isOpen() && ! $locked)
-                            <flux:button size="xs" icon="check" inset="top bottom" wire:click="startComplete({{ $log->id }})">Mark done</flux:button>
+                            <flux:button size="xs" inset="top bottom" wire:click="startComplete({{ $log->id }})">Mark done</flux:button>
                         @endif
                     </flux:table.cell>
                 </flux:table.row>
@@ -68,9 +68,11 @@
 
         <flux:textarea wire:model="logRemarks" label="Remarks" rows="3" placeholder="e.g. Worker cards for 2 workers not handed over yet." />
 
+        <flux:switch wire:model="logFollowUp" label="To follow up" description="Stays open until someone marks it done." />
+
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
+                <flux:button variant="filled">Cancel</flux:button>
             </flux:modal.close>
             <flux:button type="submit" variant="primary">Add to log</flux:button>
         </div>
@@ -90,9 +92,9 @@
 
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
+                <flux:button variant="filled">Cancel</flux:button>
             </flux:modal.close>
-            <flux:button type="submit" variant="primary" icon="check">Mark done</flux:button>
+            <flux:button type="submit" variant="primary">Mark done</flux:button>
         </div>
     </form>
 </flux:modal>

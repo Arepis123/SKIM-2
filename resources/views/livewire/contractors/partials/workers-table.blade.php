@@ -27,7 +27,7 @@
             </div>
 
             <flux:dropdown position="bottom" align="end">
-                <flux:button variant="primary" size="sm" icon:trailing="chevron-down">Actions</flux:button>
+                <flux:button icon:trailing="chevron-down" variant="primary" size="sm">Actions</flux:button>
                 <flux:menu>
                     <flux:menu.item icon="download" wire:click="exportWorkers">Export</flux:menu.item>
                     @if (! $standalone)

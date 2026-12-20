@@ -17,7 +17,7 @@
             <div class="bell-head">
                 <flux:heading>Notifications</flux:heading>
                 @if ($unread)
-                    <flux:button variant="subtle" size="xs" icon="check-check" wire:click="markAllRead" inset="top bottom right">Mark all as read</flux:button>
+                    <flux:button variant="subtle" size="xs" wire:click="markAllRead" inset="top bottom right">Mark all as read</flux:button>
                 @endif
             </div>
 
@@ -40,7 +40,7 @@
             </div>
 
             <div class="bell-foot">
-                <flux:button variant="ghost" size="sm" icon:trailing="chevron-right" :href="route('notifications')" wire:navigate>View all notifications</flux:button>
+                <flux:button variant="filled" size="sm" :href="route('notifications')" wire:navigate>View all notifications</flux:button>
             </div>
         </flux:popover>
     </flux:dropdown>

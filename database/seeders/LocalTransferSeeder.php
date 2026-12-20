@@ -61,7 +61,7 @@ class LocalTransferSeeder extends Seeder
         $transfers = LocalTransfer::query()->when($clabId, fn ($q) => $q->where('from_contractor_id', '!=', $clabId)->where('to_contractor_id', '!=', $clabId));
         DB::table('local_transfer_worker')->whereIn('local_transfer_id', (clone $transfers)->select('id'))->delete();
         (clone $transfers)->update([
-            'worker_type' => 'normal', 'contract_no' => null, 'contract_starts_at' => null, 'contract_ends_at' => null,
+            'worker_type' => 'normal', 'contract_starts_at' => null, 'contract_ends_at' => null,
             'contract_generated_at' => null, 'contract_generated_by' => null,
         ]);
 
@@ -105,7 +105,6 @@ class LocalTransferSeeder extends Seeder
         $this->drop($dropped);
         $this->cancelSome();
         $this->overdueContract();
-        $this->numberContracts();
     }
 
     /**
@@ -248,18 +247,6 @@ class LocalTransferSeeder extends Seeder
             Worker::whereKey($workerIds)->update(['type' => 'outsource']);
             $transfer->update(['worker_type' => 'outsource']);
             $this->contract($transfer, $workerIds);
-        }
-    }
-
-    /** "OSC-2612-00001": contracts numbered by month, in the order they were generated. */
-    private function numberContracts(): void
-    {
-        $numbers = [];
-
-        foreach (LocalTransfer::whereNotNull('contract_generated_at')->orderBy('contract_generated_at')->orderBy('id')->get() as $transfer) {
-            $month = $transfer->contract_generated_at->format('ym');
-            $numbers[$month] = ($numbers[$month] ?? 0) + 1;
-            $transfer->update(['contract_no' => sprintf('OSC-%s-%05d', $month, $numbers[$month])]);
         }
     }
 

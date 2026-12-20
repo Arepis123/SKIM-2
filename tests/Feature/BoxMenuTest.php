@@ -84,7 +84,8 @@ class BoxMenuTest extends TestCase
             ->assertSee('<a href="'.route('home').'" wire:navigate class="header-logo"', false)
             ->assertSee('All clear: nothing needs attention today')
             ->getContent();
-        $this->assertSame(['Dashboard'], array_keys($this->boxes($home)));
+        // Report is everyone's, modules or none
+        $this->assertSame(['Dashboard', 'Report'], array_keys($this->boxes($home)));
         $this->assertStringContainsString('href="'.route('dashboard').'"', $this->boxes($home)['Dashboard']['attributes']);
 
         $this->actingAs($management)->get('/dashboard')->assertOk()
@@ -113,13 +114,13 @@ class BoxMenuTest extends TestCase
     {
         $response = $this->actingAs($this->user())->get('/home')
             ->assertOk()
-            ->assertSeeInOrder(['Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal', 'Finance'])
+            ->assertSeeInOrder(['Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal', 'Finance', 'Report'])
             ->assertSee('href="'.route('home', ['group' => 'contractor']).'"', false)
             ->assertSee('href="'.route('home', ['group' => 'local-transfer']).'"', false)
             ->assertDontSee('Super Admin')
             ->assertDontSee('Quick access');
 
-        $this->assertSame(7, $this->boxCount($response->getContent()));
+        $this->assertSame(8, $this->boxCount($response->getContent()));
     }
 
     public function test_super_admin_also_get_the_dashboard_and_super_admin_boxes(): void
@@ -151,7 +152,7 @@ class BoxMenuTest extends TestCase
     {
         $response = $this->actingAs($this->user())->get('/home?group=g1g3')->assertOk();
 
-        $this->assertSame(7, $this->boxCount($response->getContent()));
+        $this->assertSame(8, $this->boxCount($response->getContent()));
     }
 
     public function test_the_breadcrumb_menu_group_links_back_to_its_boxes(): void
@@ -284,7 +285,7 @@ class BoxMenuTest extends TestCase
 
         $boxes = $this->boxes($this->actingAs($this->user())->get('/home')->assertOk()->getContent());
 
-        $this->assertSame(['Finance', 'Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal'], array_keys($boxes));
+        $this->assertSame(['Finance', 'Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal', 'Report'], array_keys($boxes));
         $this->assertSame('9', $boxes['Finance']['shortcut']);
         $this->assertNull($boxes['Contractor']['shortcut']);
         $this->assertStringNotContainsString('data-photo', $boxes['Labour']['attributes']);
@@ -310,9 +311,9 @@ class BoxMenuTest extends TestCase
     {
         $sizes = fn (string $url, User $user) => preg_match_all('/class="menu-tile" data-size="(\w+)"/', $this->actingAs($user)->get($url)->assertOk()->getContent(), $found) ? $found[1] : [];
 
-        // Super admin: 8 modules (two wide; narrow, wide, narrow; again), then 4 in Super Admin. Staff: 7 modules.
-        $this->assertSame([...['wide', 'wide', 'narrow', 'wide', 'narrow', 'narrow', 'wide', 'narrow'], ...['wide', 'wide', 'wide', 'wide']], $sizes('/home', $this->user(User::ROLE_SUPER_ADMIN)));
-        $this->assertSame(['wide', 'wide', 'narrow', 'wide', 'narrow', 'wide', 'wide'], $sizes('/home', $this->user()));
+        // Super admin: 9 in Main (two wide; narrow, wide, narrow; two wide; two wide), then 3 in Super Admin. Staff: 8 in Main.
+        $this->assertSame([...['wide', 'wide', 'narrow', 'wide', 'narrow', 'wide', 'wide', 'wide', 'wide'], ...['narrow', 'wide', 'narrow']], $sizes('/home', $this->user(User::ROLE_SUPER_ADMIN)));
+        $this->assertSame(['wide', 'wide', 'narrow', 'wide', 'narrow', 'narrow', 'wide', 'narrow'], $sizes('/home', $this->user()));
         $this->assertSame(['narrow', 'wide', 'narrow'], $sizes('/home?group=contractor', $this->user()));
 
         $this->get('/home')->assertSee('data-photo style="--box-photo: url(\''.asset('images/boxes/contractor.jpg').'?v=', false);

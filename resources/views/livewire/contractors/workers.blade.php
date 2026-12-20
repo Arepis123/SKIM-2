@@ -11,7 +11,7 @@
             </div>
         </div>
 
-        <flux:button size="sm" icon="x" x-on:click="window.close()">Close</flux:button>
+        <flux:button size="sm" x-on:click="window.close()">Close</flux:button>
     </div>
 
     @include('livewire.contractors.partials.workers-table', ['standalone' => true])

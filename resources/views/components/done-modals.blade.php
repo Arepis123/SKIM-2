@@ -16,9 +16,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="check-check">Mark as done</flux:button>
+                <flux:button type="submit" variant="primary">Mark as done</flux:button>
             </div>
         </form>
     @endif
@@ -36,9 +36,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="danger" icon="lock-open">Undo done</flux:button>
+                <flux:button type="submit" variant="danger">Undo done</flux:button>
             </div>
         </form>
     @endif

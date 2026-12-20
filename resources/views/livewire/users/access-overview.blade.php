@@ -12,7 +12,7 @@
             <flux:subheading>What each user can do in SKIM: in each module, full (add, change and delete) or view only. For management or audit reviews.</flux:subheading>
         </div>
 
-        <flux:button icon="download" wire:click="export">Export for Excel</flux:button>
+        <flux:button wire:click="export">Export for Excel</flux:button>
     </div>
 
     <div class="filter-area">

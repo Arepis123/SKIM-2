@@ -25,18 +25,18 @@ class WorkerContractSeeder extends Seeder
         $clab = Contractor::clab();
 
         $transfers = LocalTransfer::with('workers')->where('worker_type', 'outsource')->where('status', 'completed')
-            ->whereNotNull('contract_no')->where('to_contractor_id', '!=', $clab->id)->orderBy('completed_at')->get();
+            ->whereNotNull('contract_generated_at')->where('to_contractor_id', '!=', $clab->id)->orderBy('completed_at')->get();
         foreach ($transfers as $transfer) {
             foreach ($transfer->workers as $worker) {
-                $this->contract($worker, $transfer->to_contractor_id, $transfer->contract_no, $transfer->contractMonths(), $transfer->contract_starts_at,
+                $this->contract($worker, $transfer->to_contractor_id, $transfer->contractMonths(), $transfer->contract_starts_at,
                     $transfer->contract_ends_at, ['local_transfer_id' => $transfer->id], $transfer->completed_by);
             }
         }
 
-        $batches = VdrBatch::with('workorder', 'workers.labourWorker')->whereNotNull('contract_no')->whereNotNull('handed_over_at')->orderBy('handed_over_at')->get();
+        $batches = VdrBatch::with('workorder', 'workers.labourWorker')->whereNotNull('contract_generated_at')->whereNotNull('handed_over_at')->orderBy('handed_over_at')->get();
         foreach ($batches as $batch) {
             foreach ($batch->workers->pluck('labourWorker')->filter() as $worker) {
-                $this->contract($worker, $batch->workorder->contractor_id, $batch->contract_no, $batch->contractMonths(), $batch->contract_starts_at,
+                $this->contract($worker, $batch->workorder->contractor_id, $batch->contractMonths(), $batch->contract_starts_at,
                     $batch->contract_ends_at, ['vdr_batch_id' => $batch->id], $batch->contract_generated_by);
             }
         }
@@ -47,10 +47,9 @@ class WorkerContractSeeder extends Seeder
      *
      * @param  array{local_transfer_id?: int, vdr_batch_id?: int}  $source
      */
-    private function contract(Worker $worker, int $contractorId, string $contractNo, int $months, CarbonInterface $startsAt, CarbonInterface $endsAt, array $source, ?string $by): void
+    private function contract(Worker $worker, int $contractorId, int $months, CarbonInterface $startsAt, CarbonInterface $endsAt, array $source, ?string $by): void
     {
         $contract = WorkerContract::create([
-            'contract_no' => $contractNo,
             'contractor_id' => $contractorId,
             'worker_id' => $worker->id,
             'period_months' => $months,

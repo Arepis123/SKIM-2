@@ -12,7 +12,7 @@
         </div>
 
         @can('edit-module', 'local-transfer')
-            <flux:button variant="primary" icon="plus" :href="route('local-transfers.create')" wire:navigate>New transfer</flux:button>
+            <flux:button variant="primary" :href="route('local-transfers.create')" wire:navigate>New transfer</flux:button>
         @endcan
     </div>
 

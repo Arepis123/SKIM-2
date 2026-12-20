@@ -272,7 +272,7 @@ class Show extends Component implements ViewOnlyInModule
         ], ['actionDate' => 'contract start date', 'contractMonths' => 'contract length']);
 
         $this->batch->generateContract(auth()->user(), Carbon::parse($this->actionDate), (int) $this->contractMonths);
-        $this->done('batch-contract', "Contract {$this->batch->contract_no} generated. Print it for both parties to sign, then hand the workers over.");
+        $this->done('batch-contract', 'Contract generated. Print it for both parties to sign, then hand the workers over.');
     }
 
     public function handOver(): void

@@ -54,15 +54,18 @@ class Menu
                     ['key' => 'renewal-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'renewals.dashboard'],
                     ['key' => 'plks-renewals', 'label' => 'PLKS renewal', 'icon' => 'repeat-2', 'route' => 'renewals.index',
                         'current' => ['renewals.index', 'renewals.create', 'renewals.show', 'renewals.jim-result']],
+                    ['key' => 'outsource-renewals', 'label' => 'Outsource renewal', 'icon' => 'users', 'route' => 'outsource-renewals.index',
+                        'current' => ['outsource-renewals.*']],
                 ]],
                 ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => ['module', 'finance']],
+                // Everyone's: each report in it belongs to a module, and only those who open that module see it
+                ['key' => 'report', 'label' => 'Report', 'icon' => 'file-text', 'route' => 'reports.index', 'current' => 'reports.*'],
             ],
         ],
         [
             'heading' => 'Super Admin',
             'can' => 'super-admin',
             'items' => [
-                ['key' => 'report', 'label' => 'Report', 'icon' => 'file-text'],
                 ['key' => 'configuration', 'label' => 'Configuration', 'icon' => 'cog', 'route' => 'configuration'],
                 ['key' => 'activity-logs', 'label' => 'Activity Logs', 'icon' => 'clipboard-list', 'route' => 'activity-logs'],
                 ['key' => 'users', 'label' => 'Users', 'icon' => 'user', 'route' => 'users.index', 'current' => 'users.*'],

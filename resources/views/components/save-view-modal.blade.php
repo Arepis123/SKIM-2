@@ -13,7 +13,7 @@
 
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
+                <flux:button variant="filled">Cancel</flux:button>
             </flux:modal.close>
             <flux:button type="submit" variant="primary">Save view</flux:button>
         </div>

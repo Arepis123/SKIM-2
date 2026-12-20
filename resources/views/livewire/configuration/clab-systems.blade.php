@@ -6,7 +6,7 @@
             <flux:text>The carousel beside the sign-in form introduces CLAB's systems to staff, in this order. A hidden system stays here but isn't shown.</flux:text>
         </div>
 
-        <flux:button variant="primary" icon="plus" wire:click="startNew">Add system</flux:button>
+        <flux:button variant="primary" wire:click="startNew">Add system</flux:button>
     </div>
 
     <flux:card class="table-card">
@@ -103,7 +103,7 @@
 
                         <div>
                             <flux:file-upload wire:model="screenshot" accept="image/png,image/jpeg,image/webp">
-                                <flux:button icon="image-up">
+                                <flux:button>
                                     <span wire:loading.remove wire:target="screenshot">{{ $preview ? 'Replace screenshot' : 'Choose screenshot' }}</span>
                                     <span wire:loading wire:target="screenshot">Uploading…</span>
                                 </flux:button>
@@ -116,7 +116,7 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button type="submit" variant="primary">{{ $editing ? 'Save' : 'Add system' }}</flux:button>
             </div>

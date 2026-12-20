@@ -9,12 +9,15 @@ use Flux\Flux;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * The tracking log on a VDR workorder or batch page: SKIM records what happens, and staff add notes to follow
- * up, then mark each one done with the action taken and when. See the vdr.partials.tracking-log view.
+ * The tracking log on a VDR workorder or batch page: SKIM records what happens, and staff add plain remarks or notes
+ * to follow up, then mark each note done with the action taken and when. See the vdr.partials.tracking-log view.
  */
 trait KeepsVdrLog
 {
     public string $logRemarks = '';
+
+    /** Off: a plain log entry. On: a note to follow up, open until someone marks it done. */
+    public bool $logFollowUp = false;
 
     public ?int $completingLogId = null;
 
@@ -28,7 +31,7 @@ trait KeepsVdrLog
     public function startLog(): void
     {
         $this->refuseIfLogLocked();
-        $this->reset('logRemarks');
+        $this->reset('logRemarks', 'logFollowUp');
         $this->resetValidation();
         Flux::modal('tracking-log-new')->show();
     }
@@ -42,7 +45,7 @@ trait KeepsVdrLog
         VdrLog::create([
             'vdr_workorder_id' => $owner instanceof VdrBatch ? $owner->vdr_workorder_id : $owner->id,
             'vdr_batch_id' => $owner instanceof VdrBatch ? $owner->id : null,
-            'kind' => 'note',
+            'kind' => $this->logFollowUp ? 'note' : 'remark',
             'logged_at' => now(),
             'attend_by' => auth()->user()->name,
             'remarks' => trim($this->logRemarks),
@@ -50,7 +53,7 @@ trait KeepsVdrLog
 
         Flux::modal('tracking-log-new')->close();
         Flux::toast(variant: 'success', text: 'Added to the tracking log.');
-        $this->reset('logRemarks');
+        $this->reset('logRemarks', 'logFollowUp');
     }
 
     public function startComplete(int $logId): void

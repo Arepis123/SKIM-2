@@ -37,7 +37,7 @@
 
             <div class="settings-actions">
                 @if ($user->avatar_path)
-                    <flux:button wire:click="removePhoto" wire:confirm="Remove your profile photo?" variant="ghost">
+                    <flux:button wire:click="removePhoto" wire:confirm="Remove your profile photo?" variant="filled">
                         Remove
                     </flux:button>
                 @endif

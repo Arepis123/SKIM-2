@@ -6,6 +6,8 @@ use App\Listeners\RecordModelActivity;
 use App\Livewire\Hooks\EnforceViewOnly;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
+use App\Models\OutsourceRenewal;
+use App\Models\PaymentRequest;
 use App\Models\PermitRenewal;
 use App\Models\SpecialPassApplication;
 use App\Models\User;
@@ -45,6 +47,8 @@ class AppServiceProvider extends ServiceProvider
             'local_transfer' => LocalTransfer::class,
             'vdr_batch' => VdrBatch::class,
             'permit_renewal' => PermitRenewal::class,
+            'outsource_renewal' => OutsourceRenewal::class,
+            'payment_request' => PaymentRequest::class,
         ]);
 
         // Dashboard: Management and Super Admin. It is all that sets Management apart from Staff.

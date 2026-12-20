@@ -42,11 +42,11 @@
                 @if ($problem)
                     <flux:tooltip :content="$problem">
                         <div>
-                            <flux:button variant="primary" icon="plus" disabled>Register batch</flux:button>
+                            <flux:button variant="primary" disabled>Register batch</flux:button>
                         </div>
                     </flux:tooltip>
                 @else
-                    <flux:button variant="primary" icon="plus" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:button>
+                    <flux:button variant="primary" :href="route('vdr.batches.create', $workorder)" wire:navigate>Register batch</flux:button>
                 @endif
             @endcan
 
@@ -117,7 +117,7 @@
                     <flux:table.row :key="'b-'.$batch->id" class="hover-row">
                         <flux:table.cell variant="strong">
                             <flux:link :href="route('vdr.batches.show', $batch)" variant="ghost" wire:navigate>{{ $batch->batch_no }}</flux:link>
-                            <flux:button :href="route('vdr.batches.full-page', $batch)" target="_blank" variant="ghost" size="xs" icon="external-link" inset="top bottom"
+                            <flux:button :href="route('vdr.batches.full-page', $batch)" target="_blank" variant="ghost" size="xs" icon="external-link" inset="top bottom" class="open-tab-button"
                                 tooltip="Open in new tab" aria-label="Open batch {{ $batch->batch_no }} in a new tab" />
                             @if ($batch->is_replacement)
                                 <flux:badge size="sm" color="sky" inset="top bottom">Replacement</flux:badge>
@@ -159,7 +159,7 @@
             <div class="card-header">
                 <flux:heading>Contractor</flux:heading>
                 @can('module', 'contractor')
-                    <flux:button size="xs" variant="subtle" icon:trailing="chevron-right" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
+                    <flux:button size="xs" variant="subtle" inset="top bottom right" :href="route('contractors.show', $contractor)" wire:navigate>View contractor</flux:button>
                 @endcan
             </div>
             <div>

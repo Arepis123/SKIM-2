@@ -52,7 +52,7 @@
                         </flux:select>
 
                         @if ($historySearch !== '' || $historySubstatus !== '')
-                            <flux:button variant="filled" icon="x" wire:click="clearHistoryFilters">Clear filters</flux:button>
+                            <flux:button variant="filled" wire:click="clearHistoryFilters">Clear filters</flux:button>
                         @endif
                     </div>
                 </div>
@@ -241,7 +241,7 @@
                             @enderror
 
                             <div class="flex justify-end">
-                                <flux:button type="submit" variant="primary" icon:trailing="chevron-right">
+                                <flux:button type="submit" variant="primary">
                                     Review {{ count($selected) ?: '' }} {{ Str::plural('change', count($selected) ?: 2) }}
                                 </flux:button>
                             </div>
@@ -262,7 +262,7 @@
                                     </flux:text>
                                 </div>
 
-                                <flux:button size="sm" icon="download" wire:click="downloadTemplate">Download template</flux:button>
+                                <flux:button size="sm" wire:click="downloadTemplate">Download template</flux:button>
                             </div>
 
                             <flux:file-upload wire:model="file" accept=".csv,.xlsx">
@@ -291,7 +291,7 @@
                             @endif
 
                             <div class="flex justify-end">
-                                <flux:button type="submit" variant="primary" icon:trailing="chevron-right" :disabled="! $file">Review changes</flux:button>
+                                <flux:button type="submit" variant="primary" :disabled="! $file">Review changes</flux:button>
                             </div>
                         </form>
                     </flux:card>
@@ -306,21 +306,27 @@
             $changed = count(array_filter($rows, fn ($r) => $r['result'] === 'changed'));
         @endphp
 
-        @if ($applied)
-            <flux:callout variant="success" icon="check">
-                <flux:callout.heading>Status changed for {{ $changed }} {{ Str::plural('worker', $changed) }}</flux:callout.heading>
-                @if (count($rows) - $changed)
-                    <flux:callout.text>{{ count($rows) - $changed }} {{ Str::plural('row', count($rows) - $changed) }} not changed; see the reasons below.</flux:callout.text>
-                @endif
-            </flux:callout>
-        @endif
+        <x-callout-stack>
+            @if ($applied)
+                <div class="approval-callout">
+                    <flux:callout variant="success" icon="check">
+                        <flux:callout.heading>Status changed for {{ $changed }} {{ Str::plural('worker', $changed) }}</flux:callout.heading>
+                        @if (count($rows) - $changed)
+                            <flux:callout.text>{{ count($rows) - $changed }} {{ Str::plural('row', count($rows) - $changed) }} not changed; see the reasons below.</flux:callout.text>
+                        @endif
+                    </flux:callout>
+                </div>
+            @endif
 
-        {{-- Workers set to Runaway get a link to the police report in their documents --}}
-        @if ($this->reportCount && $reportFile)
-            <flux:callout icon="file-text" color="sky"
-                :heading="'Police report '.$reportNo.', '.\Illuminate\Support\Carbon::parse($reportDate)->format('d M Y')"
-                :text="($applied ? 'Added to' : 'Will be added to').' the documents of '.$this->reportCount.' '.Str::plural('worker', $this->reportCount).' set to Runaway. The file is kept once and linked to each of them.'" />
-        @endif
+            {{-- Workers set to Runaway get a link to the police report in their documents --}}
+            @if ($this->reportCount && $reportFile)
+                <div class="approval-callout">
+                    <flux:callout icon="file-text" color="sky"
+                        :heading="'Police report '.$reportNo.', '.\Illuminate\Support\Carbon::parse($reportDate)->format('d M Y')"
+                        :text="($applied ? 'Added to' : 'Will be added to').' the documents of '.$this->reportCount.' '.Str::plural('worker', $this->reportCount).' set to Runaway. The file is kept once and linked to each of them.'" />
+                </div>
+            @endif
+        </x-callout-stack>
 
         <flux:card size="sm" class="table-card">
             <div class="card-header">
@@ -334,11 +340,11 @@
 
                 <div class="flex items-center gap-2">
                     @if ($applied)
-                        <flux:button size="sm" variant="primary" icon="refresh-cw" wire:click="startOver">Start another change</flux:button>
+                        <flux:button size="sm" variant="primary" wire:click="startOver">Start another change</flux:button>
                     @else
-                        <flux:button size="sm" icon="arrow-left" wire:click="startOver">Back</flux:button>
+                        <flux:button size="sm" wire:click="startOver">Back</flux:button>
                         <flux:modal.trigger name="confirm-apply">
-                            <flux:button size="sm" variant="primary" icon="check" :disabled="! $ready">Apply {{ $ready }} {{ Str::plural('change', $ready) }}</flux:button>
+                            <flux:button size="sm" variant="primary" :disabled="! $ready">Apply {{ $ready }} {{ Str::plural('change', $ready) }}</flux:button>
                         </flux:modal.trigger>
                     @endif
                 </div>
@@ -409,7 +415,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button variant="primary" wire:click="applyChanges">Apply changes</flux:button>
                 </div>

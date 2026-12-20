@@ -20,6 +20,7 @@ class Tag extends Model
         'renewal' => ['model' => PermitRenewal::class, 'noun' => 'renewal'],
         'vdr_workorder' => ['model' => VdrWorkorder::class, 'noun' => 'workorder'],
         'local_transfer' => ['model' => LocalTransfer::class, 'noun' => 'transfer'],
+        'outsource_renewal' => ['model' => OutsourceRenewal::class, 'noun' => 'renewal'],
     ];
 
     /** @var array<string, string> key => name, in Finder's order */

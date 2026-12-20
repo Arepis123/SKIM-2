@@ -18,7 +18,7 @@
         <x-tag-filter />
 
         <flux:dropdown position="bottom" align="start">
-            <flux:button icon="sliders-horizontal">
+            <flux:button>
                 Filters
                 @if ($this->advancedFilterCount())
                     <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
@@ -45,7 +45,7 @@
         <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
         @if ($this->hasFilters())
-            <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+            <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
         @endif
 
         <x-remove-tag-button :$tag :total="$this->transfers->total()" />
@@ -97,7 +97,7 @@
                     <flux:table.cell>
                         {{-- Outsourced workers due back to CLAB: only a transferred outsource transfer can be, so this badge replaces "Transferred" --}}
                         @if ($returnTone = $transfer->returnTone())
-                            <flux:badge size="sm" :color="$returnTone === 'overdue' ? 'red' : 'amber'" inset="top bottom" :title="'Contract '.$transfer->contract_no.' ends '.$transfer->contract_ends_at->format('d M Y')">
+                            <flux:badge size="sm" :color="$returnTone === 'overdue' ? 'red' : 'amber'" inset="top bottom" :title="'Contract ends '.$transfer->contract_ends_at->format('d M Y')">
                                 {{ $returnTone === 'overdue' ? 'Overdue to CLAB' : 'Due back '.$transfer->contract_ends_at->format('d M') }}
                             </flux:badge>
                         @else

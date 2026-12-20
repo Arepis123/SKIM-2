@@ -17,7 +17,7 @@
         </div>
 
         @if ($editsLabour)
-            <flux:button variant="primary" icon="plus" :href="route('labour.leave.create')" wire:navigate>New application</flux:button>
+            <flux:button variant="primary" :href="route('labour.leave.create')" wire:navigate>New application</flux:button>
         @endif
     </div>
 
@@ -39,7 +39,7 @@
             </flux:select>
 
             <flux:dropdown position="bottom" align="start">
-                <flux:button icon="sliders-horizontal">
+                <flux:button>
                     Filters
                     @if ($this->advancedFilterCount())
                         <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
@@ -64,7 +64,7 @@
             <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
 
@@ -237,13 +237,13 @@
 
             <div class="flyout-actions">
                 @if ($viewing->hasLetter())
-                    <flux:button size="sm" icon="printer" :href="route('leave-applications.letter', $viewing)" target="_blank">Print Immigration letter</flux:button>
+                    <flux:button size="sm" :href="route('leave-applications.letter', $viewing)" target="_blank">Print Immigration letter</flux:button>
                 @endif
                 @if ($editsLabour && $viewing->canEdit())
-                    <flux:button size="sm" icon="pencil" :href="route('labour.leave.edit', $viewing)" wire:navigate>Edit</flux:button>
+                    <flux:button size="sm" :href="route('labour.leave.edit', $viewing)" wire:navigate>Edit</flux:button>
                 @endif
                 @if ($editsLabour && $viewing->canMarkReturned())
-                    <flux:button size="sm" variant="primary" icon="undo-2" wire:click="act({{ $viewing->id }}, 'return')">Mark as returned</flux:button>
+                    <flux:button size="sm" variant="primary" wire:click="act({{ $viewing->id }}, 'return')">Mark as returned</flux:button>
                 @endif
             </div>
         @endif
@@ -264,7 +264,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="primary">Mark as returned</flux:button>
                 </div>
@@ -285,7 +285,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Keep application</flux:button>
+                        <flux:button variant="filled">Keep application</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="danger">Cancel application</flux:button>
                 </div>

@@ -33,7 +33,7 @@
                                 </flux:table.cell>
                                 <flux:table.cell align="end">
                                     @unless ($change['follows'])
-                                        <flux:button size="sm" variant="ghost" icon="undo-2" inset="top bottom" wire:click="undo('{{ $key }}')" aria-label="Undo the change to {{ $section['title'] }}: {{ $change['label'] }}">Undo</flux:button>
+                                        <flux:button size="sm" variant="filled" inset="top bottom" wire:click="undo('{{ $key }}')" aria-label="Undo the change to {{ $section['title'] }}: {{ $change['label'] }}">Undo</flux:button>
                                     @endunless
                                 </flux:table.cell>
                             </flux:table.row>
@@ -45,9 +45,9 @@
 
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Go back</flux:button>
+                <flux:button variant="filled">Go back</flux:button>
             </flux:modal.close>
-            <flux:button variant="primary" icon="check" wire:click="submit">Save changes</flux:button>
+            <flux:button variant="primary" wire:click="submit">Save changes</flux:button>
         </div>
     </div>
 </flux:modal>

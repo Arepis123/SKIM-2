@@ -33,7 +33,7 @@
 
         @can('edit-module', 'labour')
             <flux:card.actions>
-                <flux:button variant="primary" size="sm" icon="upload" :href="route('labour.workers.upload-documents', $worker)" wire:navigate>Upload</flux:button>
+                <flux:button variant="primary" size="sm" :href="route('labour.workers.upload-documents', $worker)" wire:navigate>Upload</flux:button>
             </flux:card.actions>
         @endcan
     </flux:card.header>
@@ -59,14 +59,14 @@
                                 <flux:text class="text-xs">{{ collect([$latest->code(), $latest->file_no, $latest->description])->filter()->implode(' · ') }}</flux:text>
                                 <flux:text class="text-xs sm:hidden">{{ $latest->uploaded_at->format('d M Y') }} · {{ $latest->uploaded_by }}</flux:text>
                                 @if ($older)
-                                    <flux:button variant="ghost" size="xs" icon:trailing="chevron-right" inset="left" class="mt-1 sm:hidden" wire:click="$set('docType', '{{ $type }}')">
+                                    <flux:button variant="filled" size="xs" inset="left" class="mt-1 sm:hidden" wire:click="$set('docType', '{{ $type }}')">
                                         {{ $older }} older {{ Str::plural('version', $older) }}
                                     </flux:button>
                                 @endif
                             </flux:table.cell>
                             <flux:table.cell align="end" class="max-sm:hidden">
                                 @if ($older)
-                                    <flux:button variant="filled" size="xs" icon:trailing="chevron-right" inset="top bottom" wire:click="$set('docType', '{{ $type }}')">
+                                    <flux:button variant="filled" size="xs" inset="top bottom" wire:click="$set('docType', '{{ $type }}')">
                                         {{ $older }} older {{ Str::plural('version', $older) }}
                                     </flux:button>
                                 @endif
@@ -85,7 +85,7 @@
         @elseif ($documents->isEmpty())
             <div class="table-empty">
                 <flux:heading>No {{ strtolower($folderLabel) }} on file</flux:heading>
-                <flux:button size="sm" icon="arrow-left" wire:click="$set('docType', '')">Back to all documents</flux:button>
+                <flux:button size="sm" wire:click="$set('docType', '')">Back to all documents</flux:button>
             </div>
         @else
             <flux:table bleed class="table-compact">
@@ -145,7 +145,7 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button variant="danger" wire:click="deleteDocument">Delete</flux:button>
             </div>

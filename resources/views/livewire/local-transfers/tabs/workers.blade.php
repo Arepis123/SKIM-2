@@ -16,7 +16,7 @@
         </flux:select>
 
         @if ($workerSearch !== '' || $workerStatus !== '')
-            <flux:button variant="filled" icon="x" wire:click="clearFilters('workersPage')">Clear filters</flux:button>
+            <flux:button variant="filled" wire:click="clearFilters('workersPage')">Clear filters</flux:button>
         @endif
     </div>
 </div>

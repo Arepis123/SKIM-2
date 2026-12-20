@@ -385,12 +385,12 @@ class ConfigurationTest extends TestCase
     public function test_home_boxes_are_put_in_order_within_their_section(): void
     {
         $page = Livewire::actingAs($this->superAdmin())->test(HomeBoxes::class);
-        $this->get(route('configuration', 'home-boxes'))->assertOk()->assertSeeInOrder(['Home, as staff see it', 'Main', 'Dashboard', 'Finance', 'Super Admin', 'Report', 'Users']);
+        $this->get(route('configuration', 'home-boxes'))->assertOk()->assertSeeInOrder(['Home, as staff see it', 'Main', 'Dashboard', 'Finance', 'Report', 'Super Admin', 'Configuration', 'Users']);
 
         $page->call('move', $this->box('finance')->id, 0)->call('move', $this->box('users')->id, 0);
 
-        $this->assertSame(['finance', 'dashboard', 'contractor', 'labour', 'local-transfer', 'vdr', 'g1g3', 'renewal'], $this->boxOrder('Main'));
-        $this->assertSame(['users', 'report', 'configuration', 'activity-logs'], $this->boxOrder('Super Admin'));
+        $this->assertSame(['finance', 'dashboard', 'contractor', 'labour', 'local-transfer', 'vdr', 'g1g3', 'renewal', 'report'], $this->boxOrder('Main'));
+        $this->assertSame(['users', 'configuration', 'activity-logs'], $this->boxOrder('Super Admin'));
     }
 
     public function test_the_home_boxes_preview_shows_management_the_dashboard_box_with_their_modules(): void
@@ -400,7 +400,7 @@ class ConfigurationTest extends TestCase
 
         $this->assertNotContains('Dashboard', $boxes());
         $page->set('previewAs', 'management')->assertSee('Home, as Management see it');
-        $this->assertSame(['Dashboard', 'Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal', 'Finance'], $boxes());
+        $this->assertSame(['Dashboard', 'Contractor', 'Labour', 'Local Transfer', 'VDR', 'G1G3', 'Renewal', 'Finance', 'Report'], $boxes());
     }
 
     public function test_a_number_key_another_box_has_moves_and_that_box_takes_the_old_one(): void

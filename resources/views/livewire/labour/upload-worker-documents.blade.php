@@ -50,7 +50,7 @@
                         <flux:heading>{{ count($files) }} {{ Str::plural('file', count($files)) }} to upload</flux:heading>
                         <flux:text class="card-header-text">The type is guessed from the file name: check it. A PLKS, a passport and a police report need their no.</flux:text>
                     </div>
-                    <flux:button variant="ghost" size="sm" icon="undo-2" wire:click="resetUploads">Reset all</flux:button>
+                    <flux:button variant="filled" size="sm" wire:click="resetUploads">Reset all</flux:button>
                 </div>
 
                 <flux:table bleed container:class="directors-table" class="table-compact">
@@ -108,8 +108,8 @@
         @endif
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button type="submit" variant="primary" icon="upload" :disabled="! $files">
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button type="submit" variant="primary" :disabled="! $files">
                 Upload {{ count($files) ?: '' }} {{ Str::plural('document', count($files) ?: 2) }}
             </flux:button>
         </div>

@@ -6,8 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * VDR tracking log: what happened to a workorder or one of its batches (an event, recorded by SKIM), or a
- * note from staff to follow up (e.g. "2 worker cards not handed over yet"), marked done with the action taken.
+ * VDR tracking log: what happened to a workorder or one of its batches (an event, recorded by SKIM), a plain remark
+ * from staff, or a note from staff to follow up (e.g. "2 worker cards not handed over yet"), marked done with the action taken.
  */
 class VdrLog extends Model
 {
@@ -41,6 +41,7 @@ class VdrLog extends Model
         ]);
     }
 
+    /** A note to follow up (staff's plain remarks are kind "remark"). */
     public function isNote(): bool
     {
         return $this->kind === 'note';

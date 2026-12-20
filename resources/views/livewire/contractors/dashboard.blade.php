@@ -13,7 +13,7 @@
             <flux:subheading>Registered contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
-        <flux:button icon="building" :href="route('contractors.index')" wire:navigate>All contractors</flux:button>
+        <flux:button :href="route('contractors.index')" wire:navigate>All contractors</flux:button>
     </div>
 
     <flux:card class="stat-strip">

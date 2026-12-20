@@ -168,18 +168,18 @@
                     <flux:field>
                         <div class="config-photo-actions">
                             <flux:file-upload wire:model="upload" accept="image/png,image/jpeg,image/webp">
-                                <flux:button icon="image-up">
+                                <flux:button>
                                     <span wire:loading.remove wire:target="upload">{{ $photoPreview ? 'Upload another photo' : 'Upload a photo' }}</span>
                                     <span wire:loading wire:target="upload">Uploading…</span>
                                 </flux:button>
                             </flux:file-upload>
 
                             @if ($box->originalPhoto() && ! ($background === 'original' || ($background === 'current' && $box->hasOriginalPhoto())))
-                                <flux:button icon="undo-2" wire:click="useOriginal">Use the original photo</flux:button>
+                                <flux:button wire:click="useOriginal">Use the original photo</flux:button>
                             @endif
 
                             @if ($photoPreview)
-                                <flux:button variant="ghost" icon="swatch" wire:click="useTeal">No photo: teal box</flux:button>
+                                <flux:button variant="filled" wire:click="useTeal">No photo: teal box</flux:button>
                             @endif
                         </div>
                         <flux:description>JPG, PNG or WEBP, landscape, about 1400 pixels wide. Max 4 MB.</flux:description>
@@ -189,7 +189,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="primary">Save</flux:button>
                 </div>

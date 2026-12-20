@@ -12,40 +12,46 @@
         </div>
 
         @can('edit-module', 'vdr')
-            <flux:button variant="primary" icon="plus" :href="route('vdr.workorders.create')" wire:navigate>New workorder</flux:button>
+            <flux:button variant="primary" :href="route('vdr.workorders.create')" wire:navigate>New workorder</flux:button>
         @endcan
     </div>
 
     @include('livewire.vdr.partials.stat-strip')
 
-    {{-- Steps of the approval chain that are yours to do --}}
-    @php $mine = $this->waitingForMe; @endphp
-    @if ($mine->isNotEmpty() && ! $waiting)
-        <flux:callout color="amber" icon="user-check" inline>
-            <flux:callout.heading>{{ $mine->count() }} {{ str('batch')->plural($mine->count()) }} waiting for you</flux:callout.heading>
-            <flux:callout.text>
-                {{ $mine->take(4)->map(fn ($batch) => 'Batch '.$batch->batch_no.' ('.\App\Models\VdrBatch::APPROVAL_STEPS[$batch->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
-            </flux:callout.text>
-            <x-slot name="actions">
-                <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
-            </x-slot>
-        </flux:callout>
-    @endif
+    <x-callout-stack>
+        {{-- Steps of the approval chain that are yours to do --}}
+        @php $mine = $this->waitingForMe; @endphp
+        @if ($mine->isNotEmpty() && ! $waiting)
+            <div class="approval-callout">
+                <flux:callout color="amber" icon="user-check" inline>
+                    <flux:callout.heading>{{ $mine->count() }} {{ str('batch')->plural($mine->count()) }} waiting for you</flux:callout.heading>
+                    <flux:callout.text>
+                        {{ $mine->take(4)->map(fn ($batch) => 'Batch '.$batch->batch_no.' ('.\App\Models\VdrBatch::APPROVAL_STEPS[$batch->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
+                    </flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
 
-    {{-- Outsourced workers whose contract ends within 60 days or has ended --}}
-    @php $dueBatches = $this->dueBackBatches; @endphp
-    @if ($dueBatches->isNotEmpty() && ! $dueBack)
-        @php $overdue = $dueBatches->filter(fn ($batch) => $batch->contract_ends_at->isPast())->count(); @endphp
-        <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar" inline>
-            <flux:callout.heading>{{ $dueBatches->count() }} outsource {{ str('batch')->plural($dueBatches->count()) }} due back to CLAB{{ $overdue ? ', '.$overdue.' overdue' : '' }}</flux:callout.heading>
-            <flux:callout.text>
-                Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->contract_ends_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
-            </flux:callout.text>
-            <x-slot name="actions">
-                <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
-            </x-slot>
-        </flux:callout>
-    @endif
+        {{-- Outsourced workers whose contract ends within 60 days or has ended --}}
+        @php $dueBatches = $this->dueBackBatches; @endphp
+        @if ($dueBatches->isNotEmpty() && ! $dueBack)
+            @php $overdue = $dueBatches->filter(fn ($batch) => $batch->contract_ends_at->isPast())->count(); @endphp
+            <div class="approval-callout">
+                <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar" inline>
+                    <flux:callout.heading>{{ $dueBatches->count() }} outsource {{ str('batch')->plural($dueBatches->count()) }} due back to CLAB{{ $overdue ? ', '.$overdue.' overdue' : '' }}</flux:callout.heading>
+                    <flux:callout.text>
+                        Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->contract_ends_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
+                    </flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+    </x-callout-stack>
 
     {{-- Normal and Outsource workorders never mix: the legacy system kept them in separate modules --}}
     <div>
@@ -85,7 +91,7 @@
             <x-tag-filter />
 
             <flux:dropdown position="bottom" align="start">
-                <flux:button icon="sliders-horizontal">
+                <flux:button>
                     Filters
                     @if ($this->advancedFilterCount())
                         <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
@@ -112,7 +118,7 @@
             <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
 
             <x-remove-tag-button :$tag :total="$this->workorders->total()" />

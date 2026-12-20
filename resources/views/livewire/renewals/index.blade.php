@@ -12,7 +12,7 @@
         </div>
 
         @can('edit-module', 'renewal')
-            <flux:button variant="primary" icon="plus" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
+            <flux:button variant="primary" :href="route('renewals.create')" wire:navigate>New renewal</flux:button>
         @endcan
     </div>
 
@@ -49,7 +49,7 @@
             <x-tag-filter />
 
             <flux:dropdown position="bottom" align="start">
-                <flux:button icon="sliders-horizontal">
+                <flux:button>
                     Filters
                     @if ($this->advancedFilterCount())
                         <flux:badge size="sm" color="teal" class="filter-count">{{ $this->advancedFilterCount() }}</flux:badge>
@@ -74,7 +74,7 @@
             <x-saved-views :views="$this->savedViews" :active="$this->activeViewId" :can-save="$this->hasFilters()" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
 
             {{-- Filtered by a colour: take it off them all at once, on every page --}}

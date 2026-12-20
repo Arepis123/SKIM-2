@@ -12,8 +12,8 @@
         </div>
 
         <div class="detail-actions">
-            <flux:button icon="table-cells" :href="route('users.access')" wire:navigate>Access overview</flux:button>
-            <flux:button variant="primary" icon="plus" :href="route('users.create')" wire:navigate>Add user</flux:button>
+            <flux:button :href="route('users.access')" wire:navigate>Access overview</flux:button>
+            <flux:button variant="primary" :href="route('users.create')" wire:navigate>Add user</flux:button>
         </div>
     </div>
 
@@ -34,7 +34,7 @@
             </flux:select>
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
     </div>
@@ -173,9 +173,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button variant="danger" icon="user-x" wire:click="deactivate({{ $leaving->id }})">Deactivate</flux:button>
+                    <flux:button variant="danger" wire:click="deactivate({{ $leaving->id }})">Deactivate</flux:button>
                 </div>
             </div>
         @endif

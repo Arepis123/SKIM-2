@@ -10,7 +10,7 @@
 
         @can('edit-module', 'contractor')
             <flux:modal.trigger name="upload-document">
-                <flux:button variant="primary" size="sm" icon="upload">Upload</flux:button>
+                <flux:button variant="primary" size="sm">Upload</flux:button>
             </flux:modal.trigger>
         @endcan
     </div>
@@ -97,7 +97,7 @@
 
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
+                <flux:button variant="filled">Cancel</flux:button>
             </flux:modal.close>
             <flux:button type="submit" variant="primary">Upload</flux:button>
         </div>

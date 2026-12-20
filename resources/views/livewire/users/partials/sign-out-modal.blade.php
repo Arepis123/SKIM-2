@@ -14,9 +14,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="danger" icon="log-out">Sign out everywhere</flux:button>
+                <flux:button type="submit" variant="danger">Sign out everywhere</flux:button>
             </div>
         </form>
     @endif

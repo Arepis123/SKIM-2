@@ -149,6 +149,16 @@ class Worker extends Model
         'Perlis', 'Pulau Pinang', 'Putrajaya', 'Selangor', 'Terengganu',
     ];
 
+    /** An outsource worker belongs to the arrival batch of their entry date (ArrivalBatch); others to none. */
+    protected static function booted(): void
+    {
+        static::saving(function (Worker $worker): void {
+            if ($worker->isDirty(['type', 'entered_at']) || ($worker->type === 'outsource' && $worker->entered_at && ! $worker->arrival_batch_no)) {
+                $worker->arrival_batch_no = $worker->type === 'outsource' && $worker->entered_at ? ArrivalBatch::numberFor($worker->entered_at) : null;
+            }
+        });
+    }
+
     protected function casts(): array
     {
         return [

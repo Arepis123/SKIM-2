@@ -162,7 +162,8 @@ class UsersTest extends TestCase
         $this->actingAs($staff)->get(route('vdr.workorders.index'))->assertForbidden();
         $this->actingAs($staff)->get(route('contractors.show', $contractor))->assertForbidden();
 
-        $this->assertSame(['labour'], array_column(collect(Menu::boxes($staff)['sections'])->pluck('items')->flatten(1)->all(), 'key'));
+        // Report is everyone's: each report in it is for one module
+        $this->assertSame(['labour', 'report'], array_column(collect(Menu::boxes($staff)['sections'])->pluck('items')->flatten(1)->all(), 'key'));
 
         $search = Livewire::actingAs($staff)->test(GlobalSearch::class)->set('query', 'Bina')->instance()->groups();
         $this->assertNotContains('contractors', array_column($search, 'key'));
@@ -171,7 +172,7 @@ class UsersTest extends TestCase
         $management = User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'modules' => ['labour']]);
         $this->actingAs($management)->get(route('contractors.show', $contractor))->assertForbidden();
         $this->actingAs($management)->get(route('labour.workers'))->assertOk();
-        $this->assertSame(['dashboard', 'labour'], array_column(collect(Menu::boxes($management)['sections'])->pluck('items')->flatten(1)->all(), 'key'));
+        $this->assertSame(['dashboard', 'labour', 'report'], array_column(collect(Menu::boxes($management)['sections'])->pluck('items')->flatten(1)->all(), 'key'));
     }
 
     public function test_a_deactivated_user_is_signed_out_and_cannot_sign_in_until_reactivated(): void

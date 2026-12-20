@@ -77,21 +77,21 @@
                 @if ($sendProblem)
                     <flux:tooltip :content="$sendProblem">
                         <div>
-                            <flux:button variant="primary" icon="send" disabled>Send for approval</flux:button>
+                            <flux:button variant="primary" disabled>Send for approval</flux:button>
                         </div>
                     </flux:tooltip>
                 @else
-                    <flux:button variant="primary" icon="send" wire:click="startSend">Send for approval</flux:button>
+                    <flux:button variant="primary" wire:click="startSend">Send for approval</flux:button>
                 @endif
             @elseif ($myStep)
-                <flux:button icon="undo-2" wire:click="startReturn">Return to Operation</flux:button>
-                <flux:button variant="primary" icon="check" wire:click="startStep">{{ $waiting['action'] }}</flux:button>
+                <flux:button wire:click="startReturn">Return to Operation</flux:button>
+                <flux:button variant="primary" wire:click="startStep">{{ $waiting['action'] }}</flux:button>
             @elseif ($editsRenewals && $first && isset($first['page']))
-                <flux:button variant="primary" :icon="$first['icon']" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
+                <flux:button variant="primary" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
             @elseif ($editsRenewals && $first)
-                <flux:button variant="primary" :icon="$first['icon']" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+                <flux:button variant="primary" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
             @elseif ($canMarkDone)
-                <flux:button variant="primary" icon="check-check" wire:click="startMarkDone">Mark as done</flux:button>
+                <flux:button variant="primary" wire:click="startMarkDone">Mark as done</flux:button>
             @endif
 
             <flux:dropdown position="bottom" align="end">
@@ -133,168 +133,170 @@
         </x-stat>
     </flux:card>
 
-    {{-- Where the renewal stands --}}
-    @if ($returned)
-        <div class="approval-callout">
-            <flux:callout color="red" icon="undo-2"
-                :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')">
-                <flux:callout.text>
-                    Reason: {{ $returned->comment }}
-                    <x-info about="the return">
-                        <p>Put it right, then send the renewal for approval again.</p>
-                    </x-info>
-                </flux:callout.text>
-            </flux:callout>
-        </div>
-    @elseif ($waiting && $waiting['position'])
-        @php
-            $stepNo = array_search($renewal->approval_step, $stepKeys, true) + 1;
-            $holders = \App\Models\User::inPosition($waiting['position'], \App\Models\PermitRenewal::MODULE)->orderBy('name')->pluck('name');
-        @endphp
-        <div class="approval-callout">
-            <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'">
-                <flux:callout.text>
-                    @if ($myStep)
-                        Check the application, then {{ mb_strtolower($waiting['action']) }} it.
-                        <x-info about="your step">
-                            <p>If something is wrong, return it to Operation with the reason.</p>
+    <x-callout-stack>
+        {{-- Where the renewal stands --}}
+        @if ($returned)
+            <div class="approval-callout">
+                <flux:callout color="red" icon="undo-2"
+                    :heading="'Returned to Operation by '.$returned->by_name.' at “'.$returned->stepLabel().'” on '.$returned->acted_at->format('d M Y')">
+                    <flux:callout.text>
+                        Reason: {{ $returned->comment }}
+                        <x-info about="the return">
+                            <p>Put it right, then send the renewal for approval again.</p>
                         </x-info>
-                    @elseif ($holders->isNotEmpty())
-                        {{ $holders->join(', ', ' or ') }} can do this step.
-                        <x-info about="this step">
-                            <p>They have been notified.</p>
-                        </x-info>
-                    @else
-                        No one holds the {{ $waiting['holder'] }} approval step yet.
-                        <x-info about="this step">
-                            <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
-                        </x-info>
-                    @endif
-                </flux:callout.text>
-            </flux:callout>
-        </div>
-    @elseif ($renewal->approvalRequest && ($renewal->isInApproval() || $untouched))
-        {{-- The CEO's step: decided in Notifications --}}
-        <x-approval-callout :request="$renewal->approvalRequest" :next="$untouched" />
-    @elseif ($pending !== [])
-        {{-- Each step some workers wait for (the others don't wait for them), then who is on hold --}}
-        @foreach ($pending as $step)
-            @if ($step['workers']->isNotEmpty())
-                <div class="approval-callout" wire:key="next-{{ $step['stage'] }}">
-                    <flux:callout color="sky" :icon="$step['icon']" :heading="'Next: '.$step['action'].$whom($step['workers'])" inline>
+                    </flux:callout.text>
+                </flux:callout>
+            </div>
+        @elseif ($waiting && $waiting['position'])
+            @php
+                $stepNo = array_search($renewal->approval_step, $stepKeys, true) + 1;
+                $holders = \App\Models\User::inPosition($waiting['position'], \App\Models\PermitRenewal::MODULE)->orderBy('name')->pluck('name');
+            @endphp
+            <div @class(['approval-callout', 'is-info' => ! $myStep])>
+                <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
+                    :heading="($myStep ? 'Your step: ' : 'Waiting for '.$waiting['holder'].': ').$waiting['label'].' (step '.$stepNo.' of '.count($steps).')'">
+                    <flux:callout.text>
+                        @if ($myStep)
+                            Check the application, then {{ mb_strtolower($waiting['action']) }} it.
+                            <x-info about="your step">
+                                <p>If something is wrong, return it to Operation with the reason.</p>
+                            </x-info>
+                        @elseif ($holders->isNotEmpty())
+                            {{ $holders->join(', ', ' or ') }} can do this step.
+                            <x-info about="this step">
+                                <p>They have been notified.</p>
+                            </x-info>
+                        @else
+                            No one holds the {{ $waiting['holder'] }} approval step yet.
+                            <x-info about="this step">
+                                <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
+                            </x-info>
+                        @endif
+                    </flux:callout.text>
+                </flux:callout>
+            </div>
+        @elseif ($renewal->approvalRequest && ($renewal->isInApproval() || $untouched))
+            {{-- The CEO's step: decided in Notifications --}}
+            <x-approval-callout :request="$renewal->approvalRequest" :next="$untouched" />
+        @elseif ($pending !== [])
+            {{-- Each step some workers wait for (the others don't wait for them), then who is on hold --}}
+            @foreach ($pending as $step)
+                @if ($step['workers']->isNotEmpty())
+                    <div class="approval-callout" wire:key="next-{{ $step['stage'] }}">
+                        <flux:callout color="sky" :icon="$step['icon']" :heading="'Next: '.$step['action'].$whom($step['workers'])" inline>
+                            <flux:callout.text>
+                                {{ $step['text'] }}
+                                @isset($step['info'])
+                                    <x-info :about="$step['action']">
+                                        @foreach ($step['info'] as $point)
+                                            <p>{{ $point }}</p>
+                                        @endforeach
+                                    </x-info>
+                                @endisset
+                            </flux:callout.text>
+                            @if ($editsRenewals && $step['stage'] !== $first['stage'])
+                                <x-slot name="actions">
+                                    @if (isset($step['page']))
+                                        <flux:button size="sm" :href="route($step['page'], $renewal)" wire:navigate>{{ $step['action'] }}</flux:button>
+                                    @else
+                                        <flux:button size="sm" wire:click="startProgress('{{ $step['stage'] }}')">{{ $step['action'] }}</flux:button>
+                                    @endif
+                                </x-slot>
+                            @endif
+                        </flux:callout>
+                    </div>
+                @endif
+            @endforeach
+            @if (($held = $pending[0]['stage'] === 'approved' ? $pending[0]['held'] : collect())->isNotEmpty())
+                @php
+                    $holdDays = \App\Models\PermitRenewal::HOLD_DAYS;
+                    $overdue = fn ($worker) => (bool) $worker->held_at?->lt(today()->subDays($holdDays));
+                    $late = $held->filter($overdue)->count();
+                    $since = fn ($worker) => $worker->holdLabel().($worker->held_at ? ' since '.$worker->held_at->format('d M Y') : '');
+                @endphp
+                {{-- One line: the reason (and since when, for one worker), and a follow-up once over HOLD_DAYS; each worker and what to do in Info --}}
+                <div class="approval-callout" wire:key="held">
+                    <flux:callout color="amber" icon="clock" :heading="'On hold'.($whom($held) ?: ' · every worker')" inline>
                         <flux:callout.text>
-                            {{ $step['text'] }}
-                            @isset($step['info'])
-                                <x-info :about="$step['action']">
-                                    @foreach ($step['info'] as $point)
-                                        <p>{{ $point }}</p>
+                            {{ $held->count() === 1 ? $since($held->first()) : $held->groupBy('hold_reason')->map(fn ($some) => $some->first()->holdLabel().' ('.$some->count().')')->join(', ') }}.
+                            @if ($late)
+                                {{ $held->count() === 1 ? 'Over '.$holdDays.' days' : $late.' over '.$holdDays.' days' }}: follow {{ $late === 1 ? 'it' : 'them' }} up with Immigration.
+                            @endif
+                            <x-info about="the workers on hold">
+                                @if ($held->count() > 1)
+                                    @foreach ($held as $worker)
+                                        <p>{{ $worker->name }}: {{ $since($worker) }}{{ $overdue($worker) ? ', over '.$holdDays.' days' : '' }}.</p>
                                     @endforeach
-                                </x-info>
-                            @endisset
-                        </flux:callout.text>
-                        @if ($editsRenewals && $step['stage'] !== $first['stage'])
-                            <x-slot name="actions">
-                                @if (isset($step['page']))
-                                    <flux:button size="sm" :href="route($step['page'], $renewal)" wire:navigate>{{ $step['action'] }}</flux:button>
-                                @else
-                                    <flux:button size="sm" wire:click="startProgress('{{ $step['stage'] }}')">{{ $step['action'] }}</flux:button>
                                 @endif
+                                <p>Follow a hold up with Immigration once it is over {{ $holdDays }} days.</p>
+                                <p>Submit to JIM once Immigration let them through, or leave them out on the Workers tab.</p>
+                            </x-info>
+                        </flux:callout.text>
+                        @if ($editsRenewals && $first['stage'] !== 'approved')
+                            <x-slot name="actions">
+                                <flux:button size="sm" wire:click="startProgress('approved')">Submit to JIM</flux:button>
                             </x-slot>
                         @endif
                     </flux:callout>
                 </div>
             @endif
-        @endforeach
-        @if (($held = $pending[0]['stage'] === 'approved' ? $pending[0]['held'] : collect())->isNotEmpty())
-            @php
-                $holdDays = \App\Models\PermitRenewal::HOLD_DAYS;
-                $overdue = fn ($worker) => (bool) $worker->held_at?->lt(today()->subDays($holdDays));
-                $late = $held->filter($overdue)->count();
-                $since = fn ($worker) => $worker->holdLabel().($worker->held_at ? ' since '.$worker->held_at->format('d M Y') : '');
-            @endphp
-            {{-- One line: the reason (and since when, for one worker), and a follow-up once over HOLD_DAYS; each worker and what to do in Info --}}
-            <div class="approval-callout" wire:key="held">
-                <flux:callout color="amber" icon="clock" :heading="'On hold'.($whom($held) ?: ' · every worker')" inline>
+        @elseif ($renewal->status === 'completed')
+            @php $handovers = $workers->pluck('handover_type')->filter()->unique(); @endphp
+            <div class="approval-callout is-info">
+                <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$renewal->completed_at->format('d M Y')"
+                    :text="$workers->where('outcome', 'renewed')->count().' of '.$workers->count().' '.str('permit')->plural($workers->count()).' renewed. '.match (true) {
+                        $fromEclab => 'ePass and temporary pass uploaded to e-CLAB.',
+                        $handovers->count() > 1 => 'Passports handed back, some by reverse courier.',
+                        $handovers->first() === 'courier' => 'Passports sent back by reverse courier.',
+                        default => 'Passports handed back at the counter.',
+                    }" />
+            </div>
+        @elseif ($renewal->status === 'closed')
+            <div class="approval-callout is-info">
+                <flux:callout icon="circle-x" :heading="'Closed on '.$renewal->closed_at?->format('d M Y')" :text="'Reason: '.$renewal->close_reason" />
+            </div>
+        @elseif ($editable)
+            <div @class(['approval-callout', 'is-info' => ! $sendProblem]) x-data="{ open: true }" x-show="open">
+                @php $missingDocuments = $sendProblem && $sendProblem === $renewal->documentsProblem() ? $renewal->missingDocuments() : []; @endphp
+                <flux:callout icon="pencil" color="sky" heading="Draft: check it, then send it for approval">
                     <flux:callout.text>
-                        {{ $held->count() === 1 ? $since($held->first()) : $held->groupBy('hold_reason')->map(fn ($some) => $some->first()->holdLabel().' ('.$some->count().')')->join(', ') }}.
-                        @if ($late)
-                            {{ $held->count() === 1 ? 'Over '.$holdDays.' days' : $late.' over '.$holdDays.' days' }}: follow {{ $late === 1 ? 'it' : 'them' }} up with Immigration.
-                        @endif
-                        <x-info about="the workers on hold">
-                            @if ($held->count() > 1)
-                                @foreach ($held as $worker)
-                                    <p>{{ $worker->name }}: {{ $since($worker) }}{{ $overdue($worker) ? ', over '.$holdDays.' days' : '' }}.</p>
+                        @if ($missingDocuments)
+                            Tick off {{ count($missingDocuments) }} required {{ str('document')->plural(count($missingDocuments)) }} first.
+                            <x-info about="the documents still to tick off">
+                                @foreach ($missingDocuments as $document)
+                                    <p>{{ $document }}</p>
                                 @endforeach
-                            @endif
-                            <p>Follow a hold up with Immigration once it is over {{ $holdDays }} days.</p>
-                            <p>Submit to JIM once Immigration let them through, or leave them out on the Workers tab.</p>
-                        </x-info>
+                            </x-info>
+                        @elseif ($sendProblem)
+                            {{ $sendProblem }}
+                        @else
+                            Workers can still be changed.
+                            <x-info about="changing the workers">
+                                <p>Take a worker out, or change their new passport or permit date.</p>
+                            </x-info>
+                        @endif
                     </flux:callout.text>
-                    @if ($editsRenewals && $first['stage'] !== 'approved')
-                        <x-slot name="actions">
-                            <flux:button size="sm" wire:click="startProgress('approved')">Submit to JIM</flux:button>
-                        </x-slot>
-                    @endif
+                    <x-slot name="controls">
+                        <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
+                    </x-slot>
                 </flux:callout>
             </div>
         @endif
-    @elseif ($renewal->status === 'completed')
-        @php $handovers = $workers->pluck('handover_type')->filter()->unique(); @endphp
-        <div class="approval-callout">
-            <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$renewal->completed_at->format('d M Y')"
-                :text="$workers->where('outcome', 'renewed')->count().' of '.$workers->count().' '.str('permit')->plural($workers->count()).' renewed. '.match (true) {
-                    $fromEclab => 'ePass and temporary pass uploaded to e-CLAB.',
-                    $handovers->count() > 1 => 'Passports handed back, some by reverse courier.',
-                    $handovers->first() === 'courier' => 'Passports sent back by reverse courier.',
-                    default => 'Passports handed back at the counter.',
-                }" />
-        </div>
-    @elseif ($renewal->status === 'closed')
-        <div class="approval-callout">
-            <flux:callout icon="circle-x" :heading="'Closed on '.$renewal->closed_at?->format('d M Y')" :text="'Reason: '.$renewal->close_reason" />
-        </div>
-    @elseif ($editable)
-        <div class="approval-callout" x-data="{ open: true }" x-show="open">
-            @php $missingDocuments = $sendProblem && $sendProblem === $renewal->documentsProblem() ? $renewal->missingDocuments() : []; @endphp
-            <flux:callout icon="pencil" color="sky" heading="Draft: check it, then send it for approval">
-                <flux:callout.text>
-                    @if ($missingDocuments)
-                        Tick off {{ count($missingDocuments) }} required {{ str('document')->plural(count($missingDocuments)) }} first.
-                        <x-info about="the documents still to tick off">
-                            @foreach ($missingDocuments as $document)
-                                <p>{{ $document }}</p>
-                            @endforeach
-                        </x-info>
-                    @elseif ($sendProblem)
-                        {{ $sendProblem }}
-                    @else
-                        Workers can still be changed.
-                        <x-info about="changing the workers">
-                            <p>Take a worker out, or change their new passport or permit date.</p>
-                        </x-info>
-                    @endif
-                </flux:callout.text>
-                <x-slot name="controls">
-                    <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
-                </x-slot>
-            </flux:callout>
-        </div>
-    @endif
 
-    {{-- The draft's workorder type doesn't fit its workers' last permit dates: a warning, staff decide --}}
-    {{-- Once it has ended: marked as done for audit, or to mark --}}
-    <x-done-callout :record="$renewal" what="renewal" />
+        {{-- Once it has ended: marked as done for audit, or to mark --}}
+        <x-done-callout :record="$renewal" what="renewal" />
 
-    @if ($typeWarning)
-        <div class="approval-callout">
-            <flux:callout color="amber" icon="triangle-exclamation-point" :heading="'Check the workorder type: '.$renewal->workorderTypeLabel()" :text="$typeWarning" inline>
-                <x-slot name="actions">
-                    <flux:button size="sm" wire:click="$set('tab', 'details')">Change it</flux:button>
-                </x-slot>
-            </flux:callout>
-        </div>
-    @endif
+        {{-- The draft's workorder type doesn't fit its workers' last permit dates: a warning, staff decide --}}
+        @if ($typeWarning)
+            <div class="approval-callout">
+                <flux:callout color="amber" icon="triangle-exclamation-point" :heading="'Check the workorder type: '.$renewal->workorderTypeLabel()" :text="$typeWarning" inline>
+                    <x-slot name="actions">
+                        <flux:button size="sm" wire:click="$set('tab', 'details')">Change it</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+    </x-callout-stack>
 
     {{-- Tabs --}}
     <flux:tab.group class="detail-tabs">
@@ -540,8 +542,8 @@
                                         <div class="item-row-text">
                                             <flux:text variant="strong">The receipt covers</flux:text>
                                         </div>
-                                        <div class="item-row-value">
-                                            <flux:checkbox.all label="Tick all" />
+                                        <div class="item-row-value flex justify-end">
+                                            <div class="w-24"><flux:checkbox.all label="Tick all" /></div>
                                         </div>
                                     </div>
                                     @foreach (\App\Models\PermitRenewal::FEES as $key => $fee)
@@ -550,8 +552,8 @@
                                                 <flux:text variant="strong">{{ $fee['label'] }}</flux:text>
                                                 <flux:text size="sm">{{ $fee['description'] }}</flux:text>
                                             </div>
-                                            <div class="item-row-value">
-                                                <flux:checkbox :value="$key" label="Covered" />
+                                            <div class="item-row-value flex justify-end">
+                                                <div class="w-24"><flux:checkbox :value="$key" label="Covered" /></div>
                                             </div>
                                         </div>
                                     @endforeach
@@ -795,9 +797,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary" icon="send">Send for approval</flux:button>
+                    <flux:button type="submit" variant="primary">Send for approval</flux:button>
                 </div>
             </form>
         @endif
@@ -819,9 +821,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary" icon="check">{{ $waiting['action'] }}</flux:button>
+                    <flux:button type="submit" variant="primary">{{ $waiting['action'] }}</flux:button>
                 </div>
             </form>
         @endif
@@ -840,9 +842,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="danger" icon="undo-2">Return to Operation</flux:button>
+                    <flux:button type="submit" variant="danger">Return to Operation</flux:button>
                 </div>
             </form>
         @endif
@@ -864,7 +866,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="primary">Save</flux:button>
                 </div>
@@ -923,7 +925,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Keep worker</flux:button>
+                        <flux:button variant="filled">Keep worker</flux:button>
                     </flux:modal.close>
                     <flux:button type="submit" variant="danger">{{ $editable ? 'Take out' : 'Leave out' }}</flux:button>
                 </div>
@@ -959,9 +961,9 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Cancel</flux:button>
+                        <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary" icon="send">Send to the CEO</flux:button>
+                    <flux:button type="submit" variant="primary">Send to the CEO</flux:button>
                 </div>
             </form>
         @endif

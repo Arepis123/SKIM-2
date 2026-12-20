@@ -11,8 +11,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * One outsourced worker on CLAB's contract with a contractor (see OutsourceContract): the legacy contract_worker
  * row, which e-Salary reads to know whose salary each contractor pays. It starts at the handover of the local
- * transfer or VDR batch that made it, and ends early (ended_at, with the reason) when the worker leaves the
- * contractor first: moved on or returned to CLAB by local transfer, or no longer active.
+ * transfer or VDR batch that made it, or once an outsource renewal renewed the worker's permit, and ends early
+ * (ended_at, with the reason) when the worker leaves the contractor first: moved on or returned to CLAB by local
+ * transfer, no longer active, or given a new contract on renewal.
  */
 class WorkerContract extends Model
 {
@@ -41,6 +42,11 @@ class WorkerContract extends Model
     public function batch(): BelongsTo
     {
         return $this->belongsTo(VdrBatch::class, 'vdr_batch_id');
+    }
+
+    public function outsourceRenewal(): BelongsTo
+    {
+        return $this->belongsTo(OutsourceRenewal::class);
     }
 
     /** The day it stopped, or stops: early, or at its end. */
@@ -75,16 +81,17 @@ class WorkerContract extends Model
     }
 
     /**
-     * Put each worker on contract $contractNo with the contractor, from $startsOn for $months months.
+     * Put each worker on a contract with the contractor, from $startsOn for $months months.
      *
      * @param  iterable<Worker>  $workers
-     * @param  array{local_transfer_id?: int, vdr_batch_id?: int}  $source
+     * @param  array{local_transfer_id?: int, vdr_batch_id?: int, outsource_renewal_id?: int}  $source
+     * @return list<self>
      */
-    public static function startFor(iterable $workers, int $contractorId, string $contractNo, CarbonInterface $startsOn, int $months, array $source, ?string $by): void
+    public static function startFor(iterable $workers, int $contractorId, CarbonInterface $startsOn, int $months, array $source, ?string $by): array
     {
+        $contracts = [];
         foreach ($workers as $worker) {
-            static::create([
-                'contract_no' => $contractNo,
+            $contracts[] = static::create([
                 'contractor_id' => $contractorId,
                 'worker_id' => $worker->id,
                 'period_months' => $months,
@@ -93,6 +100,20 @@ class WorkerContract extends Model
                 'created_by' => $by,
             ] + $source);
         }
+
+        return $contracts;
+    }
+
+    /**
+     * The renewal contracts printed on one letter with $contract: the renewed workers placed with the same contractor
+     * for the same dates.
+     */
+    public function scopeOnRenewalLetterWith(Builder $query, self $contract): Builder
+    {
+        return $query->whereNotNull('worker_contracts.outsource_renewal_id')
+            ->where('worker_contracts.contractor_id', $contract->contractor_id)
+            ->whereDate('worker_contracts.starts_at', $contract->starts_at)
+            ->whereDate('worker_contracts.ends_at', $contract->ends_at);
     }
 
     /** End early, on $on and for $reason, the worker's contracts that would run past that day (with one contractor, if given). */

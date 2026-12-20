@@ -56,7 +56,7 @@
         </div>
 
         @can('edit-module', 'contractor')
-            <flux:button size="sm" variant="primary" icon="refresh-cw" :href="route('contractors.change-status', ['contractor' => $contractor->id])" wire:navigate>Change status</flux:button>
+            <flux:button size="sm" variant="primary" :href="route('contractors.change-status', ['contractor' => $contractor->id])" wire:navigate>Change status</flux:button>
         @endcan
     </div>
 

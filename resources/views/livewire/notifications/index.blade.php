@@ -25,7 +25,7 @@
         </div>
 
         @if ($tab === 'notifications' && $unread)
-            <flux:button icon="check-check" wire:click="markAllRead">Mark all as read</flux:button>
+            <flux:button wire:click="markAllRead">Mark all as read</flux:button>
         @endif
     </div>
 
@@ -300,7 +300,7 @@
 
             @if (! empty($opened->data['url']))
                 <div class="flyout-actions">
-                    <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$opened->data['url']" wire:navigate>{{ $opened->data['action'] ?? 'Open' }}</flux:button>
+                    <flux:button size="sm" variant="primary" :href="$opened->data['url']" wire:navigate>{{ $opened->data['action'] ?? 'Open' }}</flux:button>
                 </div>
             @endif
         @endif

@@ -10,7 +10,7 @@
 @section('date', $batch->contract_generated_at->format('d F Y'))
 
 @section('body')
-    <p class="letter-subject">Contract {{ $batch->contract_no }} for the placement of outsourced workers</p>
+    <p class="letter-subject">Contract for the placement of outsourced workers</p>
 
     <p>This contract is made between:</p>
 

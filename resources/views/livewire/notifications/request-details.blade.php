@@ -336,13 +336,160 @@
             </flux:table.rows>
         </flux:table>
         @break
+
+    @case('outsource_renewal')
+        <div>
+            <div>
+                <flux:text>Workorder no.</flux:text>
+                <flux:heading>{{ $subject->workorder_no }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Arrival batch</flux:text>
+                <flux:heading>{{ $subject->batchLabel() }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Nationality</flux:text>
+                <flux:heading>{{ $subject->nationality }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>FOMEMA suitable</flux:text>
+                <flux:heading>{{ $subject->workers->where('fomema_status', 'suitable')->whereNull('outcome')->count() }} of {{ $subject->workers->whereNull('outcome')->count() }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Renewal status</flux:text>
+                <flux:badge size="sm" :color="$subject->stageColor()">{{ $subject->stageLabel() }}</flux:badge>
+            </div>
+        </div>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Approval so far</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Step</flux:table.column>
+                <flux:table.column>By</flux:table.column>
+                <flux:table.column>Date</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->roundSteps() as $step)
+                    <flux:table.row :key="'ors-'.$step->id">
+                        <flux:table.cell variant="strong">{{ $step->stepLabel() }}{{ $step->isReturned() ? ' (returned)' : '' }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->by_name }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->acted_at->format('d M Y') }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Workers ({{ $subject->workers->whereNull('outcome')->count() }})</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Worker</flux:table.column>
+                <flux:table.column>Contractor</flux:table.column>
+                <flux:table.column>Permit ends</flux:table.column>
+                <flux:table.column>FOMEMA</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->workers->whereNull('outcome') as $worker)
+                    <flux:table.row :key="'ow-'.$worker->id">
+                        <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->contractor?->name ?? '—' }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->permit_expires_at?->format('d M Y') ?? '—' }}</flux:table.cell>
+                        <flux:table.cell><flux:badge size="sm" :color="$worker->fomemaColor()">{{ $worker->fomemaLabel() }}</flux:badge></flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+        @break
+
+    @case('payment_request')
+        <div>
+            <div>
+                <flux:text>Reference no.</flux:text>
+                <flux:heading>{{ $subject->reference_no }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>For</flux:text>
+                <flux:heading>{{ $subject->purposeLabel() }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Amount</flux:text>
+                <flux:heading>{{ $subject->amountLabel() }} <span class="font-normal text-zinc-500">(RM {{ number_format((float) $subject->amount_per_worker, 2) }} × {{ $subject->workers_count }})</span></flux:heading>
+            </div>
+            <div>
+                <flux:text>Outsource renewal</flux:text>
+                <flux:heading>{{ $subject->renewal->workorder_no }} · {{ $subject->renewal->nationality }}</flux:heading>
+            </div>
+            <div>
+                <flux:text>Requested by</flux:text>
+                <flux:heading>{{ $subject->requested_by }}</flux:heading>
+            </div>
+        </div>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Approval so far</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Step</flux:table.column>
+                <flux:table.column>By</flux:table.column>
+                <flux:table.column>Date</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->roundSteps() as $step)
+                    <flux:table.row :key="'prs-'.$step->id">
+                        <flux:table.cell variant="strong">{{ $step->stepLabel() }}{{ $step->isReturned() ? ' (returned)' : '' }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->by_name }}</flux:table.cell>
+                        <flux:table.cell>{{ $step->acted_at->format('d M Y') }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+
+        <flux:separator variant="subtle" class="flyout-divider" />
+        <flux:heading>Workers ({{ $subject->workers->count() }})</flux:heading>
+        <flux:table class="table-compact flyout-table">
+            <flux:table.columns>
+                <flux:table.column>Worker</flux:table.column>
+                <flux:table.column>Passport no.</flux:table.column>
+                <flux:table.column>Contractor</flux:table.column>
+            </flux:table.columns>
+            <flux:table.rows>
+                @foreach ($subject->workers as $worker)
+                    <flux:table.row :key="'pw-'.$worker->id">
+                        <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
+                        <flux:table.cell>{{ $worker->contractor?->name ?? '—' }}</flux:table.cell>
+                    </flux:table.row>
+                @endforeach
+            </flux:table.rows>
+        </flux:table>
+        @break
 @endswitch
 
-@if ($problem)
-    <div class="approval-callout">
-        <flux:callout color="red" icon="circle-exclamation-point" heading="Can't be approved as it stands" :text="$problem" />
-    </div>
-@endif
+<x-callout-stack wire:key="callouts-{{ $request->id }}">
+    @if ($problem)
+        <div class="approval-callout">
+            <flux:callout color="red" icon="circle-exclamation-point" heading="Can't be approved as it stands" :text="$problem" />
+        </div>
+    @endif
+
+    {{-- Where it stands, for those who don't decide it --}}
+    @unless ($canDecide)
+        @if ($request->status === 'withdrawn')
+            <div class="approval-callout is-info">
+                <flux:callout icon="undo-2" :heading="'Withdrawn on '.$request->decided_at->format('d M Y')" text="Staff cancelled what they asked for before it was decided." />
+            </div>
+        @else
+            <x-approval-callout :request="$request" />
+        @endif
+
+        @if ($request->status === 'pending' && $request->requested_by === auth()->id() && auth()->user()->isCeo())
+            <div class="approval-callout is-info">
+                <flux:callout icon="circle-question-mark" heading="This is your own request" text="Another user whose position is CEO decides it." />
+            </div>
+        @endif
+    @endunless
+</x-callout-stack>
 
 @if ($canDecide)
     {{-- The CEO decides: the first user whose position is CEO to approve or reject closes the request for everyone --}}
@@ -355,26 +502,10 @@
             <flux:button wire:click="approve" :disabled="(bool) $problem">Approve</flux:button>
         </div>
     </div>
-@else
-    @if ($request->status === 'withdrawn')
-        <div class="approval-callout">
-            <flux:callout icon="undo-2" :heading="'Withdrawn on '.$request->decided_at->format('d M Y')" text="Staff cancelled what they asked for before it was decided." />
-        </div>
-    @else
-        <x-approval-callout :request="$request" />
-    @endif
-
-    @if ($request->status === 'pending' && $request->requested_by === auth()->id() && auth()->user()->isCeo())
-        <div class="approval-callout">
-            <flux:callout icon="circle-question-mark" heading="This is your own request" text="Another user whose position is CEO decides it." />
-        </div>
-    @endif
-
-    @if ($request->recordUrl() && auth()->user()->canOpen($request->module()))
-        <div class="flyout-actions">
-            <flux:button size="sm" variant="primary" icon:trailing="chevron-right" :href="$request->recordUrl()" wire:navigate>
-                {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', 'vdr_batch' => 'Open VDR batch', 'permit_renewal' => 'Open PLKS renewal', default => 'Open record' } }}
-            </flux:button>
-        </div>
-    @endif
+@elseif ($request->recordUrl() && auth()->user()->canOpen($request->module()))
+    <div class="flyout-actions">
+        <flux:button size="sm" variant="primary" :href="$request->recordUrl()" wire:navigate>
+            {{ match ($request->subject_type) { 'leave' => 'Open leave application', 'special_pass' => 'Open special pass application', 'local_transfer' => 'Open local transfer', 'vdr_batch' => 'Open VDR batch', 'permit_renewal' => 'Open PLKS renewal', 'outsource_renewal' => 'Open outsource renewal', 'payment_request' => 'Open payment request', default => 'Open record' } }}
+        </flux:button>
+    </div>
 @endif

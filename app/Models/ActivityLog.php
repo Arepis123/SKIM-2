@@ -99,6 +99,13 @@ class ActivityLog extends Model
         PermitRenewalWorker::class => 'renewal',
         PermitRenewalApprovalStep::class => 'renewal',
         PermitRenewalLog::class => 'renewal',
+        OutsourceRenewal::class => 'renewal',
+        OutsourceRenewalWorker::class => 'renewal',
+        OutsourceRenewalApprovalStep::class => 'renewal',
+        OutsourceRenewalLog::class => 'renewal',
+        PaymentRequest::class => 'renewal',
+        PaymentRequestApprovalStep::class => 'renewal',
+        ArrivalBatch::class => 'labour',
         ListOption::class => 'configuration',
         ClabSystem::class => 'configuration',
         Recruiter::class => 'configuration',
@@ -120,6 +127,7 @@ class ActivityLog extends Model
         VdrWorkorder::class => 'vdr.workorders.show',
         VdrBatch::class => 'vdr.batches.show',
         PermitRenewal::class => 'renewals.show',
+        OutsourceRenewal::class => 'outsource-renewals.show',
         User::class => 'users.edit',
     ];
 

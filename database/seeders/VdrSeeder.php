@@ -837,7 +837,7 @@ class VdrSeeder extends Seeder
         $this->joinLabour($batch, $handedOver, $completed, $contractEnd);
         $batch->update(['handed_over_at' => $handedOver->toDateString()]);
         $this->log($batch, $handedOver, "Handed over to the contractor: {$came} ".str('worker')->plural($came).' added to Labour. PLKS applied for.'
-            .($contractEnd ? " On contract {$batch->contract_no}, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $officer);
+            .($contractEnd ? " On contract for {$batch->contractPeriodLabel()}, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $officer);
         if ($completed) {
             $batch->update(['completed_at' => $completed->toDateString()]);
             $this->log($batch, $completed, "PLKS issued for {$came} ".str('worker')->plural($came).'. Batch completed.', $officer);
@@ -852,13 +852,12 @@ class VdrSeeder extends Seeder
     {
         $startsOn ??= $at->copy()->addDays(3)->startOfDay();
         $batch->update([
-            'contract_no' => OutsourceContract::nextNo($at),
             'contract_starts_at' => $startsOn->toDateString(),
             'contract_ends_at' => OutsourceContract::end($startsOn)->toDateString(),
             'contract_generated_at' => $at,
             'contract_generated_by' => $by,
         ]);
-        $this->log($batch, $at, "Contract {$batch->contract_no} generated: one year with {$batch->workorder->contractor->name}, planned from {$startsOn->format('d M Y')}.", $by);
+        $this->log($batch, $at, "Contract generated: one year with {$batch->workorder->contractor->name}, planned from {$startsOn->format('d M Y')}.", $by);
     }
 
     /**

@@ -247,7 +247,7 @@
         </flux:card>
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary" :disabled="(bool) $contractorProblem">
                 Save as draft{{ count($workerIds) ? ' ('.count($workerIds).')' : '' }}
             </flux:button>
@@ -281,7 +281,7 @@
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="ghost">Go back</flux:button>
+                        <flux:button variant="filled">Go back</flux:button>
                     </flux:modal.close>
                     <flux:button variant="primary" wire:click="submit(true)">Save {{ count($preview) }} drafts</flux:button>
                 </div>

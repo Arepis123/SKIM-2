@@ -28,8 +28,8 @@
         </div>
 
         <div class="detail-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button variant="primary" icon="check" wire:click="review">Save changes</flux:button>
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button variant="primary" wire:click="review">Save changes</flux:button>
         </div>
     </div>
 
@@ -166,8 +166,8 @@
         </flux:card>
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button type="submit" variant="primary" icon="check">Save changes</flux:button>
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button type="submit" variant="primary">Save changes</flux:button>
         </div>
     </form>
 

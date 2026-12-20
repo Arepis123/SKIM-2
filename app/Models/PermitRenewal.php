@@ -62,8 +62,11 @@ class PermitRenewal extends Model
     /** A worker on hold this many days is followed up (FOLLOW_UPS). */
     public const HOLD_DAYS = 14;
 
-    /** Why Immigration hold a worker up, so they are put on hold while the others go to JIM (the user, 18 Dec 2026). */
-    public const HOLD_REASONS = ['special_pass' => 'Special Pass', 'senarai_syak' => 'Senarai Syak'];
+    /**
+     * Why Immigration hold a worker up, so they are put on hold while the others go to JIM (the user, 18 Dec 2026), or,
+     * with the outsource renewal, details to correct first, such as a wrong date of birth (the user, 19 Dec 2026).
+     */
+    public const HOLD_REASONS = ['special_pass' => 'Special Pass', 'senarai_syak' => 'Senarai Syak', 'details_to_correct' => 'Details to correct'];
 
     /** Renewals to follow up, as the legacy renewal dashboard counted them (scopeFollowUp()). */
     public const FOLLOW_UPS = [
@@ -131,7 +134,7 @@ class PermitRenewal extends Model
     public const NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Take the application and the passports to JIM, then record the date.',
-            'info' => ['If Immigration hold a worker up (Special Pass or Senarai Syak), put them on hold to submit later. The others don\'t wait.']],
+            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to correct), put them on hold to submit later. The others don\'t wait.']],
         'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as their passport comes back.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
@@ -149,7 +152,7 @@ class PermitRenewal extends Model
     public const ECLAB_NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Submit the application to JIM, then record the date.',
-            'info' => ['If Immigration hold a worker up (Special Pass or Senarai Syak), put them on hold to submit later. The others don\'t wait.']],
+            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to correct), put them on hold to submit later. The others don\'t wait.']],
         'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as it comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
@@ -978,7 +981,7 @@ class PermitRenewal extends Model
         if ($step === 'processed') {
             $this->update(['person_in_charge' => $by->name]);
             foreach ($this->workers()->with('labourWorker')->get() as $worker) {
-                $worker->markInProgress($this->workorder_no, $by->name);
+                $worker->markInProgress($this->approvalName(), $by->name);
             }
         }
         if ($step === 'ceo_approved') {

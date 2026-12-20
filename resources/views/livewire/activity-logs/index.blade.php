@@ -45,7 +45,7 @@
                 placeholder="Any day" clearable :max="today()->toDateString()" class="activity-days" />
 
             @if ($this->hasFilters())
-                <flux:button variant="filled" icon="x" wire:click="clearFilters">Clear filters</flux:button>
+                <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
     </div>
@@ -95,7 +95,7 @@
                         <flux:table.cell class="activity-what">{{ $log->summary() }}</flux:table.cell>
                         <flux:table.cell sticky class="sticky-col">
                             @if ($log->fields)
-                                <flux:button size="sm" variant="ghost" icon="eye" wire:click="view({{ $log->id }})" aria-label="See the changes">Changes</flux:button>
+                                <flux:button size="sm" variant="filled" wire:click="view({{ $log->id }})" aria-label="See the changes">Changes</flux:button>
                             @endif
                         </flux:table.cell>
                     </flux:table.row>

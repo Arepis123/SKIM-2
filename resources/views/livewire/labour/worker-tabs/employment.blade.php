@@ -46,7 +46,7 @@
             <div>
                 <flux:text>Due back to CLAB</flux:text>
                 <flux:heading>
-                    <span @class(['tabular', 'expiry-'.$backTone => $backTone]) title="Outsource contract {{ $placement->contract_no }}">
+                    <span @class(['tabular', 'expiry-'.$backTone => $backTone])>
                         @if ($backTone === 'expired') Overdue @endif {{ $placement->contract_ends_at->format('d M Y') }}
                     </span>
                 </flux:heading>
@@ -240,7 +240,6 @@
 
         <flux:table bleed container:class="directors-table" class="table-compact">
             <flux:table.columns>
-                <flux:table.column>Contract no.</flux:table.column>
                 <flux:table.column>Contractor</flux:table.column>
                 <flux:table.column>Period</flux:table.column>
                 <flux:table.column>Length</flux:table.column>
@@ -251,8 +250,7 @@
             <flux:table.rows>
                 @forelse ($worker->contracts as $contract)
                     <flux:table.row :key="'contract-'.$contract->id" class="hover-row">
-                        <flux:table.cell variant="strong" class="tabular">{{ $contract->contract_no }}</flux:table.cell>
-                        <flux:table.cell>{{ $contract->contractor->name }}</flux:table.cell>
+                        <flux:table.cell variant="strong">{{ $contract->contractor->name }}</flux:table.cell>
                         <flux:table.cell class="tabular">{{ $contract->starts_at->format('d M Y') }} – {{ $contract->ends_at->format('d M Y') }}</flux:table.cell>
                         <flux:table.cell>{{ \App\Support\OutsourceContract::periodLabel($contract->period_months) }}</flux:table.cell>
                         <flux:table.cell>
@@ -267,6 +265,8 @@
                                 <flux:link :href="route('local-transfers.show', $contract->local_transfer_id)" variant="ghost" wire:navigate>{{ $contract->localTransfer->reference_no }}</flux:link>
                             @elseif ($contract->batch)
                                 <flux:link :href="route('vdr.batches.show', $contract->vdr_batch_id)" variant="ghost" wire:navigate>VDR batch {{ $contract->batch->batch_no }}</flux:link>
+                            @elseif ($contract->outsourceRenewal)
+                                <flux:link :href="route('outsource-renewals.show', $contract->outsource_renewal_id)" variant="ghost" wire:navigate>Renewal {{ $contract->outsourceRenewal->workorder_no }}</flux:link>
                             @else
                                 —
                             @endif
@@ -274,10 +274,10 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="6">
+                        <flux:table.cell colspan="5">
                             <div class="table-empty">
                                 <flux:heading>No contract on record</flux:heading>
-                                <flux:text>Contracts are made by an outsource local transfer or VDR batch.</flux:text>
+                                <flux:text>Contracts are made by an outsource local transfer, VDR batch or renewal.</flux:text>
                             </div>
                         </flux:table.cell>
                     </flux:table.row>

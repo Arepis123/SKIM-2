@@ -141,7 +141,7 @@ class VdrWorkorder extends Model
      */
     public static function nextWorkorderNo(CarbonInterface $submittedAt): string
     {
-        $last = static::query()->pluck('workorder_no')->merge(PermitRenewal::query()->pluck('workorder_no'))
+        $last = static::query()->pluck('workorder_no')->merge(PermitRenewal::query()->pluck('workorder_no'))->merge(OutsourceRenewal::query()->pluck('workorder_no'))
             ->map(fn (string $no) => (int) Str::before($no, '/'))->max() ?? 0;
 
         return max($last + 1, self::FIRST_NO).'/'.$submittedAt->format('m/y');

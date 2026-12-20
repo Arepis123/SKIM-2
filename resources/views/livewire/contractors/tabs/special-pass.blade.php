@@ -19,7 +19,7 @@
         </div>
 
         @can('edit-module', 'contractor')
-            <flux:button size="sm" variant="primary" icon="plus" :href="route('contractors.special-passes.create', $contractor)" wire:navigate>
+            <flux:button size="sm" variant="primary" :href="route('contractors.special-passes.create', $contractor)" wire:navigate>
                 New application
             </flux:button>
         @endcan
@@ -135,7 +135,7 @@
 
         @if (! $viewing->cancelled)
             <div class="flyout-actions">
-                <flux:button size="sm" icon="printer" :href="route('special-passes.warning-letter', $viewing)" target="_blank">Print warning letter</flux:button>
+                <flux:button size="sm" :href="route('special-passes.warning-letter', $viewing)" target="_blank">Print warning letter</flux:button>
             </div>
         @endif
 

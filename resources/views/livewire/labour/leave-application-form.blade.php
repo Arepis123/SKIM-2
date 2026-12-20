@@ -145,7 +145,7 @@
         </flux:card>
 
         <div class="settings-actions">
-            <flux:button variant="ghost" :href="$backUrl" wire:navigate>Cancel</flux:button>
+            <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary">{{ $editing ? 'Save changes' : 'Submit application' }}</flux:button>
         </div>
     </form>

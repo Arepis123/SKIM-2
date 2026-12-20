@@ -21,11 +21,11 @@
         @if ($canEmail)
             @if ($contractor->email)
                 <flux:modal.trigger name="renewal-email">
-                    <flux:button size="sm" variant="primary" icon="mail">Send renewal email</flux:button>
+                    <flux:button size="sm" variant="primary">Send renewal email</flux:button>
                 </flux:modal.trigger>
             @else
                 <flux:tooltip content="No email address on record">
-                    <div><flux:button size="sm" variant="primary" icon="mail" disabled>Send renewal email</flux:button></div>
+                    <div><flux:button size="sm" variant="primary" disabled>Send renewal email</flux:button></div>
                 </flux:tooltip>
             @endif
         @endif
@@ -97,9 +97,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="send">Send email</flux:button>
+                <flux:button type="submit" variant="primary">Send email</flux:button>
             </div>
         </form>
     </flux:modal>

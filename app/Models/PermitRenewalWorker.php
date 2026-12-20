@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-use App\Support\OptionLists;
+use App\Models\Concerns\KeepsRenewalStatus;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -16,6 +16,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class PermitRenewalWorker extends Model
 {
+    use KeepsRenewalStatus;
+
     protected $guarded = [];
 
     public const OUTCOMES = [
@@ -128,60 +130,6 @@ class PermitRenewalWorker extends Model
     public function handoverTypeLabel(): ?string
     {
         return PermitRenewal::HANDOVER_TYPES[$this->handover_type] ?? null;
-    }
-
-    /**
-     * Operation processed the renewal: the worker is Renewal In-Progress until JIM's result, Active or Inactive as they
-     * were (kept, with the substatus, to put back). Once only: a worker already Renewal In-Progress is left as they are.
-     */
-    public function markInProgress(string $workorderNo, string $by): void
-    {
-        $worker = $this->labourWorker;
-
-        if (! $worker || $worker->substatus === PermitRenewal::IN_PROGRESS_SUBSTATUS) {
-            return;
-        }
-
-        $this->update(['status_before' => $worker->status, 'substatus_before' => $worker->substatus]);
-        $worker->changeSubstatus(PermitRenewal::IN_PROGRESS_SUBSTATUS, "In PLKS renewal {$workorderNo}, processed by Operation.", $by,
-            keepContract: true, status: $worker->status);
-    }
-
-    /** Still Renewal In-Progress: as the worker leaves the renewal without a new permit, staff choose their status. */
-    public function needsStatusChoice(): bool
-    {
-        return $this->labourWorker?->substatus === PermitRenewal::IN_PROGRESS_SUBSTATUS;
-    }
-
-    /**
-     * The substatuses staff may choose as the worker leaves the renewal (Configuration's, and the one from before the
-     * renewal even if hidden since), Renewal In-Progress left out.
-     *
-     * @return list<string>
-     */
-    public function substatusChoices(): array
-    {
-        return array_values(array_diff(OptionLists::values('substatuses', $this->substatus_before), [PermitRenewal::IN_PROGRESS_SUBSTATUS]));
-    }
-
-    /**
-     * Out of the renewal without a new permit (taken out, or not renewed by JIM): the substatus and status staff chose,
-     * or else the ones from before markInProgress. Only while the worker is still Renewal In-Progress: a change staff
-     * made since stands. Closing the renewal changes nothing.
-     */
-    public function putBackStatus(string $reason, string $by, ?string $substatus = null, ?string $status = null): void
-    {
-        if (! $this->needsStatusChoice()) {
-            return;
-        }
-
-        if ($substatus === null) {
-            [$substatus, $status] = [$this->substatus_before, $this->status_before];
-        }
-
-        if ($substatus !== null) {
-            $this->labourWorker->changeSubstatus($substatus, $reason, $by, keepContract: true, status: $status);
-        }
     }
 
     /** The passport the worker brought for the renewal, if any, or else the one on their record: when it expires. */

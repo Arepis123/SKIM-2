@@ -15,7 +15,7 @@
         </div>
         @unless ($locked)
             <flux:modal.trigger name="vdr-documents-upload">
-                <flux:button size="sm" icon="upload">Upload</flux:button>
+                <flux:button size="sm">Upload</flux:button>
             </flux:modal.trigger>
         @endunless
     </div>
@@ -117,9 +117,9 @@
 
         <div class="modal-actions">
             <flux:modal.close>
-                <flux:button variant="ghost">Cancel</flux:button>
+                <flux:button variant="filled">Cancel</flux:button>
             </flux:modal.close>
-            <flux:button type="submit" variant="primary" icon="upload" :disabled="! $files">
+            <flux:button type="submit" variant="primary" :disabled="! $files">
                 Upload {{ count($files) ?: '' }} {{ Str::plural('document', count($files) ?: 2) }}
             </flux:button>
         </div>
@@ -137,7 +137,7 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button variant="danger" wire:click="deleteDocument">Delete</flux:button>
             </div>

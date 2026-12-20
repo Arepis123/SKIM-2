@@ -556,6 +556,8 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 @media (width >= 1280px) { .dashboard-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 /* Four cards with lists and a chart (VDR): two by two, each wide enough for its rows */
 @media (width >= 1024px) { .dashboard-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* A card across the whole dashboard grid (a chart with a bar a month) */
+@media (width >= 1024px) { .dashboard-span-2 { grid-column: 1 / -1; } }
 .list-page > .stat-strip + .dashboard-grid { margin-top: 1rem; }
 /* A figure that opens its list */
 .stat-link { transition: background-color 0.12s; }
@@ -660,6 +662,8 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .worker-search { width: 18rem; }
 .worker-search-long { width: 26rem; max-width: 100%; }   /* the renewal form's: says what it searches */
 .worker-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
+/* The contracts just made, a print button each (outsource renewal's New contracts) */
+.made-contracts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 /* On a phone the worker search goes under the card's heading, full width, instead of squeezing the heading */
 @media (width < 640px) { .card-header:has(.worker-search) { flex-direction: column; align-items: stretch; } .worker-search { width: 100%; } }
 /* New PLKS renewal: the applications a split makes, one under the other */
@@ -792,8 +796,46 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .notification-pages { margin-top: 1.25rem; }
 .notification-message { margin-top: 1rem; }
 .approval-callout { margin-top: 1rem; }
+/* Callout stack (components/callout-stack). The callouts showing (not closed by x-show) come in order of importance:
+   those to act on first, in the order the page has them, then those that only say where it stands (.is-info: waiting
+   on someone else, approved, completed, closed, done). Until the stack is opened, the first of them is in front and
+   the next two are edges 8px apart below it, their text hidden; any more wait behind. Each sits on the page's own
+   colour, so where they overlap (stacked, or sliding out) none shows through another: Flux's callouts are see-through
+   in dark mode. Opening drops them into a list (resources/js/callout-stack.js slides them out). */
+.callout-stack { position: relative; display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem; }
+.callout-stack:not(:has(> .approval-callout:not([style*="display: none"]))) { display: none; }
+.callout-stack > .approval-callout { margin-top: 0; border-radius: 0.75rem; background: #fff; }
+.dark .callout-stack > .approval-callout { background: #27272a; }
+.callout-stack > .is-info { order: 1; }
+.callout-stack:not(.is-open):has(> :nth-child(2 of .approval-callout:not([style*="display: none"]))) { padding-bottom: 0.5rem; cursor: pointer; }
+.callout-stack:not(.is-open):has(> :nth-child(3 of .approval-callout:not([style*="display: none"]))) { padding-bottom: 1rem; --stack-near-bottom: 0.5rem; }
+/* Stacked: each one behind, its text hidden… */
+.callout-stack:not(.is-open) > .approval-callout:not([style*="display: none"]) { display: none; position: absolute; top: 0; bottom: var(--stack-near-bottom, 0px); inset-inline: 0.75rem; z-index: 2; pointer-events: none; }
+.callout-stack:not(.is-open) > .approval-callout:not([style*="display: none"]) > [data-flux-callout] { height: 100%; overflow: hidden; }
+.callout-stack:not(.is-open) > .approval-callout:not([style*="display: none"]) > [data-flux-callout] > * { visibility: hidden; }
+/* …but the first in front (and still over the rest as they slide out)… */
+.callout-stack:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"]))) > :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])),
+.callout-stack:not(:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(1 of .approval-callout.is-info:not([style*="display: none"])) { display: block; position: relative; inset: auto; z-index: 3; pointer-events: auto; }
+.callout-stack:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"]))) > :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])) > [data-flux-callout],
+.callout-stack:not(:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(1 of .approval-callout.is-info:not([style*="display: none"])) > [data-flux-callout] { height: auto; overflow: visible; }
+.callout-stack:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"]))) > :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])) > [data-flux-callout] > *,
+.callout-stack:not(:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(1 of .approval-callout.is-info:not([style*="display: none"])) > [data-flux-callout] > * { visibility: visible; }
+/* …and the next two as its edges */
+.callout-stack:not(.is-open):has(> :nth-child(2 of .approval-callout:not(.is-info):not([style*="display: none"]))) > :nth-child(2 of .approval-callout:not(.is-info):not([style*="display: none"])),
+.callout-stack:not(.is-open):has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"]))):not(:has(> :nth-child(2 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(1 of .approval-callout.is-info:not([style*="display: none"])),
+.callout-stack:not(.is-open):not(:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(2 of .approval-callout.is-info:not([style*="display: none"])) { display: block; }
+.callout-stack:not(.is-open):has(> :nth-child(3 of .approval-callout:not(.is-info):not([style*="display: none"]))) > :nth-child(3 of .approval-callout:not(.is-info):not([style*="display: none"])),
+.callout-stack:not(.is-open):has(> :nth-child(2 of .approval-callout:not(.is-info):not([style*="display: none"]))):not(:has(> :nth-child(3 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(1 of .approval-callout.is-info:not([style*="display: none"])),
+.callout-stack:not(.is-open):has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"]))):not(:has(> :nth-child(2 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(2 of .approval-callout.is-info:not([style*="display: none"])),
+.callout-stack:not(.is-open):not(:has(> :nth-child(1 of .approval-callout:not(.is-info):not([style*="display: none"])))) > :nth-child(3 of .approval-callout.is-info:not([style*="display: none"])) { display: block; bottom: 0; inset-inline: 1.5rem; z-index: 1; }
+.callout-stack-more { position: absolute; z-index: 4; bottom: 0; left: 50%; transform: translate(-50%, 50%); padding: 0 0.5rem; border: 1px solid #e4e4e7; border-radius: 9999px; background: #fff; color: #52525b; font-size: 0.75rem; font-weight: 500; line-height: 1.125rem; box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); cursor: pointer; }
+.dark .callout-stack-more { border-color: #52525b; background: #3f3f46; color: #e4e4e7; }
 /* A callout's own icon (not those on its buttons): 18px, centred in Flux's 20px space so it still lines up with the heading */
 [data-flux-callout] > div:first-child > svg[data-flux-icon] { width: 18px; height: 18px; margin: 1px; }
+/* An icon-only button in a table row (change, take out, ⋯): Flux draws its icon at 20px, big beside the table's text: 18px, as the callouts */
+[data-flux-table] [data-flux-button-square] > svg[data-flux-icon] { width: 18px; height: 18px; }
+/* The open-in-new-tab button beside a batch no.: smaller still, so it sits with the text */
+[data-flux-table] [data-flux-button-square].open-tab-button > svg[data-flux-icon] { width: 14px; height: 14px; }
 
 /* ⌘K search: one line per result (Flux command items are one row high), grouped under small headings */
 .search-scroll { max-height: min(32rem, 70vh); overflow-y: auto; }
@@ -841,3 +883,155 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
     .director-row + .director-row .director-remove { margin-top: 0.25rem; }
 }
 .director-none { margin-top: 1rem; }
+
+/* Report (livewire/reports/index): across the top, laid out as Configuration (the user's change), the modules on the
+   left and the reports of the one picked on the right, by code; below, the report picked, as the report viewer the
+   user showed (20 Dec 2026): a white sheet, on a grey frame in full screen. On the sheet: the toolbar around the
+   centred name and what the rows are, the tabs, the filters (shown from the toolbar), the figures, then the table
+   under a sticky header, scrolling inside the sheet, or the charts; the report's code and when its data was taken at
+   the foot. Phones and tablets show the list, or the report picked with a way back to it. Full screen shows the frame
+   alone. */
+.report-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+@media (width >= 1024px) {
+    .report-layout.has-report.is-list-hidden .report-picker { display: none; } /* only with a report open, whose toolbar shows it again */
+    .report-back { display: none; }
+}
+@media (width < 1024px) {
+    .report-layout.has-report .report-picker { display: none; }
+    .report-layout:not(.has-report) .report-frame { display: none; }
+    .report-list-toggle { display: none; }
+}
+/* One card: the search of every report over it all, then the modules, then the module's reports (or what the search
+   found) past a line, on their right from 1024px, under them before */
+.report-picker { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0.75rem; }
+.report-search { grid-column: 1 / -1; margin-bottom: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--color-zinc-200); }
+.dark .report-search { border-color: rgb(255 255 255 / 0.1); }
+.report-module { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 0.75rem; padding-top: 1rem; border-top: 1px solid var(--color-zinc-200); }
+.dark .report-module { border-color: rgb(255 255 255 / 0.1); }
+@media (width >= 1024px) {
+    .report-picker { grid-template-columns: 13rem minmax(0, 1fr); }
+    .report-module { grid-column: 2; margin: 0 0 0 0.75rem; padding: 0.25rem 0 0 1.25rem; border-top: 0; border-left: 1px solid var(--color-zinc-200); }
+}
+/* "Modules" as the module's "… reports" heading, level with it, over the modules' names */
+.report-nav-heading { padding-bottom: 0.5rem; }
+@media (width >= 1024px) { .report-nav { padding-top: 0.25rem; } .report-nav-heading { padding-inline: 0.75rem; } }
+/* The modules' names in the reports' names' ink (Flux greys them); the one picked keeps the accent */
+.report-nav [data-flux-navlist-item]:not([data-current]) { color: var(--color-zinc-800); }
+.dark .report-nav [data-flux-navlist-item]:not([data-current]) { color: var(--color-zinc-100); }
+.report-list { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem; }
+.report-list-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1rem; }
+.report-list-count { padding-inline-end: 0.5rem; font-size: 0.8125rem; }
+.report-list-head, .report-list-item { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); align-items: baseline; gap: 0 0.75rem; padding: 0.3125rem 0.75rem; border-radius: 0.5rem; }
+/* The header row and the reports under it, close together as a table's */
+.report-list-table { display: flex; flex-direction: column; gap: 0.25rem; }
+.report-list-head { background: var(--color-zinc-100); font-size: 0.8125rem; font-weight: 500; color: var(--color-zinc-600); }
+.dark .report-list-head { background: rgb(255 255 255 / 0.06); color: var(--color-zinc-400); }
+.report-list-items { display: flex; flex-direction: column; gap: 1px; }
+.report-list-item { font-size: 0.875rem; color: var(--color-zinc-800); transition: background-color 120ms ease; }
+.report-list-item:hover { background: var(--color-zinc-50); }
+.report-list-item.is-current { background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
+.dark .report-list-item { color: var(--color-zinc-100); }
+.dark .report-list-item:hover { background: rgb(255 255 255 / 0.05); }
+.dark .report-list-item.is-current { background: color-mix(in srgb, var(--color-accent) 22%, transparent); }
+.report-code { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--color-zinc-500); }
+.dark .report-code { color: var(--color-zinc-400); }
+.report-list-item.is-current .report-code { color: inherit; }
+.report-list-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.125rem 0.75rem; min-width: 0; }
+.report-list-name { font-weight: 500; }
+.report-list-description, .report-list-item .report-list-module { font-size: 0.8125rem; color: var(--color-zinc-500); }
+.dark .report-list-description, .dark .report-list-item .report-list-module { color: var(--color-zinc-400); }
+/* What the search found: a Module column too, left out on phones */
+.report-list-wide { grid-template-columns: 2.75rem minmax(0, 1fr) 8rem; }
+@media (width < 640px) {
+    .report-list-wide { grid-template-columns: 2.75rem minmax(0, 1fr); }
+    .report-list-wide .report-list-module, .report-list-head.report-list-wide .report-list-module { display: none; }
+}
+.report-list-none { padding: 0.5rem 0.75rem; }
+/* The sheet is edged like the list's card; the grey frame round it shows in full screen only (the user's change) */
+.report-frame:fullscreen { display: flex; padding: 1rem; overflow: auto; background: var(--color-zinc-200); }
+.dark .report-frame:fullscreen { background: rgb(0 0 0 / 0.3); }
+.report-sheet { display: flex; flex-direction: column; gap: 1rem; padding: 1rem; border: 1px solid rgb(24 24 27 / 0.1); border-radius: 0.75rem; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.05); }
+/* Dark: the list card's fill (white at 10% over the page), made solid so the table's sticky header covers the rows */
+.dark .report-sheet { border-color: rgb(255 255 255 / 0.1); background: color-mix(in srgb, #fff 10%, var(--color-zinc-800)); box-shadow: none; }
+.report-frame:fullscreen .report-sheet { flex: 1; min-height: 0; border-color: transparent; box-shadow: 0 1px 2px rgb(0 0 0 / 0.06); }
+@media (width >= 1024px) { .report-sheet { padding: 1.25rem 1.5rem; } }
+.report-sheet-empty { min-height: 24rem; justify-content: center; }
+.report-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 0.5rem 1rem; }
+.report-tools { display: flex; gap: 0.25rem; }
+.report-tools-end { justify-content: flex-end; }
+.report-tools [data-flux-icon] { width: 1.125rem; height: 1.125rem; } /* 18px, the user's size (Flux draws 20px) */
+.report-heading { text-align: center; }
+.report-heading [data-flux-heading] { font-size: 1.375rem; line-height: 1.3; }
+.report-shown-for { margin-top: 0.375rem; }
+.report-nowrap { white-space: nowrap; }
+.report-shown-for strong { font-weight: 600; color: var(--color-zinc-800); }
+.dark .report-shown-for strong { color: var(--color-zinc-100); }
+/* Phones: the toolbar's buttons on one line, the name under them */
+@media (width < 640px) {
+    .report-toolbar { grid-template-columns: 1fr 1fr; }
+    .report-heading { grid-column: 1 / -1; grid-row: 2; }
+    .report-tools-end { grid-column: 2; grid-row: 1; }
+}
+.report-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.75rem 1rem; padding: 1rem; border-radius: 0.75rem; background: var(--color-zinc-50); }
+.dark .report-filters { background: rgb(255 255 255 / 0.04); }
+@media (width >= 640px) { .report-filter-range { grid-column: span 2; } }
+.report-summary { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem 2.5rem; margin: 0; padding-block: 0.75rem; border-block: 1px solid var(--color-zinc-100); }
+.dark .report-summary { border-color: rgb(255 255 255 / 0.08); }
+.report-summary > div { text-align: center; }
+.report-summary dt { font-size: 0.75rem; color: var(--color-zinc-500); }
+.dark .report-summary dt { color: var(--color-zinc-400); }
+.report-summary dd { margin: 0.125rem 0 0; font-size: 1.125rem; font-weight: 600; color: var(--color-zinc-900); }
+.dark .report-summary dd { color: #fff; }
+.report-summary dd.expiry-expired { color: #dc2626; }
+.report-summary dd.expiry-soon { color: #d97706; }
+.dark .report-summary dd.expiry-expired { color: #f87171; }
+.dark .report-summary dd.expiry-soon { color: #fbbf24; }
+.report-table { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--color-zinc-200); border-radius: 0.75rem; overflow: hidden; transition: opacity 150ms ease; }
+.dark .report-table { border-color: rgb(255 255 255 / 0.1); }
+.report-table.is-loading { opacity: 0.6; }
+.report-table [data-flux-table] { min-width: 100%; }
+.report-table ui-table-scroll-area { display: block; max-height: max(20rem, calc(100dvh - 30rem)); }
+.report-frame:fullscreen .report-table { flex: 1; }
+.report-frame:fullscreen .report-table > div { flex: 1; min-height: 0; }
+.report-frame:fullscreen .report-table ui-table-scroll-area { max-height: none; flex: 1; }
+.report-table [data-flux-column], .report-table [data-flux-cell] { padding-inline: 0.75rem; }
+.report-table [data-flux-column]:first-child, .report-table [data-flux-cell]:first-child { padding-inline-start: 1rem; }
+.report-table [data-flux-column]:last-child, .report-table [data-flux-cell]:last-child { padding-inline-end: 1rem; }
+.report-table [data-flux-column] { background: var(--color-zinc-100); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--color-zinc-600); }
+/* Dark: the list's header tint (white at 6% over the card), solid */
+.dark .report-table [data-flux-column] { background: color-mix(in srgb, #fff 6%, color-mix(in srgb, #fff 10%, var(--color-zinc-800))); color: var(--color-zinc-200); }
+.report-table [data-flux-pagination] { padding: 0.5rem 1rem; border-top: 1px solid var(--color-zinc-200); }
+.dark .report-table [data-flux-pagination] { border-top-color: rgb(255 255 255 / 0.1); }
+.report-table .report-no { width: 3.5rem; color: var(--color-zinc-400); }
+.report-none { color: var(--color-zinc-400); }
+.report-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1rem; }
+.report-foot strong { font-weight: 600; color: var(--color-zinc-800); }
+.dark .report-foot strong { color: var(--color-zinc-100); }
+
+/* Report > Visualisation: the report's charts (livewire/reports/partials/chart), two side by side when it has two */
+.report-tabs { margin-top: -0.25rem; }
+.report-charts { display: grid; gap: 1rem; transition: opacity 150ms ease; }
+.report-charts.is-loading { opacity: 0.6; }
+@media (width >= 1280px) { .report-charts-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.report-chart { display: flex; flex-direction: column; gap: 0.75rem; }
+/* Dark: edged but not filled again over the sheet, so the marks keep the contrast they were checked at */
+.dark .report-chart { background-color: transparent; }
+.report-chart-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1.5rem; }
+.report-chart-legend { display: flex; flex-wrap: wrap; gap: 0.375rem 1rem; }
+.report-chart-key { display: flex; align-items: center; gap: 0.5rem; }
+.report-chart-dot { width: 0.625rem; height: 0.625rem; border-radius: 9999px; }
+.report-chart-plot { height: 18rem; }
+
+/* A report laid out to print (reports/print): A4 landscape, its own page margins */
+@page report { size: A4 landscape; margin: 12mm; }
+.report-paper { page: report; box-sizing: border-box; max-width: 297mm; margin: 1.5rem auto; padding: 12mm; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); font-size: 9.5pt; }
+.report-paper-title { margin: 0; text-align: center; font-size: 15pt; font-weight: 600; }
+.report-paper-for { margin: 0.375rem 0 0; text-align: center; color: #52525b; }
+.report-paper-for strong { color: #18181b; }
+.report-paper-summary { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem 1.5rem; margin: 0.75rem 0 0; }
+.report-paper-table { margin-top: 0.875rem; font-size: 8.5pt; }
+.report-paper-table thead { display: table-header-group; }
+.report-paper-table tr { break-inside: avoid; }
+.report-paper-end { text-align: end !important; font-variant-numeric: tabular-nums; }
+.report-paper-foot { display: flex; justify-content: space-between; gap: 1rem; margin-top: 0.875rem; color: #52525b; }
+@media print { .report-paper { max-width: none; margin: 0; padding: 0; box-shadow: none; } }

@@ -13,7 +13,7 @@
             <flux:subheading>Foreign workers at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
-        <flux:button icon="users" :href="route('labour.workers')" wire:navigate>All labours</flux:button>
+        <flux:button :href="route('labour.workers')" wire:navigate>All labours</flux:button>
     </div>
 
     <flux:card class="stat-strip">

@@ -39,7 +39,7 @@
                     @endforeach
                 </flux:select>
             @endif
-            <flux:button type="submit" variant="primary" icon="plus">Add</flux:button>
+            <flux:button type="submit" variant="primary">Add</flux:button>
         </form>
         <flux:error name="newCode" />
         <flux:error name="newValue" />
@@ -174,7 +174,7 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button type="submit" variant="primary">Save</flux:button>
             </div>

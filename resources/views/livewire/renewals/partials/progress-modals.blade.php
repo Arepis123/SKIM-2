@@ -68,9 +68,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" :icon="$submitting ? 'send' : 'clock'">{{ $submitting ? 'Submit to JIM' : 'Put on hold' }}</flux:button>
+                <flux:button type="submit" variant="primary">{{ $submitting ? 'Submit to JIM' : 'Put on hold' }}</flux:button>
             </div>
         </form>
     @endif
@@ -96,9 +96,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="inbox">Record CIDB temporary pass</flux:button>
+                <flux:button type="submit" variant="primary">Record CIDB temporary pass</flux:button>
             </div>
         </form>
     @endif
@@ -124,9 +124,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="upload">Record upload</flux:button>
+                <flux:button type="submit" variant="primary">Record upload</flux:button>
             </div>
         </form>
     @endif
@@ -158,9 +158,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="mail">Contractor told</flux:button>
+                <flux:button type="submit" variant="primary">Contractor told</flux:button>
             </div>
         </form>
     @endif
@@ -188,9 +188,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary" icon="handshake">Hand over</flux:button>
+                <flux:button type="submit" variant="primary">Hand over</flux:button>
             </div>
         </form>
     @endif
@@ -210,9 +210,9 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="danger" icon="archive">Close renewal</flux:button>
+                <flux:button type="submit" variant="danger">Close renewal</flux:button>
             </div>
         </form>
     @endif

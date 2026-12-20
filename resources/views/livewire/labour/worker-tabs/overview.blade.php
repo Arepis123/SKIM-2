@@ -87,7 +87,7 @@
         <div class="card-header">
             <flux:heading>Activity</flux:heading>
             <flux:modal.trigger name="activity-log">
-                <flux:button variant="subtle" size="xs" icon:trailing="chevron-right" inset="top bottom right">View more</flux:button>
+                <flux:button variant="subtle" size="xs" inset="top bottom right">View more</flux:button>
             </flux:modal.trigger>
         </div>
         <flux:timeline align="start" class="activity">
@@ -141,7 +141,7 @@
         </div>
 
         @can('edit-module', 'labour')
-            <flux:button size="sm" variant="primary" icon="refresh-cw" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:button>
+            <flux:button size="sm" variant="primary" :href="route('labour.change-status', ['worker' => $worker->id])" wire:navigate>Change status</flux:button>
         @endcan
     </div>
 
@@ -195,7 +195,7 @@
         </div>
 
         @can('edit-module', 'labour')
-            <flux:button size="sm" icon="calendar" :href="route('labour.leave.create', ['worker' => $worker->id])" wire:navigate>Apply for leave</flux:button>
+            <flux:button size="sm" :href="route('labour.leave.create', ['worker' => $worker->id])" wire:navigate>Apply for leave</flux:button>
         @endcan
     </div>
 
@@ -268,7 +268,7 @@
     @if (count($activity) > $activityShown)
         <div class="flex items-center justify-between gap-3">
             <flux:text size="sm">Showing {{ $activityShown }} of {{ count($activity) }}</flux:text>
-            <flux:button size="sm" icon="chevron-down" wire:click="showMoreActivity">View more</flux:button>
+            <flux:button size="sm" wire:click="showMoreActivity">View more</flux:button>
         </div>
     @endif
 </flux:modal>

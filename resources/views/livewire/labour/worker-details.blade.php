@@ -189,11 +189,11 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Close</flux:button>
+                    <flux:button variant="filled">Close</flux:button>
                 </flux:modal.close>
 
                 <flux:file-upload wire:model="photo" accept="image/png,image/jpeg,image/webp">
-                    <flux:button variant="primary" icon="image-up">
+                    <flux:button variant="primary">
                         <span wire:loading.remove wire:target="photo">{{ $worker->photo ? 'Upload new photo' : 'Upload photo' }}</span>
                         <span wire:loading wire:target="photo">Uploading…</span>
                     </flux:button>

@@ -5,6 +5,6 @@
 @php $name = \App\Models\Tag::COLORS[$tag] ?? null; @endphp
 @if ($name && $total)
     <flux:modal.trigger name="remove-tag">
-        <flux:button icon="tag">Remove {{ $name }} from {{ $total === 1 ? 'this one' : 'these '.$total }}</flux:button>
+        <flux:button>Remove {{ $name }} from {{ $total === 1 ? 'this one' : 'these '.$total }}</flux:button>
     </flux:modal.trigger>
 @endif

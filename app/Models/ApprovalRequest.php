@@ -31,6 +31,8 @@ class ApprovalRequest extends Model
         'local_transfer' => ['label' => 'Local transfer', 'icon' => 'handshake', 'module' => 'local-transfer', 'next' => 'Hand over the workers.'],
         'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'module' => 'vdr', 'next' => 'Submit the batch to FWCMS.'],
         'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to JIM.'],
+        'outsource_renewal' => ['label' => 'Outsource renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal on FWCMS.'],
+        'payment_request' => ['label' => 'Payment request', 'icon' => 'banknote', 'module' => 'renewal', 'next' => 'Finance pay it by FPX on FWCMS.'],
     ];
 
     public const STATUSES = [
@@ -69,6 +71,8 @@ class ApprovalRequest extends Model
             LocalTransfer::class => ['fromContractor', 'toContractor', 'workers'],
             VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers', 'approvalSteps'],
             PermitRenewal::class => ['contractor', 'workers', 'approvalSteps'],
+            OutsourceRenewal::class => ['workers.contractor', 'approvalSteps'],
+            PaymentRequest::class => ['renewal', 'workers.contractor', 'approvalSteps'],
         ])];
     }
 
@@ -90,7 +94,11 @@ class ApprovalRequest extends Model
             ->orWhereHasMorph('subject', [VdrBatch::class], fn ($s) => $s->where('batch_no', 'like', $like)
                 ->orWhereHas('workorder', fn ($w) => $w->where('workorder_no', 'like', $like)->orWhereHas('contractor', $named)))
             ->orWhereHasMorph('subject', [PermitRenewal::class], fn ($s) => $s->where('workorder_no', 'like', $like)
-                ->orWhereHas('contractor', $named)));
+                ->orWhereHas('contractor', $named))
+            ->orWhereHasMorph('subject', [OutsourceRenewal::class], fn ($s) => $s->where('workorder_no', 'like', $like)
+                ->orWhere('nationality', 'like', $like))
+            ->orWhereHasMorph('subject', [PaymentRequest::class], fn ($s) => $s->where('reference_no', 'like', $like)
+                ->orWhereHas('renewal', fn ($r) => $r->where('workorder_no', 'like', $like))));
     }
 
     public function typeLabel(): string
@@ -159,6 +167,8 @@ class ApprovalRequest extends Model
             'local_transfer' => "{$s->workers_count} ".($s->isOutsource() ? 'outsource ' : '').str('worker')->plural($s->workers_count)." from {$s->fromContractor->name} to {$s->toContractor->name}",
             'vdr_batch' => "{$s->workers->count()} new ".($s->workorder->isOutsource() ? 'outsource ' : '').str('worker')->plural($s->workers->count())." from {$s->country} for {$s->workorder->contractor->name}, workorder {$s->workorder->workorder_no}",
             'permit_renewal' => "{$s->workers->count()} work ".str('permit')->plural($s->workers->count())." to renew for {$s->contractor->name}, workorder {$s->workorder_no}",
+            'outsource_renewal' => "{$s->workers->whereNull('outcome')->count()} outsource work ".str('permit')->plural($s->workers->whereNull('outcome')->count())." to renew, {$s->nationality}, {$s->batchLabel()}, workorder {$s->workorder_no}",
+            'payment_request' => "{$s->purposeLabel()} payment of {$s->amountLabel()} for {$s->workers_count} outsource ".str('worker')->plural($s->workers_count).", outsource renewal {$s->renewal->workorder_no}",
             default => '',
         };
     }
@@ -181,6 +191,8 @@ class ApprovalRequest extends Model
             'vdr_batch' => [$s->workorder->contractor->name, [$workers($s->workers->count(), $s->workorder->isOutsource() ? 'outsource' : ''), $s->country, "WO {$s->workorder->workorder_no}"]],
             // Its reference is the workorder number, already in the Reference column
             'permit_renewal' => [$s->contractor->name, [$s->workers->count().' '.str('permit')->plural($s->workers->count()), $s->isSpecialPass() ? 'Special Pass' : null]],
+            'outsource_renewal' => ['Outsource · '.$s->nationality, [$s->workers->whereNull('outcome')->count().' '.str('permit')->plural($s->workers->whereNull('outcome')->count()), $s->batchLabel()]],
+            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, 'outsource'), "WO {$s->renewal->workorder_no}"]],
             default => ['', []],
         };
 
@@ -198,6 +210,8 @@ class ApprovalRequest extends Model
             'local_transfer' => route('local-transfers.show', $s),
             'vdr_batch' => route('vdr.batches.show', $s),
             'permit_renewal' => route('renewals.show', $s),
+            'outsource_renewal' => route('outsource-renewals.show', $s),
+            'payment_request' => route('outsource-renewals.show', ['renewal' => $s->outsource_renewal_id, 'tab' => 'payments']),
             default => null,
         };
     }
@@ -223,9 +237,14 @@ class ApprovalRequest extends Model
                 (bool) $s->workorder->quota?->isExpired() => 'The quota approval expired on '.$s->workorder->quota->expires_at->format('d M Y').'.',
                 default => null,
             },
-            'permit_renewal' => ! $s->isInApproval() || $s->approval_step !== 'ceo_approved'
+            'permit_renewal', 'outsource_renewal' => ! $s->isInApproval() || $s->approval_step !== 'ceo_approved'
                 ? "The renewal is no longer waiting for the CEO's approval."
                 : null,
+            'payment_request' => match (true) {
+                ! $s->isInApproval() || $s->approval_step !== 'ceo_approved' => "The payment request is no longer waiting for the CEO's approval.",
+                (float) $s->total_amount > PaymentRequest::LIMIT => 'One payment request is at most RM '.number_format(PaymentRequest::LIMIT).'.',
+                default => null,
+            },
             default => null,
         };
     }
@@ -293,7 +312,7 @@ class ApprovalRequest extends Model
                 'leave' => $this->subject->update(['status' => $status, 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]),
                 // Approved in SKIM: the passes are issued at once, valid from today
                 'special_pass' => $status === 'approved' ? $this->subject->approve() : $this->subject->update(['approval_status' => $status]),
-                'local_transfer', 'vdr_batch', 'permit_renewal' => $this->subject->ceoDecided($by, $status, $note),
+                'local_transfer', 'vdr_batch', 'permit_renewal', 'outsource_renewal', 'payment_request' => $this->subject->ceoDecided($by, $status, $note),
             };
             $this->update(['status' => $status, 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $note]);
 

@@ -12,10 +12,11 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification as Notifier;
 
 /**
- * CLAB's approval chain for an application (a VDR batch, a PLKS renewal): the class's APPROVAL_STEPS, in order.
- * Each staff position does its step on the application's page; the CEO's step (position null, always last) is an
- * ApprovalRequest that Management decide in Notifications. Any step can send the application back to Operation,
- * which makes it a draft again; sending it again starts a new round from the first step.
+ * CLAB's approval chain for an application (a VDR batch, a renewal, a payment request): its chainSteps(), in order,
+ * the class's APPROVAL_STEPS unless it has more than one chain. Each staff position does its step on the application's
+ * page; the CEO's step (position null, last when there is one) is an ApprovalRequest that Management decide in
+ * Notifications. A chain without it is approved once its last step is done. Any step can send the application back to
+ * Operation, which makes it a draft again; sending it again starts a new round from the first step.
  *
  * The model has MODULE (whose staff do the steps: User::MODULES), STAGES (with draft, in_approval and approved), status, approval_step and approval_round, an
  * approvalSteps() relation (oldest first, with round, step, outcome, by_name, comment and acted_at) and an
@@ -49,6 +50,17 @@ trait HasApprovalChain
     abstract protected function noticesAboutThis(): Builder;
 
     /**
+     * The steps of this application's chain, in order: key => label, holder, position (User::POSITIONS, null for the
+     * CEO's) and action.
+     *
+     * @return array<string, array{label: string, holder: string, position: ?string, action: string}>
+     */
+    public function chainSteps(): array
+    {
+        return static::APPROVAL_STEPS;
+    }
+
+    /**
      * Applications whose waiting step $user can do: their position's if they may change the module (open it, not view
      * only), or any step but the CEO's for Super Admin.
      */
@@ -68,8 +80,8 @@ trait HasApprovalChain
     /** In approval, the step waiting: "Waiting for HOU Operation". */
     public function stageLabel(): string
     {
-        if ($this->isInApproval() && isset(static::APPROVAL_STEPS[$this->approval_step])) {
-            return 'Waiting for '.static::APPROVAL_STEPS[$this->approval_step]['holder'];
+        if ($this->isInApproval() && isset($this->chainSteps()[$this->approval_step])) {
+            return 'Waiting for '.$this->chainSteps()[$this->approval_step]['holder'];
         }
 
         return static::STAGES[$this->status]['label'] ?? ucfirst($this->status);
@@ -96,7 +108,7 @@ trait HasApprovalChain
         abort_if((bool) $this->sendProblem(), 400);
 
         DB::transaction(function () use ($by) {
-            $this->update(['status' => 'in_approval', 'approval_step' => array_key_first(static::APPROVAL_STEPS), 'approval_round' => $this->approval_round + 1]);
+            $this->update(['status' => 'in_approval', 'approval_step' => array_key_first($this->chainSteps()), 'approval_round' => $this->approval_round + 1]);
             $this->logEvent($this->approval_round > 1 ? "Sent for approval again (round {$this->approval_round})." : 'Sent for approval.', $by->name);
         });
 
@@ -109,28 +121,34 @@ trait HasApprovalChain
      */
     public function canActOnStep(User $user): bool
     {
-        $position = static::APPROVAL_STEPS[$this->approval_step]['position'] ?? null;
+        $position = $this->chainSteps()[$this->approval_step]['position'] ?? null;
 
         return $this->isInApproval() && $position !== null
             && ($user->isSuperAdmin() || ($user->position === $position && $user->canEdit(static::MODULE)));
     }
 
-    /** The waiting step is done: on to the next. Before the CEO's step, the approval is asked from Management. */
+    /**
+     * The waiting step is done: on to the next. Before the CEO's step, the approval is asked from Management; after the
+     * last step of a chain without one, the application is approved.
+     */
     public function completeStep(User $by, ?string $comment = null): void
     {
         abort_unless($this->canActOnStep($by), 403);
         $step = $this->approval_step;
+        $next = $this->stepAfter($step);
         $comment = trim((string) $comment) ?: null;
 
-        DB::transaction(function () use ($by, $comment, $step) {
+        DB::transaction(function () use ($by, $comment, $step, $next) {
             $this->recordStep($step, 'done', $by, $comment);
-            $this->update(['approval_step' => $this->stepAfter($step)]);
-            $this->logEvent(static::APPROVAL_STEPS[$step]['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
+            $this->update(['approval_step' => $next] + ($next === null ? ['status' => 'approved'] : []));
+            $this->logEvent($this->chainSteps()[$step]['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
             $this->stepDone($step, $by);
         });
 
         $this->closeNotices();
-        if ($this->approval_step === 'ceo_approved') {
+        if ($next === null) {
+            $this->notifyApproved($this->chainSteps()[$step]['holder']);
+        } elseif ($this->chainSteps()[$next]['position'] === null) {
             ApprovalRequest::submit($this, $by);
         } else {
             $this->notifyStepHolders($by);
@@ -161,7 +179,13 @@ trait HasApprovalChain
         $this->stepDone('ceo_approved', $by);
         $this->logEvent('Approved by CEO.'.($note ? ' '.$note : ''), $by->name);
         $this->closeNotices();
-        $this->notifyPosition('operation', "{$this->approvalName()} approved by the CEO", $this->summaryLine().' '.$this->approvedNext(), 'green');
+        $this->notifyApproved('the CEO');
+    }
+
+    /** The staff position told once the application is approved, to take the next step. */
+    protected function approvedPosition(): string
+    {
+        return 'operation';
     }
 
     /**
@@ -187,12 +211,12 @@ trait HasApprovalChain
         DB::transaction(function () use ($step, $by, $reason) {
             $this->recordStep($step, 'returned', $by, $reason);
             $this->update(['status' => 'draft', 'approval_step' => null]);
-            $this->logEvent('Returned to Operation at “'.static::APPROVAL_STEPS[$step]['label'].'”: '.$reason, $by->name);
+            $this->logEvent('Returned to Operation at “'.$this->chainSteps()[$step]['label'].'”: '.$reason, $by->name);
         });
 
         $this->closeNotices();
         $this->notifyPosition('operation', "{$this->approvalName()} returned to Operation",
-            'Returned by '.$by->name.' at “'.static::APPROVAL_STEPS[$step]['label'].'”: '.$reason, 'red', $by);
+            'Returned by '.$by->name.' at “'.$this->chainSteps()[$step]['label'].'”: '.$reason, 'red', $by);
     }
 
     private function recordStep(string $step, string $outcome, User $by, ?string $comment): void
@@ -205,7 +229,7 @@ trait HasApprovalChain
 
     private function stepAfter(string $step): ?string
     {
-        $keys = array_keys(static::APPROVAL_STEPS);
+        $keys = array_keys($this->chainSteps());
 
         return $keys[array_search($step, $keys, true) + 1] ?? null;
     }
@@ -213,9 +237,15 @@ trait HasApprovalChain
     /** Tell the staff whose step is waiting now. */
     private function notifyStepHolders(User $by): void
     {
-        $step = static::APPROVAL_STEPS[$this->approval_step];
+        $step = $this->chainSteps()[$this->approval_step];
         $this->notifyPosition($step['position'], "{$this->approvalName()} is waiting for you: {$step['label']}",
             $this->summaryLine().' Sent on by '.$by->name.'.', 'amber', $by);
+    }
+
+    /** Tell the staff who take the next step that it is approved ("approved by the CEO"). */
+    private function notifyApproved(string $byWhom): void
+    {
+        $this->notifyPosition($this->approvedPosition(), "{$this->approvalName()} approved by {$byWhom}", $this->summaryLine().' '.$this->approvedNext(), 'green');
     }
 
     private function notifyPosition(string $position, string $title, string $text, string $color, ?User $except = null): void

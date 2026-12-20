@@ -9,7 +9,7 @@
             <flux:subheading>Workers moved between contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
-        <flux:button icon="handshake" :href="route('local-transfers.index')" wire:navigate>All local transfers</flux:button>
+        <flux:button :href="route('local-transfers.index')" wire:navigate>All local transfers</flux:button>
     </div>
 
     @include('livewire.local-transfers.partials.stat-strip')
@@ -61,7 +61,7 @@
                     <flux:text class="card-header-text">Outsource contracts ending soonest.</flux:text>
                 </div>
                 @if ($this->dueBackCounts['total'])
-                    <flux:button size="sm" variant="ghost" :href="route('local-transfers.index', ['due_back' => 1])" wire:navigate>View all</flux:button>
+                    <flux:button size="sm" variant="filled" :href="route('local-transfers.index', ['due_back' => 1])" wire:navigate>View all</flux:button>
                 @endif
             </div>
 

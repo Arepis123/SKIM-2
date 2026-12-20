@@ -13,8 +13,8 @@
     <div class="letter-toolbar">
         <flux:text>{{ $letter['label'] }} for VDR batch {{ $batch->batch_no }}</flux:text>
         <div class="letter-toolbar-actions">
-            <flux:button size="sm" variant="ghost" x-data x-on:click="window.close()">Close</flux:button>
-            <flux:button size="sm" variant="primary" icon="printer" x-data x-on:click="window.print()">Print</flux:button>
+            <flux:button size="sm" variant="filled" x-data x-on:click="window.close()">Close</flux:button>
+            <flux:button size="sm" variant="primary" x-data x-on:click="window.print()">Print</flux:button>
         </div>
     </div>
 

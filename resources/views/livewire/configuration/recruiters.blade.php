@@ -11,7 +11,7 @@
             </flux:text>
         </div>
 
-        <flux:button variant="primary" icon="plus" wire:click="startNew">Add recruiter</flux:button>
+        <flux:button variant="primary" wire:click="startNew">Add recruiter</flux:button>
     </div>
 
     <flux:input wire:model.live.debounce.300ms="search" icon="magnifying-glass" placeholder="Search by name or country" aria-label="Search recruiters" clearable class="list-search" />
@@ -95,7 +95,7 @@
 
             <div class="modal-actions">
                 <flux:modal.close>
-                    <flux:button variant="ghost">Cancel</flux:button>
+                    <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
                 <flux:button type="submit" variant="primary">{{ $editing ? 'Save' : 'Add recruiter' }}</flux:button>
             </div>
