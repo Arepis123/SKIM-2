@@ -6,8 +6,7 @@ use App\Models\PaymentRequest;
 use Illuminate\Notifications\Notification;
 
 /**
- * To staff about a payment request (kind "task"): a step of its approval chain is waiting for them, it was sent back to
- * Operation, or it is approved and Finance are to pay it. Read once the step is done by anyone.
+ * To those who mark payment requests paid (kind "task"): one is approved, to pay. Read once it is paid or cancelled.
  */
 class PaymentRequestNotice extends Notification
 {

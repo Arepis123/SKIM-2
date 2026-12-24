@@ -2,8 +2,8 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'All labours', 'href' => route('labour.workers')],
-        ['label' => 'Labour details'],
+        ['label' => 'All Labours', 'href' => route('labour.workers')],
+        ['label' => 'Labour Details'],
     ]" />
 
     {{-- Header --}}
@@ -12,13 +12,13 @@
             @if ($worker->photo)
                 {{-- Click the photo to see it larger --}}
                 <flux:modal.trigger name="photo-view">
-                    <flux:avatar as="button" size="lg" :src="$worker->photoUrl()" :name="$worker->name" :initials="$worker->initials()" tooltip="View photo" aria-label="View photo of {{ $worker->name }}" />
+                    <flux:avatar as="button" wire:click="viewPhoto" size="lg" :src="$worker->photoUrl()" :name="$worker->name" :initials="$worker->initials()" tooltip="View photo" aria-label="View photo of {{ $worker->name }}" />
                 </flux:modal.trigger>
             @else
                 <flux:avatar size="lg" :name="$worker->name" :initials="$worker->initials()" />
             @endif
             <div>
-                <flux:heading size="xl">Labour details</flux:heading>
+                <flux:heading size="xl">Labour Details</flux:heading>
                 {{-- Who this page is about: visible on every tab --}}
                 <div class="identity-line">
                     <flux:text variant="strong">{{ $worker->name }}</flux:text>

@@ -2,11 +2,12 @@
 
 namespace App\Console\Commands;
 
+use App\Models\ActivityLog;
 use App\Models\User;
 use App\Notifications\SystemAlert;
 use Illuminate\Console\Command;
 
-/** A message from SKIM to every user (or one role), e.g. planned downtime. Shown under the bell. */
+/** A message from SKIM to every user (or one role), e.g. planned downtime. Shown under the bell; in the Activity Logs. */
 class SendSystemMessage extends Command
 {
     protected $signature = 'skim:message {title} {text} {--role= : Only users with this role (staff, management or super_admin)} {--url= : Link to open} {--action= : Label for the link}';
@@ -28,7 +29,9 @@ class SendSystemMessage extends Command
             ));
         }
 
-        $this->info('Sent to '.$users->count().' '.str('user')->plural($users->count()).'.');
+        $sentTo = $users->count().' '.str('user')->plural($users->count());
+        ActivityLog::recordAction('messaged', "“{$this->argument('title')}” to {$sentTo}".($this->option('role') ? " ({$this->option('role')})" : ''), module: 'users');
+        $this->info("Sent to {$sentTo}.");
 
         return self::SUCCESS;
     }

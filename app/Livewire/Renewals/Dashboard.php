@@ -30,7 +30,7 @@ use Livewire\Component;
  * permit's end (atRiskWorkers()), renewals to follow up, and the arrival batches due, each opening a new renewal.
  */
 #[Layout('layouts.app')]
-#[Title('Renewal dashboard')]
+#[Title('Renewal Dashboard')]
 class Dashboard extends Component
 {
     /** How long a renewal received this year took, from the date submitted (closed ones are left out). */
@@ -261,6 +261,7 @@ class Dashboard extends Component
         $lists = [
             'due' => $edits ? route('outsource-renewals.create') : null,
             'draft' => route('outsource-renewals.index', ['stage' => 'draft']),
+            'fomema_started' => route('outsource-renewals.index', ['stage' => 'fomema']),
             'in_approval' => route('outsource-renewals.index', ['stage' => 'in_approval']),
             'fomema' => route('outsource-renewals.index', ['followUp' => 'fomema']),
             'held' => route('outsource-renewals.index', ['stage' => 'approved']),

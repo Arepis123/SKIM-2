@@ -2,11 +2,11 @@
 
 namespace App\Livewire\Labour;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
-use App\Models\ActivityLog;
-use App\Models\Contractor;
 use App\Models\Worker;
-use Illuminate\Database\Eloquent\Builder;
+use App\Support\Lists\WorkerList;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
@@ -14,31 +14,21 @@ use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
-use Symfony\Component\HttpFoundation\StreamedResponse;
 
-/** Labour > All labours: every foreign worker on record with CLAB, across all contractors. */
+/**
+ * Labour > All labours: every foreign worker on record with CLAB, across all contractors. The gear menu exports the list
+ * in the queue, or lets each user pick and arrange its columns (WorkerList has the list's rules and columns).
+ */
 #[Layout('layouts.app')]
-#[Title('All labours')]
+#[Title('All Labours')]
 class Workers extends Component
 {
-    use SavesViews;
-    use WithPagination;
-
-    /** Columns users may sort by => database column ("contractor" sorts by company name). */
-    private const SORTABLE = [
-        'passport_no' => 'workers.passport_no', 'permit_no' => 'workers.permit_no', 'name' => 'workers.name', 'contractor' => 'contractors.name',
-        'nationality' => 'workers.nationality', 'type' => 'workers.type', 'status' => 'workers.status',
-        'substatus' => 'workers.substatus', 'entered_at' => 'workers.entered_at',
-        'permit_expires_at' => 'workers.permit_expires_at', 'passport_expires_at' => 'workers.passport_expires_at',
-    ];
+    use ArrangesColumns, ExportsList, SavesViews, WithPagination;
 
     /** Filters in the "Filters" popover (counted on its badge). */
     private const ADVANCED_FILTERS = ['substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
 
     private const FILTERS = ['search', 'status', 'substatus', 'type', 'nationality', 'passport', 'limit', 'expiring', 'reportDue', 'added', 'clab'];
-
-    /** Workers loaded at a time while writing the CSV export. */
-    private const EXPORT_CHUNK = 500;
 
     #[Url(except: '')]
     public string $search = '';
@@ -93,7 +83,7 @@ class Workers extends Component
 
     public function sort(string $column): void
     {
-        if (! array_key_exists($column, self::SORTABLE)) {
+        if (! array_key_exists($column, WorkerList::SORTABLE)) {
             return;
         }
 
@@ -154,44 +144,12 @@ class Workers extends Component
         ]);
     }
 
-    /**
-     * Searched, filtered and sorted workers (no paging), joined to their contractor. It selects nothing: callers
-     * take the ids, because sorting tens of thousands of whole rows (by contractor name, say) is slow.
-     */
-    private function query(): Builder
-    {
-        $column = self::SORTABLE[$this->sortBy] ?? 'workers.name';
-        $direction = $this->sortDirection === 'desc' ? 'desc' : 'asc';
-        $term = '%'.trim($this->search).'%';
-
-        return Worker::query()
-            ->join('contractors', 'contractors.id', '=', 'workers.contractor_id')
-            ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('workers.name', 'like', $term)
-                ->orWhere('workers.passport_no', 'like', $term)
-                ->orWhere('workers.permit_no', 'like', $term)
-                ->orWhere('contractors.name', 'like', $term)
-                ->orWhere('contractors.clab_id', 'like', $term)))
-            ->when(array_key_exists($this->status, Worker::STATUSES), fn ($q) => $q->where('workers.status', $this->status))
-            ->when($this->substatus !== '', fn ($q) => $q->where('workers.substatus', $this->substatus))
-            ->when(array_key_exists($this->type, Worker::TYPES), fn ($q) => $q->where('workers.type', $this->type))
-            ->when($this->nationality !== '', fn ($q) => $q->where('workers.nationality', $this->nationality))
-            ->when(isset(Worker::PASSPORT_EXPIRY[$this->passport]), fn ($q) => $q->passportExpiry($this->passport))
-            ->when($this->expiring, fn ($q) => $q->expiringSoon())
-            ->when($this->added, fn ($q) => $q->addedInMonth(today()))
-            ->when(isset(Worker::WORK_LIMIT[$this->limit]), fn ($q) => $q->workLimit($this->limit))
-            ->when($this->clab, fn ($q) => $q->where('contractors.clab_id', Contractor::CLAB_ID))
-            ->when($this->reportDue, fn ($q) => $q->policeReportDue())
-            ->orderBy($column, $direction)
-            ->orderBy('workers.name');
-    }
-
     /** One page of workers: the page's ids are found first, then only those workers are loaded. */
     #[Computed]
     public function workers(): LengthAwarePaginator
     {
-        $page = $this->query()->paginate(10, ['workers.id']);
-        $workers = Worker::with('contractor')->findMany($page->pluck('id'))->keyBy('id');
+        $page = WorkerList::query($this->listFilters(), auth()->user())->paginate(10, [WorkerList::ID]);
+        $workers = WorkerList::load($page->pluck('id'), $this->shownColumns);
 
         return $page->through(fn (Worker $row) => $workers[$row->id]);
     }
@@ -208,31 +166,16 @@ class Workers extends Component
         return Worker::query()->distinct()->orderBy('nationality')->pluck('nationality')->all();
     }
 
-    /**
-     * Download every matching worker (all pages) as CSV, in the current sort order. The workers are loaded a chunk
-     * at a time as the file is written: every worker on record at once would not fit in memory.
-     */
-    public function export(): StreamedResponse
-    {
-        $ids = $this->query()->pluck('workers.id');
-        ActivityLog::recordDownload('exported', "Workers list: {$ids->count()} ".str('worker')->plural($ids->count()).' (CSV)', module: 'labour');
+    // ----- Gear menu: Export and Edit columns -----
 
-        return response()->streamDownload(function () use ($ids) {
-            $out = fopen('php://output', 'w');
-            fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
-            fputcsv($out, ['Passport no.', 'Permit no.', 'Worker', 'CLAB ID', 'Contractor', 'Nationality', 'Type', 'Status', 'Substatus', 'Date entry', 'Permit expires', 'Passport expiry'], escape: '');
-            foreach ($ids->chunk(self::EXPORT_CHUNK) as $chunk) {
-                $workers = Worker::with('contractor')->findMany($chunk)->keyBy('id');
-                foreach ($chunk as $id) {
-                    $w = $workers[$id];
-                    fputcsv($out, [
-                        $w->passport_no, $w->permit_no, $w->name, $w->contractor->clab_id, $w->contractor->name, $w->nationality, $w->typeLabel(),
-                        $w->statusLabel(), $w->substatusLabel(), $w->entered_at?->format('Y-m-d'),
-                        $w->permit_expires_at?->format('Y-m-d'), $w->passport_expires_at?->format('Y-m-d'),
-                    ], escape: '');
-                }
-            }
-            fclose($out);
-        }, 'workers-'.today()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv']);
+    protected function listDefinition(): string
+    {
+        return WorkerList::class;
+    }
+
+    /** @return array{search: string, status: string, substatus: string, type: string, nationality: string, passport: string, limit: string, expiring: bool, reportDue: bool, added: bool, clab: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [...$this->only(self::FILTERS), 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection];
     }
 }

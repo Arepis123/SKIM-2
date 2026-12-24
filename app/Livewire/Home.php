@@ -51,8 +51,9 @@ class Home extends Component
         return view('livewire.home', [
             'boxes' => $boxes,
             'quickLinks' => array_filter($this->modules, fn (array $module): bool => $user->canOpen($module['module'])),
-            // Live counts: badges on a group's boxes (Contractor, Labour); on the top-level boxes, one line under the greeting
-            'alerts' => $opened ? MenuAlerts::for($user) : [],
+            // Live counts: badges on a group's boxes (Contractor, Labour); on the top-level boxes, one line under the greeting,
+            // and the CEO's Approval requests box
+            'alerts' => $opened ? MenuAlerts::for($user) : ($boxes ? MenuAlerts::topLevel($user) : []),
             'summary' => $boxes && ! $opened ? MenuAlerts::summary($user) : [],
         ]);
     }

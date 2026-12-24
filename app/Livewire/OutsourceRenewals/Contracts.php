@@ -26,7 +26,7 @@ use Livewire\WithPagination;
  * that renewal's workers only.
  */
 #[Layout('layouts.app')]
-#[Title('New contracts')]
+#[Title('New Contracts')]
 class Contracts extends Component
 {
     use WithoutUrlPagination, WithPagination;

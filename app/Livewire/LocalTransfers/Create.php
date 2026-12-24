@@ -3,6 +3,7 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\SearchesContractors;
+use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\Worker;
@@ -11,22 +12,37 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
-use Livewire\Attributes\Title;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 /**
- * New local transfer: some of one contractor's workers move to another contractor. HOU Operation verify it, then
- * the CEO approves it; staff do the handover once approved. Staff choose the worker type first: Normal (the
- * contractor's own workers, for good) or Outsource (on CLAB's contract, usually a year; see LocalTransfer).
+ * New local transfer: some of one contractor's workers move to another contractor. Submitting it sends it for approval
+ * (Configuration > Approval Steps); staff do the handover once approved. Staff choose the worker type first: Normal
+ * (the contractor's own workers, for good) or Outsource (on CLAB's contract, usually a year; see LocalTransfer).
  * CLAB (Contractor::CLAB_ID) is listed first on both sides: a transfer to CLAB returns workers, one from CLAB
  * places workers it holds.
  * Opened with ?from=CONTRACTOR_ID or ?worker=WORKER_ID to start from a contractor or a worker.
+ *
+ * Editing a draft (local-transfers.edit), one returned for correction or taken back: the same form, filled in, which
+ * sends it for approval again. Everything is checked again, as for a new one; its own workers don't count as being in
+ * another transfer, and those who can no longer go are left out and named (leftOut).
  */
 #[Layout('layouts.app')]
-#[Title('New local transfer')]
 class Create extends Component
 {
     use SearchesContractors;
+
+    /** The draft being edited. */
+    #[Locked]
+    public ?int $editingId = null;
+
+    /**
+     * Workers of the draft who can no longer be transferred, so were left out: their names, with why.
+     *
+     * @var list<string>
+     */
+    #[Locked]
+    public array $leftOut = [];
 
     public string $fromId = '';
 
@@ -47,8 +63,15 @@ class Create extends Component
 
     public string $search = '';
 
-    public function mount(): void
+    public function mount(?LocalTransfer $transfer = null): void
     {
+        if ($transfer?->exists) {
+            abort_unless($transfer->isDraft(), 403, 'Only a draft transfer can be edited.');
+            $this->fillFrom($transfer);
+
+            return;
+        }
+
         if ($worker = Worker::find((int) request()->query('worker'))) {
             $this->fromId = (string) $worker->contractor_id;
             $this->workerType = $worker->type;
@@ -58,6 +81,31 @@ class Create extends Component
         } elseif ($from = Contractor::includingClab()->find((int) request()->query('from'))) {
             $this->fromId = (string) $from->id;
         }
+    }
+
+    /** The draft as it is, with the workers who can still go. */
+    private function fillFrom(LocalTransfer $transfer): void
+    {
+        $this->fill([
+            'editingId' => $transfer->id,
+            'fromId' => (string) $transfer->from_contractor_id,
+            'toId' => (string) $transfer->to_contractor_id,
+            'workerType' => $transfer->worker_type,
+            'reason' => (string) $transfer->reason,
+        ]);
+
+        $can = $this->candidates()->pluck('id')->diff(array_keys($this->unavailable));
+        [$staying, $left] = $transfer->workers->partition(fn (Worker $worker) => $can->contains($worker->id));
+
+        $this->workerIds = $staying->map(fn (Worker $worker) => (string) $worker->id)->values()->all();
+        $this->leftOut = $left->map(fn (Worker $worker) => $worker->name.' ('
+            .($transfer->workerChange($worker) ?? mb_lcfirst((string) $this->unavailable[$worker->id])).')')->values()->all();
+    }
+
+    #[Computed]
+    public function editing(): ?LocalTransfer
+    {
+        return $this->editingId ? LocalTransfer::find($this->editingId) : null;
     }
 
     /** A different sending contractor means a different list of workers. */
@@ -143,15 +191,19 @@ class Create extends Component
             return [];
         }
 
-        $openIds = LocalTransfer::workerIdsInOpenTransfers();
+        $openIds = LocalTransfer::workerIdsInOpenTransfers($this->editingId);
 
         return $this->candidates()->get()
             ->mapWithKeys(fn (Worker $worker) => [$worker->id => LocalTransfer::workerProblem($worker, $openIds, $this->toContractor)])
             ->filter()->all();
     }
 
+    /** Sends a new transfer for approval, or a draft for approval again. */
     public function submit()
     {
+        $editing = $this->editing;
+        abort_if($this->editingId && ! $editing?->isDraft(), 403, 'Only a draft transfer can be edited.');
+
         $this->validate([
             'fromId' => ['required', Rule::exists('contractors', 'id')],
             'toId' => ['required', Rule::exists('contractors', 'id'), function (string $attribute, mixed $value, \Closure $fail) {
@@ -177,32 +229,41 @@ class Create extends Component
             'workerType' => 'worker type',
         ]);
 
-        $transfer = DB::transaction(function () {
-            $transfer = LocalTransfer::create([
-                'from_contractor_id' => $this->fromContractor->id,
-                'to_contractor_id' => $this->toContractor->id,
-                'reference_no' => LocalTransfer::nextReferenceNo(),
-                'workers_count' => count($this->workerIds),
-                'worker_type' => $this->workerType,
-                'reason' => trim($this->reason),
-                'status' => 'requested',
-                'requested_by_id' => auth()->id(),
-                'approval_step' => 'hou_verified',
-                'submitted_at' => today(),
-            ]);
-            $transfer->workers()->attach(array_map('intval', $this->workerIds));
+        $workerIds = array_map('intval', $this->workerIds);
+        $details = [
+            'from_contractor_id' => $this->fromContractor->id,
+            'to_contractor_id' => $this->toContractor->id,
+            'worker_type' => $this->workerType,
+            'reason' => trim($this->reason),
+        ];
 
-            return $transfer;
-        });
+        if ($editing) {
+            abort_unless($editing->sendAgain(auth()->user(), $details, $workerIds), 403, 'Only a draft transfer can be edited.');
+            $transfer = $editing;
+        } else {
+            $transfer = DB::transaction(function () use ($details, $workerIds) {
+                $transfer = LocalTransfer::create($details + [
+                    'reference_no' => LocalTransfer::nextReferenceNo(),
+                    'workers_count' => count($workerIds),
+                    'status' => 'requested',
+                    'requested_by_id' => auth()->id(),
+                    'requested_by_name' => auth()->user()->name,
+                    'submitted_at' => today(),
+                ]);
+                $transfer->workers()->attach($workerIds);
+                ApprovalRequest::send($transfer, auth()->user());
 
-        $transfer->sendToHou(auth()->user());
-        session()->flash('toast', "Local transfer {$transfer->reference_no} sent to HOU Operation to verify. The CEO approves it next.");
+                return $transfer;
+            });
+        }
 
-        return $this->redirect(route('local-transfers.index'), navigate: true);
+        session()->flash('toast', "Local transfer {$transfer->reference_no} sent for approval".($editing ? ' again' : '').": {$transfer->approvalRequest->sentToLabel()}.");
+
+        return $this->redirect($editing ? route('local-transfers.show', $transfer) : route('local-transfers.index'), navigate: true);
     }
 
     public function render()
     {
-        return view('livewire.local-transfers.create');
+        return view('livewire.local-transfers.create')->title($this->editingId ? 'Edit Local Transfer' : 'New Local Transfer');
     }
 }

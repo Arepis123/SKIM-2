@@ -28,8 +28,8 @@
             <flux:tabs wire:model="mode">
                 <flux:tab name="history">History</flux:tab>
                 @can('edit-module', 'labour')
-                    <flux:tab name="select">Select workers</flux:tab>
-                    <flux:tab name="import">Import file</flux:tab>
+                    <flux:tab name="select">Select Workers</flux:tab>
+                    <flux:tab name="import">Import File</flux:tab>
                 @endcan
             </flux:tabs>
 
@@ -145,12 +145,19 @@
                                     <flux:text class="card-header-text">
                                         Active workers whose permit expired {{ \App\Models\Worker::POLICE_REPORT_AFTER_MONTHS }} months ago or more: lodge a police report for them, then set them to Runaway.
                                     </flux:text>
+                                @elseif ($cancelPermitDue)
+                                    <flux:text class="card-header-text">
+                                        Runaway workers whose contractor said they are no longer with them, when asked in a PLKS renewal. Once its police report and Cancel Permit fee are in, CLAB cancels the permit at JIM: then set them to {{ \App\Models\Worker::CANCEL_PERMIT_SUBSTATUS }}, with the receipt no. as the reason.
+                                    </flux:text>
                                 @endif
                             </div>
 
                             <div class="flex items-center gap-4">
                                 <div class="shrink-0 whitespace-nowrap">
                                     <flux:switch wire:model.live="reportDue" label="Police report due" align="left" />
+                                </div>
+                                <div class="shrink-0 whitespace-nowrap">
+                                    <flux:switch wire:model.live="cancelPermitDue" label="Cancel Permit due" align="left" />
                                 </div>
                                 <div class="w-64">
                                     <flux:input size="sm" icon="search" placeholder="Search name, passport no. or contractor" wire:model.live.debounce.300ms="search" clearable />
@@ -194,7 +201,12 @@
                                         <flux:table.cell>
                                             <flux:badge size="sm" :color="$worker->statusColor()" inset="top bottom">{{ $worker->statusLabel() }}</flux:badge>
                                         </flux:table.cell>
-                                        <flux:table.cell>{{ $worker->substatusLabel() }}</flux:table.cell>
+                                        <flux:table.cell>
+                                            {{ $worker->substatusLabel() }}
+                                            @if ($cancelPermitDue && $worker->latestRunawayCheck)
+                                                <flux:text size="sm">No longer with them · {{ $worker->latestRunawayCheck->answered_on->format('d M Y') }}</flux:text>
+                                            @endif
+                                        </flux:table.cell>
                                     </flux:table.row>
                                 @empty
                                     <flux:table.row>

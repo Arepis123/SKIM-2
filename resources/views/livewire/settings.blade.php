@@ -49,6 +49,9 @@
         </flux:radio.group>
     </section>
 
+    {{-- Away, for approvers: who stands in for them (its own separator, as others don't have the section) --}}
+    <livewire:settings.away />
+
     <flux:separator variant="subtle" />
 
     {{-- Preferences (this device) --}}

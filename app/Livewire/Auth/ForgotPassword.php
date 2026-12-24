@@ -18,7 +18,7 @@ use Throwable;
  * used to find out who has one; a deactivated account is sent nothing.
  */
 #[Layout('layouts.auth')]
-#[Title('Forgot password')]
+#[Title('Forgot Password')]
 class ForgotPassword extends Component
 {
     /** Links one email can be sent from one place, every 15 minutes. */

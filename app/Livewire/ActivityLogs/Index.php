@@ -19,10 +19,11 @@ use Livewire\WithPagination;
 
 /**
  * Super Admin > Activity Logs: who added, changed or deleted what in SKIM, with each field before and after, and every
- * export and document download, newest first. Filtered by who (a user, or SKIM on its own), the module, what was done,
- * the kind of record (of that module, once one is picked) and the days, or searched by the record's name or number.
- * Each user's page links here for theirs.
- * Kept ActivityLog::KEEP_YEARS.
+ * export, document opened or downloaded and email sent, newest first. Filtered by who (a user, every Super Admin, SKIM
+ * on its own, or commands run on the server), the module, what was done, the kind of record (of that module, once one
+ * is picked) and the days, or searched by the record's name or number; or every entry on one record and its parts
+ * (about), from an entry's side panel. Each user's page links here for theirs.
+ * Kept ActivityLog::KEEP_YEARS; a Super Admin's entries and a server command's are kept for good.
  */
 #[Layout('layouts.app')]
 #[Title('Activity Logs')]
@@ -34,13 +35,19 @@ class Index extends Component
     /** The "who" filter's value for what SKIM did by itself. */
     public const BY_SKIM = 'skim';
 
-    private const FILTERS = ['search', 'user', 'module', 'action', 'type', 'range'];
+    /** The "who" filter's value for what any Super Admin did. */
+    public const BY_SUPER_ADMINS = 'super-admins';
 
-    /** The record's name or number, the user's name, or what was exported or downloaded. */
+    /** The "who" filter's value for what commands run on the server did (ActivityLog::SERVER). */
+    public const BY_SERVER = 'server';
+
+    private const FILTERS = ['search', 'user', 'module', 'action', 'type', 'range', 'about'];
+
+    /** The record's name or number, the user's name, or what was exported, opened, downloaded or emailed. */
     #[Url(except: '')]
     public string $search = '';
 
-    /** A user's id, or BY_SKIM. */
+    /** A user's id, BY_SUPER_ADMINS, BY_SKIM or BY_SERVER. */
     #[Url(except: '')]
     public string $user = '';
 
@@ -55,6 +62,13 @@ class Index extends Component
     /** A kind of record, as stored (subject_type). */
     #[Url(except: '')]
     public string $type = '';
+
+    /**
+     * One record and what is part of it (its approval request, steps, done marks, tracking log), as "type:id"
+     * ("vdr_batch:42"): from an entry's "All entries on …" link.
+     */
+    #[Url(except: '')]
+    public string $about = '';
 
     /** @var array{start?: ?string, end?: ?string}|null The days, from the date picker: null once it is cleared. */
     #[Url(except: null)]
@@ -87,9 +101,15 @@ class Index extends Component
     {
         $search = trim($this->search);
         [$from, $to] = $this->days();
+        [$aboutType, $aboutId] = $this->aboutRecord();
 
         return ActivityLog::query()
+            ->when($aboutType !== null, fn ($q) => $q->where(fn ($q) => $q
+                ->where(fn ($q) => $q->where('subject_type', $aboutType)->where('subject_id', $aboutId))
+                ->orWhere(fn ($q) => $q->where('parent_type', $aboutType)->where('parent_id', $aboutId))))
             ->when($this->user === self::BY_SKIM, fn ($q) => $q->whereNull('user_id')->where('user_name', ActivityLog::SKIM))
+            ->when($this->user === self::BY_SUPER_ADMINS, fn ($q) => $q->where('by_super_admin', true))
+            ->when($this->user === self::BY_SERVER, fn ($q) => $q->byServerCommand())
             ->when(ctype_digit($this->user), fn ($q) => $q->where('user_id', (int) $this->user))
             ->when(isset(ActivityLog::MODULE_LABELS[$this->module]), fn ($q) => $q->where('module', $this->module))
             ->when(isset(ActivityLog::ACTIONS[$this->action]), fn ($q) => $q->where('action', $this->action))
@@ -99,7 +119,28 @@ class Index extends Component
             ->when($search !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('subject_name', 'like', "%{$search}%")
                 ->orWhere('description', 'like', "%{$search}%")
-                ->orWhere('user_name', 'like', "%{$search}%")));
+                ->orWhere('user_name', 'like', "%{$search}%")
+                ->orWhere('on_behalf_of_name', 'like', "%{$search}%")));
+    }
+
+    /**
+     * The record of the "about" filter, as [type, id], or [null, null] for none (or anything not "type:id").
+     *
+     * @return array{0: ?string, 1: ?int}
+     */
+    private function aboutRecord(): array
+    {
+        $type = str($this->about)->beforeLast(':')->toString();
+        $id = str($this->about)->afterLast(':')->toString();
+
+        return $type !== '' && $type !== $this->about && ctype_digit($id) ? [$type, (int) $id] : [null, null];
+    }
+
+    /** The record of the "about" filter in words ("VDR batch 569"), from its latest entry. */
+    #[Computed]
+    public function aboutLabel(): ?string
+    {
+        return $this->aboutRecord()[0] === null ? null : $this->filtered()->latest('id')->first()?->aboutLabel();
     }
 
     /**
@@ -159,7 +200,7 @@ class Index extends Component
 
     public function hasFilters(): bool
     {
-        return $this->search !== '' || $this->user !== '' || $this->module !== '' || $this->action !== '' || $this->type !== '' || filled($this->range['start'] ?? null) || filled($this->range['end'] ?? null);
+        return $this->search !== '' || $this->user !== '' || $this->module !== '' || $this->action !== '' || $this->type !== '' || $this->about !== '' || filled($this->range['start'] ?? null) || filled($this->range['end'] ?? null);
     }
 
     public function clearFilters(): void

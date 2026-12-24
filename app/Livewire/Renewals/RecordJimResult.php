@@ -148,6 +148,6 @@ class RecordJimResult extends Component
         $this->renewal->load('contractor', 'workers.labourWorker');
 
         return view('livewire.renewals.record-jim-result', ['workers' => $this->withJim()])
-            ->title('Record JIM result · '.$this->renewal->workorder_no);
+            ->title('Record JIM Result · '.$this->renewal->workorder_no);
     }
 }

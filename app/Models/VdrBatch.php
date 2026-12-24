@@ -3,9 +3,12 @@
 namespace App\Models;
 
 use App\Models\Concerns\CanBeMarkedDone;
-use App\Models\Concerns\HasApprovalChain;
+use App\Models\Concerns\GoesForApproval;
+use App\Models\Concerns\HasPaymentAdvices;
 use App\Notifications\VdrBatchNotice;
+use App\Support\AdvisedWork;
 use App\Support\OutsourceContract;
+use App\Support\StatusLists;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -13,22 +16,25 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Notifications\DatabaseNotification;
-use Illuminate\Notifications\Notification;
+use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
+use LogicException;
 
 /**
  * A VDR batch: one application for a group of workers from one country, under a workorder's quota.
- * A batch starts as a draft, where staff can still add or take out workers. It then goes through CLAB's
- * approval chain (APPROVAL_STEPS), one step after another: each staff position does its step on the batch
- * page, and the CEO's step is an ApprovalRequest that Management decide. Any step can send the batch back
- * to Operation, which makes it a draft again; sending it again starts a new round from the first step.
+ * A batch starts as a draft, where staff can still add or take out workers. Two statuses are then ticked on its page
+ * (TICKS), each by its status list's members: Received, from when its workers no longer change, and Processed, whose
+ * ticker is its person in charge. Processed sends it for approval: it goes through the VDR batch steps in Configuration >
+ * Approval Steps, each decided in Notifications (ApprovalRequest). An approver may return it for correction, and whoever
+ * ticked Processed may take it back: it is a draft again with neither ticked, and ticking both again sends it for a new
+ * round from the first step.
  * Once approved it is submitted to FWCMS under one of CLAB's quotas (each worker uses a place in it too), the
  * Calling Visa is approved, the workers arrive (or do not: PTM), are handed over to the contractor (becoming
  * workers in Labour) and get their work permits (PLKS). Until the workers arrive, staff can close the batch.
- * The approval chain is HasApprovalChain's. Batch numbers run across all workorders. A replacement batch
- * replaces workers who did not turn up, and uses quota places like any other batch.
+ * Batch numbers run across all workorders. A replacement batch replaces workers who did not turn up, and uses quota
+ * places like any other batch.
  *
  * Outsource (the workorder's worker type): the workers who came go to the contractor on CLAB's contract (usually a year)
  * (OutsourceContract), as in an outsource local transfer. Staff generate it once the workers arrive and print it for
@@ -37,46 +43,44 @@ use Illuminate\Support\Facades\DB;
  */
 class VdrBatch extends Model
 {
-    use CanBeMarkedDone, HasApprovalChain;
+    use CanBeMarkedDone, GoesForApproval, HasPaymentAdvices;
 
     protected $guarded = [];
+
+    /** The module it is in (User::MODULES). */
+    public const MODULE = 'vdr';
 
     /** The first batch's running number. */
     private const FIRST_NO = 541;
 
     public const STAGES = [
         'draft' => ['label' => 'Draft', 'color' => 'zinc'],
+        'received' => ['label' => 'Received', 'color' => 'yellow'],
         'in_approval' => ['label' => 'In approval', 'color' => 'amber'],
-        'approved' => ['label' => 'Approved, to submit to FWCMS', 'color' => 'teal'],
+        'approved' => ['label' => 'Approved', 'color' => 'teal'],
         'submitted' => ['label' => 'Submitted to FWCMS', 'color' => 'blue'],
         'visa_approved' => ['label' => 'Calling Visa approved', 'color' => 'sky'],
-        'arrived' => ['label' => 'Arrived, to hand over', 'color' => 'violet'],
-        'handed_over' => ['label' => 'Handed over, PLKS in progress', 'color' => 'indigo'],
+        'arrived' => ['label' => 'Arrived', 'color' => 'violet'],
+        'handed_over' => ['label' => 'Handed over', 'color' => 'indigo'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
         'rejected' => ['label' => 'Rejected by FWCMS', 'color' => 'red'],
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
-    /** The module (User::MODULES) whose staff do the approval chain's steps. */
-    public const MODULE = 'vdr';
-
     /**
-     * CLAB's approval chain, in order. position: the staff position whose step it is (User::POSITIONS);
-     * the CEO's step is Management's, asked for with an ApprovalRequest once Finance have verified.
+     * The statuses ticked on the batch page before its approval, in order, by the stage each is ticked at: the status
+     * (its list's members tick it: StatusLists), its name and its button.
      */
-    public const APPROVAL_STEPS = [
-        'received' => ['label' => 'Received by Operation', 'holder' => 'Operation', 'position' => 'operation', 'action' => 'Receive'],
-        'processed' => ['label' => 'Processed by Operation Assistant', 'holder' => 'Operation Assistant', 'position' => 'operation_assistant', 'action' => 'Mark as processed'],
-        'hou_verified' => ['label' => 'Verified by HOU Operation', 'holder' => 'HOU Operation', 'position' => 'hou_operation', 'action' => 'Verify'],
-        'finance_verified' => ['label' => 'Verified by Finance', 'holder' => 'Finance', 'position' => 'finance', 'action' => 'Verify'],
-        'ceo_approved' => ['label' => 'Approved by CEO', 'holder' => 'the CEO', 'position' => null, 'action' => 'Approve'],
+    public const TICKS = [
+        'draft' => ['tick' => 'received', 'label' => 'Received by Operation', 'action' => 'Mark as received'],
+        'received' => ['tick' => 'processed', 'label' => 'Processed by Operation Assistant', 'action' => 'Mark as processed'],
     ];
 
     /** Stages a batch ends in. */
     public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
     /**
-     * After the CEO's approval: what staff record next at each stage, in a modal on the batch page, or on a page of
+     * Once approved: what staff record next at each stage, in a modal on the batch page, or on a page of
      * its own ("page", a RecordStage stage) when every worker has an entry. 'text' is the one line shown; 'info' the
      * points behind it, in an Info tooltip.
      */
@@ -98,8 +102,8 @@ class VdrBatch extends Model
             'info' => ['The batch is then complete.']],
     ];
 
-    /** Stages a batch can be closed at: before its workers arrive (in approval, a step returns it first). */
-    public const CLOSABLE_STAGES = ['draft', 'approved', 'submitted', 'visa_approved'];
+    /** Stages a batch can be closed at: before its workers arrive (in approval, it is returned or taken back first). */
+    public const CLOSABLE_STAGES = ['draft', 'received', 'approved', 'submitted', 'visa_approved'];
 
     /** Letters printed for a batch, each once the batch has got far enough (see hasLetter()). */
     public const LETTERS = [
@@ -124,6 +128,7 @@ class VdrBatch extends Model
             'submitted_at' => 'date', 'replacement_at' => 'date', 'closed_at' => 'date', 'is_replacement' => 'boolean',
             'fwcms_submitted_at' => 'date', 'visa_approved_at' => 'date', 'arrived_at' => 'date', 'handed_over_at' => 'date',
             'completed_at' => 'date', 'rejected_at' => 'date',
+            'received_at' => 'datetime', 'processed_at' => 'datetime', 'sent_back_at' => 'datetime',
             'contract_starts_at' => 'date', 'contract_ends_at' => 'date', 'contract_generated_at' => 'datetime',
         ];
     }
@@ -144,12 +149,6 @@ class VdrBatch extends Model
         return $this->belongsTo(VdrQuota::class, 'clab_quota_id');
     }
 
-    /** Every step done or returned, in every round, oldest first. */
-    public function approvalSteps(): HasMany
-    {
-        return $this->hasMany(VdrApprovalStep::class)->orderBy('acted_at')->orderBy('id');
-    }
-
     /** The tracking log, newest first. */
     public function logs(): HasMany
     {
@@ -160,12 +159,6 @@ class VdrBatch extends Model
     public function documents(): HasMany
     {
         return $this->hasMany(VdrDocument::class)->latest('uploaded_at')->latest('id');
-    }
-
-    /** The CEO's step: the latest request to Management. */
-    public function approvalRequest(): MorphOne
-    {
-        return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
     }
 
     /** The batch number, as an approval request's reference ("VDR batch 569"). */
@@ -190,10 +183,53 @@ class VdrBatch extends Model
         return $query->inProgress();
     }
 
+    /** Drafts that can be received as they stand (tickProblem): with workers, and a quota still valid. */
+    public function scopeReadyToReceive(Builder $query): Builder
+    {
+        return $query->where($query->qualifyColumn('status'), 'draft')->whereHas('workers')
+            ->whereHas('workorder.quota', fn (Builder $quota) => $quota->whereDate('expires_at', '>=', today()->toDateString()));
+    }
+
+    /** Batches waiting for a status $user ticks: drafts ready to be received, and received ones to be processed (TICKS). */
+    public function scopeWaitingFor(Builder $query, User $user): Builder
+    {
+        $receives = StatusLists::allows('vdr.received', $user);
+        $processes = StatusLists::allows('vdr.processed', $user);
+
+        return $query->where(fn (Builder $q) => $q->whereRaw('1 = 0')
+            ->when($receives, fn (Builder $q) => $q->orWhere(fn (Builder $q) => $q->readyToReceive()))
+            ->when($processes, fn (Builder $q) => $q->orWhere($q->qualifyColumn('status'), 'received')));
+    }
+
+    /** Batches waiting at an approval step for $user to decide it, in Notifications. */
+    public function scopeWaitingForDecisionBy(Builder $query, User $user): Builder
+    {
+        return $query->where($query->qualifyColumn('status'), 'in_approval')
+            ->whereHas('approvalRequests', fn (Builder $request) => $request->waitingForDecisionBy($user));
+    }
+
     /** @return list<string> the stages still being worked on, in order */
     public static function openStages(): array
     {
         return array_values(array_diff(array_keys(self::STAGES), self::ENDED_STAGES));
+    }
+
+    /** In approval, by the step it waits at: "Pending HOU Operation". */
+    public function stageLabel(): string
+    {
+        $step = $this->status === 'in_approval' ? $this->approvalRequest?->currentStep() : null;
+
+        return $step?->waitingLabel() ?? self::STAGES[$this->status]['label'] ?? ucfirst($this->status);
+    }
+
+    public function stageColor(): string
+    {
+        return self::STAGES[$this->status]['color'] ?? 'zinc';
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === 'draft';
     }
 
     /** Workers can be added or taken out only while the batch is a draft. */
@@ -250,9 +286,9 @@ class VdrBatch extends Model
         return ['own' => $counts['own'] ?? 0, 'clab' => $counts['clab'] ?? 0];
     }
 
-    // ----- After the CEO's approval -----
+    // ----- Once approved -----
 
-    /** What staff record next, at a stage after the CEO's approval (NEXT_ACTIONS), or null. */
+    /** What staff record next, once it is approved (NEXT_ACTIONS), or null. */
     public function nextAction(): ?array
     {
         if ($this->status === 'arrived' && $this->workorder->isOutsource() && ! $this->hasContract()) {
@@ -356,6 +392,7 @@ class VdrBatch extends Model
                     'substatus' => 'Hired',
                     'contract_expires_at' => $contractEnd,
                 ] + $worker->labourAttributes());
+                $labour->setTrades($worker->labourTrades());
                 $labour->employments()->create(['contractor_id' => $contractor->id, 'started_at' => $on]);
                 $worker->update(['worker_id' => $labour->id]);
                 if ($contractEnd) {
@@ -469,7 +506,7 @@ class VdrBatch extends Model
         DB::transaction(function () use ($by, $permits, $on) {
             $handedOver = $this->workers->whereNotNull('worker_id');
             foreach ($handedOver as $worker) {
-                $worker->labourWorker?->update(['permit_no' => trim($permits[$worker->id]['permit_no']), 'permit_expires_at' => $permits[$worker->id]['expires_at']]);
+                Worker::replacing("VDR batch {$this->batch_no}", fn () => $worker->labourWorker?->update(['permit_no' => trim($permits[$worker->id]['permit_no']), 'permit_expires_at' => $permits[$worker->id]['expires_at']]));
             }
             $this->update(['status' => 'completed', 'completed_at' => $on]);
             $count = $handedOver->count();
@@ -491,6 +528,7 @@ class VdrBatch extends Model
         DB::transaction(function () use ($by, $reason, $on) {
             $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason]);
             $this->endWith("Batch closed: {$reason}", $by);
+            $this->closeNotices();
         });
     }
 
@@ -513,27 +551,193 @@ class VdrBatch extends Model
         };
     }
 
-    // ----- Approval chain (HasApprovalChain) -----
+    // ----- Received and Processed -----
 
-    /** Processed by the Operation Assistant: whoever processed it is its person in charge. */
-    protected function stepDone(string $step, User $by): void
+    /** The status waiting to be ticked now (TICKS), or null: it is in approval already, or past it. */
+    public function nextTick(): ?array
     {
-        if ($step === 'processed') {
-            $this->update(['person_in_charge' => $by->name]);
-        }
+        return self::TICKS[$this->status] ?? null;
     }
 
-    /** Why the draft can't be sent for approval, or null. */
-    public function sendProblem(): ?string
+    /** Whether $user may tick the status waiting now: on its status list, or a Super Admin (StatusLists). */
+    public function canTick(User $user): bool
+    {
+        $next = $this->nextTick();
+
+        return $next !== null && StatusLists::allows("vdr.{$next['tick']}", $user);
+    }
+
+    /** Why it can't be received or processed as it stands, or null: it needs workers, and a quota still valid. */
+    public function tickProblem(): ?string
     {
         $quota = $this->workorder->quota;
 
         return match (true) {
-            ! $this->isDraft() => 'Only a draft can be sent for approval.',
             $this->workers()->doesntExist() => 'Add at least one worker first.',
-            ! $quota || $quota->isExpired() => 'The quota approval expired on '.$quota?->expires_at->format('d M Y').'.',
-            default => null,
+            ! $quota => 'The workorder has no quota approval.',
+            default => $this->quotaExpired(),
         };
+    }
+
+    /**
+     * Received by $by: its workers no longer change, and those who tick Processed are told.
+     *
+     * @return ?string why it wasn't (someone was first, or it can't be as it stands), or null once it is
+     */
+    public function markReceived(User $by): ?string
+    {
+        return $this->tick('received', $by, function (self $batch) use ($by): void {
+            $batch->update(['status' => 'received', 'received_at' => now(), 'received_by_id' => $by->id, 'received_by' => $by->name] + self::NOT_SENT_BACK);
+            $batch->logEvent('Received by Operation.', $by->name);
+            $batch->closeNotices();
+            $batch->notifyStaff(StatusLists::members('vdr.processed'), "{$batch->approvalName()} is waiting for you: ".self::TICKS['received']['label'],
+                "{$batch->summaryLine()} Received by {$by->name}.", 'amber', $by);
+        });
+    }
+
+    /**
+     * Processed by $by, its person in charge from now on: it is sent for approval, in their name.
+     *
+     * @return ?string why it wasn't (someone was first, or it can't be as it stands), or null once it is
+     */
+    public function markProcessed(User $by): ?string
+    {
+        return $this->tick('processed', $by, function (self $batch) use ($by): void {
+            $batch->update(['status' => 'in_approval', 'processed_at' => now(), 'processed_by_id' => $by->id, 'processed_by' => $by->name, 'person_in_charge' => $by->name]);
+            $request = ApprovalRequest::send($batch, $by);
+            $batch->logEvent('Processed by Operation Assistant. Sent for approval'.($request->round > 1 ? " again (round {$request->round})." : '.'), $by->name);
+            $batch->closeNotices();
+        });
+    }
+
+    /** Whether $user may send a received batch back to its draft, for its workers to change: they tick Received or Processed. */
+    public function canSendBack(User $user): bool
+    {
+        return $this->status === 'received' && (StatusLists::allows('vdr.processed', $user) || StatusLists::allows('vdr.received', $user));
+    }
+
+    /**
+     * Received, but something in it must be put right before it is processed: $by sends it back to its draft, saying what.
+     * Operation are told.
+     *
+     * @return ?string why it wasn't (someone was first), or null once it is
+     */
+    public function sendBack(User $by, string $reason): ?string
+    {
+        $reason = trim($reason);
+
+        return $this->movedOn(ApprovalRequest::locking($this, function (self $batch) use ($by, $reason): ?string {
+            if ($batch->status !== 'received') {
+                return $batch->isNow();
+            }
+            abort_unless($batch->canSendBack($by), 403);
+
+            $batch->backToDraft();
+            $batch->update(['sent_back_at' => now(), 'sent_back_by' => $by->name, 'sent_back_reason' => $reason]);
+            $batch->logEvent("Sent back to draft: {$reason}", $by->name);
+            $batch->closeNotices();
+            $batch->notifyStaff($batch->operation(), "{$batch->approvalName()} sent back to draft", str("Sent back by {$by->name}: {$reason}")->finish('.').' Put it right, then tick Received again.', 'orange', $by);
+
+            return null;
+        }));
+    }
+
+    private const NOT_SENT_BACK = ['sent_back_at' => null, 'sent_back_by' => null, 'sent_back_reason' => null];
+
+    /**
+     * $status is ticked by $by, under the lock (ApprovalRequest::locking), if it is still the one waiting and nothing
+     * is in its way; $then does it on the batch read there.
+     */
+    private function tick(string $status, User $by, callable $then): ?string
+    {
+        abort_unless(StatusLists::allows("vdr.{$status}", $by), 403);
+
+        return $this->movedOn(ApprovalRequest::locking($this, function (self $batch) use ($status, $then): ?string {
+            if (($batch->nextTick()['tick'] ?? null) !== $status) {
+                return $batch->isNow();
+            }
+            if ($problem = $batch->tickProblem()) {
+                return $problem;
+            }
+            $then($batch);
+
+            return null;
+        }));
+    }
+
+    /** Someone else was first: "Batch 569 is “Received” now." */
+    private function isNow(): string
+    {
+        return "{$this->approvalName()} is “{$this->stageLabel()}” now.";
+    }
+
+    /** This batch as it stands after what was done on it under the lock, and $why it wasn't, if so. */
+    private function movedOn(?string $why): ?string
+    {
+        $this->refresh();
+
+        return $why;
+    }
+
+    /** "The quota approval expired on 3 Mar 2026.", or null while it is valid. */
+    private function quotaExpired(): ?string
+    {
+        $quota = $this->workorder->quota;
+
+        return $quota?->isExpired() ? 'The quota approval expired on '.$quota->expires_at->format('d M Y').'.' : null;
+    }
+
+    // ----- Approval (GoesForApproval) -----
+
+    /** Why it can't be approved as it stands, or null: checked again before each step, as its quota may have expired since. */
+    public function approvalCheck(): ?string
+    {
+        return $this->status === 'in_approval' ? $this->quotaExpired() : 'The batch is no longer waiting for approval.';
+    }
+
+    /** What was decided at a step goes into its tracking log; returned for correction, Operation are told as well as its sender. */
+    public function stepDecided(ApprovalRequestStep $step): void
+    {
+        $this->logEvent($step->decisionLabel().($step->note ? ($step->outcome === 'approved' ? '. ' : ': ').$step->note : '.'), (string) $step->deciderLabel());
+
+        if ($step->outcome === 'returned') {
+            $this->notifyStaff($this->operation(), "{$this->approvalName()} returned for correction",
+                str("Returned by {$step->deciderLabel()}: {$step->note}")->finish('.').' It is a draft again: '.$this->howToSendAgain().'.', 'red', $step->decided_by_id, $step->request->requested_by);
+        }
+    }
+
+    /** Approved at its last step: staff submit it to FWCMS next. Operation are told; whoever sent it hears from the request itself. */
+    public function approvedByAll(User $by, ?string $note): void
+    {
+        $this->update(['status' => 'approved']);
+        $this->notifyStaff($this->operation(), "{$this->approvalName()} approved", "{$this->summaryLine()} Next: submit it to FWCMS.", 'green', $by, $this->processed_by_id);
+    }
+
+    /** Rejecting a batch for good comes with closing it off (its quota places, its candidates): its approvers return it until then. */
+    public function rejectedInApproval(User $by, string $note): void
+    {
+        throw new LogicException("A VDR batch can't be rejected in approval yet: it is returned for correction.");
+    }
+
+    public function hasDraft(): bool
+    {
+        return true;
+    }
+
+    /** A draft again, with neither status ticked: its workers can change. Its person in charge stays until it is processed again. */
+    public function backToDraft(): void
+    {
+        $this->update(['status' => 'draft', 'received_at' => null, 'received_by_id' => null, 'received_by' => null, 'processed_at' => null, 'processed_by_id' => null, 'processed_by' => null]);
+    }
+
+    public function takenBack(User $by): void
+    {
+        $this->logEvent('Taken back to draft, to change it.', $by->name);
+    }
+
+    public function howToSendAgain(): string
+    {
+        return 'put it right, then tick Received and Processed again';
     }
 
     /** "3 workers from Indonesia for Mmiit Resources (workorder 100142/05/26)." */
@@ -547,6 +751,23 @@ class VdrBatch extends Model
     public function approvalName(): string
     {
         return "Batch {$this->batch_no}";
+    }
+
+    // ----- Its payment advice (HasPaymentAdvices) -----
+
+    public function advisedWork(): AdvisedWork
+    {
+        return AdvisedWork::ofBatch($this);
+    }
+
+    public function advisedContractor(): Contractor
+    {
+        return $this->workorder->contractor;
+    }
+
+    public function advisedAs(): string
+    {
+        return 'batch';
     }
 
     /** Completed, rejected by FWCMS or closed: it is ticked as done. */
@@ -573,23 +794,35 @@ class VdrBatch extends Model
         $this->logEvent($text, $by);
     }
 
-    protected function approvedNext(): string
-    {
-        return 'Next: submit it to FWCMS.';
-    }
-
-    protected function logEvent(string $remarks, string $by): void
+    private function logEvent(string $remarks, string $by): void
     {
         VdrLog::event($this, $remarks, $by);
     }
 
-    protected function approvalNotice(string $title, string $text, string $color): Notification
+    /**
+     * Operation: those who tick Received or Processed, told when the batch comes back to them or is approved.
+     *
+     * @return SupportCollection<int, User>
+     */
+    private function operation(): SupportCollection
     {
-        return new VdrBatchNotice($this, $title, $text, $color);
+        return StatusLists::members('vdr.received')->concat(StatusLists::members('vdr.processed'))->unique('id')->values();
     }
 
-    protected function noticesAboutThis(): Builder
+    /**
+     * Tell $users, but for $except (who did it, or who hears otherwise).
+     *
+     * @param  SupportCollection<int, User>  $users
+     */
+    private function notifyStaff(SupportCollection $users, string $title, string $text, string $color, User|int|null ...$except): void
     {
-        return DatabaseNotification::query()->where('type', VdrBatchNotice::class)->where('data->vdr_batch_id', $this->id);
+        $skip = array_map(fn (User|int|null $user): ?int => $user instanceof User ? $user->id : $user, $except);
+        Notification::send($users->reject(fn (User $user) => in_array($user->id, $skip, true))->values(), new VdrBatchNotice($this, $title, $text, $color));
+    }
+
+    /** Once someone acts, the notices about what was waiting are done with. */
+    private function closeNotices(): void
+    {
+        DatabaseNotification::query()->where('type', VdrBatchNotice::class)->where('data->vdr_batch_id', $this->id)->whereNull('read_at')->update(['read_at' => now()]);
     }
 }

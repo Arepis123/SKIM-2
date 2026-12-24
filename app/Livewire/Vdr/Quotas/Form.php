@@ -156,6 +156,6 @@ class Form extends Component
         $editing = $this->editing;
 
         return view('livewire.vdr.quotas.form')
-            ->title($editing ? 'Edit quota '.$editing->approval_no : 'New CLAB quota');
+            ->title($editing ? 'Edit Quota '.$editing->approval_no : 'New CLAB Quota');
     }
 }

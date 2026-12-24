@@ -6,8 +6,8 @@ use App\Models\VdrBatch;
 use Illuminate\Notifications\Notification;
 
 /**
- * To staff about a VDR batch (kind "task"): a step of its approval chain is waiting for them, it was sent
- * back to Operation, or the CEO approved it. Read once the step is done by anyone.
+ * To staff about a VDR batch (kind "task"): it is waiting for them to tick Processed, it was sent back to its draft or
+ * returned for correction, or it was approved. Read once someone acts on it.
  */
 class VdrBatchNotice extends Notification
 {

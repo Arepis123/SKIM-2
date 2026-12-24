@@ -7,13 +7,13 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'Leave application', 'href' => route('labour.leave')],
+        ['label' => 'Leave Application', 'href' => route('labour.leave')],
     ]" />
 
     <div class="list-header">
         <div>
             <flux:heading size="xl" level="1">Leave Applications</flux:heading>
-            <flux:subheading>Home leave for workers. The CEO approves each application; staff then print CLAB's letter for Immigration.</flux:subheading>
+            <flux:subheading>Home leave for workers. Once an application is approved, staff print CLAB's letter for Immigration.</flux:subheading>
         </div>
 
         @if ($editsLabour)

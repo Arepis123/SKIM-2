@@ -4,12 +4,12 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Renewal'],
-        ['label' => 'Outsource renewal', 'href' => $backUrl],
-        ['label' => 'New renewal'],
+        ['label' => 'Outsource Renewal', 'href' => $backUrl],
+        ['label' => 'New Renewal'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New outsource renewal</flux:heading>
+        <flux:heading size="xl" level="1">New Outsource Renewal</flux:heading>
         <flux:subheading>Pick the arrival batch whose permits end soon. Its workers due within {{ \App\Models\OutsourceRenewal::DUE_WITHIN_MONTHS }} months come ticked.</flux:subheading>
     </div>
 

@@ -34,7 +34,7 @@ class ActivityLogSeeder extends Seeder
             [$by('aida.kamaruddin@example.com'), 'exported', 'Workers list: 120 workers (CSV)', $day(11, 15)],
             [$by('chong.meiling@example.com') + $about($contractors[0]), 'updated', ['phone' => ['+60123456789', '+60129876543']], $day(10, 10)],
             [$by('chong.meiling@example.com') + $about($workers[2]), 'downloaded', 'Document: PLKS.pdf', $day(9, 14)],
-            [$by('lim.siewpeng@example.com') + ($transfer ? $about($transfer) : []), 'updated', ['approval_step' => ['hou_verified', 'ceo_approved']], $day(8, 9)],
+            [$by('lim.siewpeng@example.com') + ($transfer ? $about($transfer) : []), 'downloaded', 'Document: Consent letter.pdf', $day(8, 9)],
             [['user_id' => null, 'user_name' => ActivityLog::SKIM] + $about($contractors[1]), 'updated', ['status' => ['active', 'suspended']], $day(7, 0)],
             [$by('test@example.com') + ($aida ? $about($aida) : []), 'updated', ['view_only_modules' => [null, '["renewal"]']], $day(6, 16)],
             [$by('faizal.rahim@example.com') + $about($workers[3]), 'created', ['name' => [null, $workers[3]->name], 'passport_no' => [null, $workers[3]->passport_no]], $day(5, 10)],

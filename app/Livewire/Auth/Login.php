@@ -30,7 +30,7 @@ use Throwable;
  * the password; WRONG_CODES_PER_HOUR across sign-ins and no more codes are sent for that account until the hour is up.
  */
 #[Layout('layouts.auth')]
-#[Title('Sign in')]
+#[Title('Sign In')]
 class Login extends Component
 {
     public const WRONG_PASSWORDS = 5;

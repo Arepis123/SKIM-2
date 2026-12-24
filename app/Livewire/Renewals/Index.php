@@ -2,10 +2,13 @@
 
 namespace App\Livewire\Renewals;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\TagsListRows;
 use App\Models\PermitRenewal;
 use App\Models\Tag;
+use App\Support\Lists\PermitRenewalList;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -19,20 +22,16 @@ use Livewire\WithPagination;
 
 /**
  * Renewal > PLKS renewal: every application to renew Normal workers' work permits, from the counter or from e-CLAB
- * (with its eCLAB no.), newest first. Staff with a step of the approval chain see the renewals waiting for them first.
- * The dashboard's rows open it filtered by stage or by what to follow up. A renewal opens on its own page (Show).
+ * (with its eCLAB no.), newest first. Staff who mark renewals as processed, and approvers, see how many wait for them
+ * above it. The dashboard's rows open it filtered by stage or by what to follow up. A renewal opens on its own page
+ * (Show). The gear menu exports the list in the queue, or lets each user pick and arrange its columns
+ * (PermitRenewalList has the list's rules and columns).
  */
 #[Layout('layouts.app')]
-#[Title('PLKS renewal')]
+#[Title('PLKS Renewal')]
 class Index extends Component
 {
-    use SavesViews;
-    use TagsListRows;
-    use WithPagination;
-
-    private const SORTABLE = [
-        'workorder_no' => 'permit_renewals.id', 'contractor' => 'contractors.name', 'submitted_at' => 'permit_renewals.submitted_at',
-    ];
+    use ArrangesColumns, ExportsList, SavesViews, TagsListRows, WithPagination;
 
     private const FILTERS = ['search', 'stage', 'tag', 'followUp', 'waiting'];
 
@@ -73,7 +72,7 @@ class Index extends Component
 
     public function sort(string $column): void
     {
-        if (! array_key_exists($column, self::SORTABLE)) {
+        if (! array_key_exists($column, PermitRenewalList::SORTABLE)) {
             return;
         }
 
@@ -110,6 +109,17 @@ class Index extends Component
         return trim($this->search) !== '' || isset(PermitRenewal::STAGES[$this->stage]) || isset(Tag::COLORS[$this->tag]) || isset(PermitRenewal::FOLLOW_UPS[$this->followUp]) || $this->waiting;
     }
 
+    /** @return array<string, string> the filters set, besides the search: for the export's notice */
+    public function activeChips(): array
+    {
+        return array_filter([
+            'stage' => isset(PermitRenewal::STAGES[$this->stage]) ? 'Stage: '.PermitRenewal::STAGES[$this->stage]['label'] : null,
+            'tag' => isset(Tag::COLORS[$this->tag]) ? 'Tag: '.Tag::COLORS[$this->tag] : null,
+            'followUp' => PermitRenewal::FOLLOW_UPS[$this->followUp] ?? null,
+            'waiting' => $this->waiting ? 'Waiting for you' : null,
+        ]);
+    }
+
     /** The callout's button: only the renewals waiting for you. */
     public function showWaiting(): void
     {
@@ -118,14 +128,20 @@ class Index extends Component
         $this->resetPage();
     }
 
-    /** Renewals whose waiting step is the current user's, longest waiting first. */
+    /** Drafts ready for the current user to process, longest waiting first. */
     #[Computed]
     public function waitingForMe(): Collection
     {
-        return PermitRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no', 'approval_step']);
+        return PermitRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no']);
     }
 
-    /** By workorder no., eCLAB no., contractor (name or CLAB ID), or a worker's name or passport no. */
+    /** Renewals in approval at a step the current user decides, in Notifications, longest waiting first. */
+    #[Computed]
+    public function waitingForDecision(): Collection
+    {
+        return PermitRenewal::waitingForDecisionBy(auth()->user())->orderBy('processed_at')->get(['id', 'workorder_no']);
+    }
+
     #[Computed]
     public function renewals(): LengthAwarePaginator
     {
@@ -140,28 +156,23 @@ class Index extends Component
     /** Every renewal the search and filters leave, in the list's order. */
     protected function filteredRecords(): Builder
     {
-        $column = self::SORTABLE[$this->sortBy] ?? 'permit_renewals.submitted_at';
-        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
-        $term = trim($this->search);
-        $like = '%'.$term.'%';
+        return PermitRenewalList::query($this->listFilters(), auth()->user())->with(PermitRenewalList::relations($this->shownColumns));
+    }
 
-        return PermitRenewal::query()
-            ->select('permit_renewals.*')
-            ->join('contractors', 'contractors.id', '=', 'permit_renewals.contractor_id')
-            ->with('contractor')
-            ->withCount(['workers as held_count' => fn ($w) => $w->where('stage', 'approved')->whereNotNull('hold_reason')])
-            ->when($term !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('permit_renewals.workorder_no', 'like', $like)
-                ->orWhere('permit_renewals.eclab_no', 'like', $like)
-                ->orWhere('contractors.name', 'like', $like)
-                ->orWhere('contractors.clab_id', 'like', $like)
-                ->orWhereHas('workers', fn ($w) => $w->where('name', 'like', $like)->orWhere('passport_no', 'like', $like)->orWhere('new_passport_no', 'like', $like))))
-            ->when(isset(PermitRenewal::STAGES[$this->stage]), fn ($q) => $q->atStage($this->stage))
-            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
-            ->when(isset(PermitRenewal::FOLLOW_UPS[$this->followUp]), fn ($q) => $q->followUp($this->followUp))
-            ->when($this->waiting, fn ($q) => $q->waitingFor(auth()->user()))
-            ->orderBy($column, $direction)
-            ->orderByDesc('permit_renewals.id');
+    // ----- Gear menu: Export and Edit columns -----
+
+    protected function listDefinition(): string
+    {
+        return PermitRenewalList::class;
+    }
+
+    /** @return array{search: string, stage: string, tag: string, followUp: string, waiting: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [
+            'search' => $this->search, 'stage' => $this->stage, 'tag' => $this->tag, 'followUp' => $this->followUp,
+            'waiting' => $this->waiting, 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection,
+        ];
     }
 
     /** @return array<string, int> renewals at each stage (for the stage filter): after the approval, any worker's stage */

@@ -2,6 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ExportList;
+use App\Livewire\ActivityLogs\Index as ActivityLogs;
+use App\Livewire\Configuration\StatusLists as StatusListsPage;
 use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Vdr\Batches\AddWorkers;
@@ -15,7 +18,10 @@ use App\Livewire\Vdr\Quotas\Index as QuotaIndex;
 use App\Livewire\Vdr\Workorders\Create as WorkorderCreate;
 use App\Livewire\Vdr\Workorders\Index;
 use App\Livewire\Vdr\Workorders\Show as WorkorderShow;
+use App\Models\ActivityLog;
+use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
+use App\Models\ApprovalRequestStep;
 use App\Models\Contractor;
 use App\Models\Recruiter;
 use App\Models\Tag;
@@ -28,11 +34,16 @@ use App\Models\VdrQuota;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use App\Models\WorkerContract;
+use App\Notifications\ApprovalDecided;
 use App\Notifications\ApprovalRequested;
+use App\Support\Lists\VdrList;
 use App\Support\MenuAlerts;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -58,10 +69,26 @@ class VdrTest extends TestCase
         return User::factory()->create(['name' => 'Nurul Nadia', 'role' => User::ROLE_STAFF]);
     }
 
-    /** A staff member holding a position in the VDR approval chain (User::POSITIONS). */
+    /** A staff member who ticks Received (Operation) or Processed (Operation Assistant), or approves a batch's step (HOU Operation, Finance). */
     private function holding(string $position, string $name): User
     {
-        return User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF, 'position' => $position]);
+        $user = User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF]);
+
+        return match ($position) {
+            'operation' => $this->onStatusList($user, 'vdr.received'),
+            'operation_assistant' => $this->onStatusList($user, 'vdr.processed'),
+            'hou_operation' => $this->nameApprover('vdr_batch', $user, 'hou_verified'),
+            'finance' => $this->nameApprover('vdr_batch', $user, 'finance_verified'),
+        };
+    }
+
+    /** $batch received by $operation and processed by $assistant: the request it is sent with. */
+    private function processed(VdrBatch $batch, User $operation, User $assistant): ApprovalRequest
+    {
+        $this->assertNull($batch->markReceived($operation));
+        $this->assertNull($batch->markProcessed($assistant));
+
+        return $batch->fresh()->approvalRequest;
     }
 
     /** A workorder submitted $daysAgo days ago with a quota of $approved workers, valid until $expiresAt (default: in 6 months). */
@@ -114,6 +141,36 @@ class VdrTest extends TestCase
         return $batch;
     }
 
+    public function test_vdr_list_gear_menu_picks_columns_and_exports_the_tab(): void
+    {
+        Queue::fake();
+        Storage::fake();
+        $mmiit = $this->contractor('Mmiit Resources');
+        $normal = $this->workorder($mmiit, approved: 5, daysAgo: 20);
+        $batch = $this->batch($normal, [$this->biodata('Agus Alwi'), $this->biodata('Muhammad Zaeni')], 'submitted');
+        $this->workorder($this->contractor('Bina Jaya'), approved: 3, daysAgo: 10, workerType: 'outsource');
+        $staff = $this->staff();
+        $headings = fn () => preg_split('/\s*\n\s*/', trim(strip_tags(Str::after(Str::between(
+            $this->actingAs($staff)->get(route('vdr.workorders.index'))->getContent(), '<thead', '</thead>'), '>'))));
+
+        Livewire::actingAs($staff)->test(Index::class)
+            ->call('startArrange')->set('picked', [...VdrList::DEFAULT_COLUMNS, 'clab_id', 'batches_count'])->call('saveColumns');
+        $this->assertSame(['Workorder no.', 'Contractor', 'Quota used', 'Left', 'Quota expiry', 'Latest batch', 'Submitted', 'CLAB ID', 'Batches', 'Export', 'Edit columns'], $headings());
+
+        // The Normal tab, with a batch at Submitted to FWCMS: the bell says which
+        Livewire::actingAs($staff)->test(Index::class)->set('workerType', 'normal')->set('stage', 'submitted')
+            ->assertSee('Batch: Submitted to FWCMS')->call('export');
+        Queue::pushed(ExportList::class)->sole()->handle();
+
+        $notice = $staff->notifications()->sole();
+        $this->assertSame('1 workorder (Normal tab, Batch: Submitted to FWCMS). The file is kept for 7 days.', $notice->data['text']);
+        $csv = $this->get($notice->data['url'])->assertOk()->streamedContent();
+        $this->assertSame([
+            ['Workorder no.', 'Contractor', 'Quota used', 'Left', 'Quota expiry', 'Latest batch', 'Submitted', 'CLAB ID', 'Batches'],
+            [$normal->workorder_no, 'Mmiit Resources', '2 / 5', '3', today()->addMonths(6)->toDateString(), "{$batch->batch_no} · Submitted to FWCMS", today()->subDays(20)->toDateString(), $mmiit->clab_id, '1'],
+        ], array_map(fn (string $line) => str_getcsv($line, escape: ''), explode("\n", trim(Str::after($csv, "\xEF\xBB\xBF")))));
+    }
+
     public function test_vdr_lists_workorders_with_how_much_of_each_quota_is_used_for_staff_only(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 5);
@@ -152,6 +209,63 @@ class VdrTest extends TestCase
             ->assertHasNoErrors()->assertRedirect($url);
 
         $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get($url)->assertForbidden();
+    }
+
+    public function test_the_workers_tab_is_searched_sorted_and_exported_even_view_only_and_opens_in_a_page_of_its_own(): void
+    {
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [
+            $this->biodata('Bravo Santoso', recruiter: 'PT Maju Jaya'),
+            $this->biodata('Charlie Wibowo', recruiter: 'PT Abadi Karya'),
+            $this->biodata('Alpha Hidayat', recruiter: 'PT Maju Jaya'),
+        ]);
+        $passports = $batch->workers->pluck('passport_no', 'name');
+        $batch->workers->firstWhere('name', 'Alpha Hidayat')->update(['is_ptm' => true]);
+        $batch->workers->firstWhere('name', 'Bravo Santoso')->update(['entry_date' => today()->subDay()]);
+        $viewOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['vdr']]);
+        $page = Livewire::actingAs($viewOnly)->test(BatchShow::class, ['batch' => $batch->fresh()])
+            ->assertSee('Export')
+            ->assertSee(route('vdr.batches.workers', $batch));
+        $shown = fn () => $page->instance()->shownWorkers()->pluck('name')->all();
+
+        $this->assertSame(['Alpha Hidayat', 'Bravo Santoso', 'Charlie Wibowo'], $shown());
+        $page->call('sortWorkers', 'passport_no');
+        $this->assertSame(['Bravo Santoso', 'Charlie Wibowo', 'Alpha Hidayat'], $shown());
+        $page->call('sortWorkers', 'passport_no');
+        $this->assertSame(['Alpha Hidayat', 'Charlie Wibowo', 'Bravo Santoso'], $shown());
+        // PT Abadi Karya first, then PT Maju Jaya's workers by name.
+        $page->call('sortWorkers', 'recruiter');
+        $this->assertSame(['Charlie Wibowo', 'Alpha Hidayat', 'Bravo Santoso'], $shown());
+        // Not arrived yet, arrived, then PTM.
+        $page->call('sortWorkers', 'arrival');
+        $this->assertSame(['Charlie Wibowo', 'Bravo Santoso', 'Alpha Hidayat'], $shown());
+
+        // The search keeps the order chosen.
+        $page->set('workerSearch', 'maju');
+        $this->assertSame(['Bravo Santoso', 'Alpha Hidayat'], $shown());
+        $page->set('workerSearch', $passports['Charlie Wibowo']);
+        $this->assertSame(['Charlie Wibowo'], $shown());
+        $page->set('workerSearch', 'nobody')->assertSee('No workers match');
+
+        $page->set('workerSearch', 'maju')->call('sortWorkers', 'name')->call('sortWorkers', 'name')
+            ->call('exportWorkers')
+            ->assertFileDownloaded('vdr-batch-'.$batch->batch_no.'-workers-'.today()->format('Y-m-d').'.csv');
+        ob_start();
+        $page->instance()->exportWorkers()->sendContent();
+        $lines = array_values(array_filter(explode("\n", ob_get_clean())));
+        $this->assertStringStartsWith('No.,Worker,"Passport no.",Biodata,Recruiter', $lines[0]);
+        $this->assertCount(3, $lines);
+        $this->assertStringStartsWith('1,"Bravo Santoso",'.$passports['Bravo Santoso'].',CLAB,"PT Maju Jaya"', $lines[1]);
+        $this->assertStringEndsWith(',PTM', $lines[2]);
+
+        // The workers' own page has nothing to change; the whole batch on its own keeps the row actions and the menu.
+        $this->actingAs($this->staff())->get(route('vdr.batches.workers', $batch))->assertOk()
+            ->assertSee(['Alpha Hidayat', 'Bravo Santoso', 'Charlie Wibowo', 'Export'])
+            ->assertDontSee('Open in new tab')
+            ->assertDontSee('Actions for Alpha Hidayat');
+        $this->get(route('vdr.batches.full-page', $batch))->assertOk()
+            ->assertSee(['Actions for Alpha Hidayat', 'Take out of the batch', route('vdr.batches.workers', $batch)]);
+        $this->actingAs($viewOnly)->get(route('vdr.batches.workers', $batch))->assertOk();
+        $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('vdr.batches.workers', $batch))->assertForbidden();
     }
 
     public function test_every_worker_applied_for_uses_a_place_for_good_including_no_shows_and_replacements(): void
@@ -500,117 +614,233 @@ class VdrTest extends TestCase
         $fromDashboard->set('quota', '')->assertDontSee('Quota: Expiring within')->assertSee('Alam Bina Sdn. Bhd.');
     }
 
-    public function test_a_draft_with_workers_and_a_valid_quota_is_sent_to_operation_for_the_first_step(): void
+    public function test_a_draft_is_received_then_processed_which_sends_it_to_its_approvers_in_the_processors_name(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
-        $sender = $this->holding('operation', 'Aida Kamaruddin');
-        $operation = $this->holding('operation', 'Hasnah Ali');
-        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
-
-        $empty = $this->batch($workorder, []);
-        Livewire::actingAs($sender)->test(BatchShow::class, ['batch' => $empty])->call('startSend')->assertStatus(400);
-        $expired = $this->batch($this->workorder($this->contractor('Tiang Utama Bhd.'), expiresAt: today()->subDay()->toDateString()), [$this->biodata('Agus Alwi')]);
-        Livewire::actingAs($sender)->test(BatchShow::class, ['batch' => $expired])->call('sendForApproval')->assertStatus(400);
-
-        $batch = $this->batch($workorder, [$this->biodata('Budi Santoso')]);
-        Livewire::actingAs($sender)->test(BatchShow::class, ['batch' => $batch])->call('startSend')->call('sendForApproval');
-
-        $batch->refresh();
-        $this->assertSame(['in_approval', 'received', 1], [$batch->status, $batch->approval_step, $batch->approval_round]);
-        $this->assertSame("Batch {$batch->batch_no} is waiting for you: Received by Operation", $operation->notifications()->sole()->data['title']);
-        $this->assertSame(0, $sender->notifications()->count() + $assistant->notifications()->count());
-        $this->assertSame(['Sent for approval.', 'Aida Kamaruddin'], [$batch->logs()->value('remarks'), $batch->logs()->value('attend_by')]);
-    }
-
-    public function test_each_step_is_done_in_order_by_its_position_and_the_ceo_approves_through_management(): void
-    {
-        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')], 'in_approval', ['approval_step' => 'received', 'approval_round' => 1]);
         $operation = $this->holding('operation', 'Aida Kamaruddin');
         $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
-        $this->holding('hou_operation', 'Lim Siew Peng');
-        $finance = $this->holding('finance', 'Chong Mei Ling');
-        $admin = User::factory()->create(['name' => 'Redzuan', 'role' => User::ROLE_SUPER_ADMIN]);
-        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
-        $page = fn (User $user) => Livewire::actingAs($user)->test(BatchShow::class, ['batch' => $batch]);
-
-        // Not their step yet
-        $page($assistant)->call('startStep')->assertForbidden();
-        $page($assistant)->call('completeStep')->assertForbidden();
-
-        $page($operation)->call('startStep')->set('stepComment', 'Documents complete.')->call('completeStep')->assertHasNoErrors();
-        $this->assertSame(['processed', null], [$batch->fresh()->approval_step, $batch->fresh()->person_in_charge]);
-        $this->assertSame(1, $assistant->unreadNotifications()->count());
-
-        // Whoever marks it processed is its person in charge
-        $page($assistant)->call('completeStep');
-        $this->assertSame(['hou_verified', 'Faizal Rahim'], [$batch->fresh()->approval_step, $batch->fresh()->person_in_charge]);
-        $this->assertSame(0, $assistant->unreadNotifications()->count());
-        $page($admin)->call('completeStep'); // Super Admin can do any staff step
-        $page($finance)->call('completeStep');
-
-        // The CEO's step is Management's, in Notifications: not on the batch page
-        $this->assertSame('ceo_approved', $batch->fresh()->approval_step);
-        $page($finance)->call('completeStep')->assertForbidden();
-        $page($admin)->call('completeStep')->assertForbidden();
-        $request = $batch->fresh()->approvalRequest;
-        $this->assertSame(['pending', $finance->id], [$request->status, $request->requested_by]);
-        $this->assertSame(1, $ceo->notifications()->where('type', ApprovalRequested::class)->count());
-
-        Livewire::actingAs($ceo)->test(Notifications::class)
-            ->call('showRequest', $request->id)->assertSee('Mmiit Resources')->assertSee('Verified by Finance')
-            ->call('approve')->assertHasNoErrors();
-
-        $batch->refresh();
-        $this->assertSame(['approved', null], [$batch->status, $batch->approval_step]);
-        $this->assertSame(
-            ['received' => 'Aida Kamaruddin', 'processed' => 'Faizal Rahim', 'hou_verified' => 'Redzuan', 'finance_verified' => 'Chong Mei Ling', 'ceo_approved' => 'Datuk Hamid'],
-            $batch->roundSteps()->map->by_name->all(),
-        );
-        $this->assertSame('Documents complete.', $batch->roundSteps()['received']->comment);
-        $this->assertSame("Batch {$batch->batch_no} approved by the CEO", $operation->unreadNotifications()->sole()->data['title']);
-    }
-
-    public function test_a_step_returns_the_batch_to_operation_with_a_reason_and_sending_it_again_starts_from_the_first_step(): void
-    {
-        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')], 'in_approval', ['approval_step' => 'hou_verified', 'approval_round' => 1]);
-        $operation = $this->holding('operation', 'Aida Kamaruddin');
         $hou = $this->holding('hou_operation', 'Lim Siew Peng');
+        $this->holding('finance', 'Chong Mei Ling');
+        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        $page = fn (User $user, VdrBatch $batch) => Livewire::actingAs($user)->test(BatchShow::class, ['batch' => $batch->fresh()]);
 
-        Livewire::actingAs($hou)->test(BatchShow::class, ['batch' => $batch])
-            ->call('startReturn')->call('returnToOperation')->assertHasErrors('returnReason')
-            ->set('returnReason', "The sender's IC copy is missing.")->call('returnToOperation')->assertHasNoErrors();
+        // Not without workers, nor once the quota has expired
+        $empty = $this->batch($workorder, []);
+        $page($operation, $empty)->assertSee('Add at least one worker first.')->call('startTick')->assertStatus(400);
+        $expired = $this->batch($this->workorder($this->contractor('Tiang Utama Bhd.'), expiresAt: today()->subDay()->toDateString()), [$this->biodata('Agus Alwi')]);
+        $page($operation, $expired)->call('markReceived')->assertHasNoErrors();
+        $this->assertSame(['draft', 'draft'], [$empty->fresh()->status, $expired->fresh()->status]);
 
+        // Received: on record by whom and when, its workers no longer change, and whoever ticks Processed is told
+        $batch = $this->batch($workorder, [$this->biodata('Budi Santoso')]);
+        $page($assistant, $batch)->assertSee('Aida Kamaruddin can mark it as received')->assertDontSee('Mark as received')->call('markReceived')->assertForbidden();
+        $openElsewhere = $page($operation, $batch);
+        $page($operation, $batch)->assertSee('Mark as received')->call('startTick')->call('markReceived');
         $batch->refresh();
-        $this->assertSame(['draft', null], [$batch->status, $batch->approval_step]);
-        $this->assertTrue($batch->canChangeWorkers());
-        $this->assertSame("Returned by Lim Siew Peng at “Verified by HOU Operation”: The sender's IC copy is missing.", $operation->notifications()->sole()->data['text']);
+        $this->assertSame(['received', 'Received', 'Aida Kamaruddin', $operation->id, false, null], [$batch->status, $batch->stageLabel(), $batch->received_by, $batch->received_by_id, $batch->canChangeWorkers(), $batch->person_in_charge]);
+        $this->assertTrue($batch->received_at->isToday());
+        $this->assertSame("Batch {$batch->batch_no} is waiting for you: Processed by Operation Assistant", $assistant->unreadNotifications()->sole()->data['title']);
+        $this->assertSame([0, 0], [$operation->notifications()->count(), ApprovalRequest::count()]);
 
-        Livewire::actingAs($operation)->test(BatchShow::class, ['batch' => $batch])
-            ->assertSee("The sender's IC copy is missing.")
-            ->call('sendForApproval');
+        // Received again from a page left open: nothing changes, and it says so
+        $openElsewhere->call('markReceived')->assertDispatched('toast-show', fn (string $event, array $params) => str_contains($params['slots']['text'], 'is “Received” now.'));
+        $this->assertSame(1, $batch->logs()->where('remarks', 'Received by Operation.')->count());
 
+        // Processed: whoever ticks it is its person in charge, and asks for the approval
+        $page($operation, $batch)->assertSee('Pending: Processed by Operation Assistant')->call('markProcessed')->assertForbidden();
+        $page($assistant, $batch)->assertSee('Your step: Processed by Operation Assistant')->call('markProcessed');
         $batch->refresh();
-        $this->assertSame(['in_approval', 'received', 2], [$batch->status, $batch->approval_step, $batch->approval_round]);
-        $this->assertTrue($batch->roundSteps()->isEmpty());
+        $request = $batch->approvalRequest;
+        $this->assertSame(['in_approval', 'Pending HOU Operation', 'Faizal Rahim', 'Faizal Rahim'], [$batch->status, $batch->stageLabel(), $batch->processed_by, $batch->person_in_charge]);
+        $this->assertSame(['pending', 1, $assistant->id, ['Verified by HOU Operation', 'Verified by Finance', 'Approved by CEO']],
+            [$request->status, $request->round, $request->requested_by, $request->steps->pluck('name')->all()]);
+        $this->assertSame([ApprovalRequested::class, 0, 0], [$hou->notifications()->sole()->type, $ceo->notifications()->count(), $assistant->unreadNotifications()->count()]);
+        $this->assertSame([['Processed by Operation Assistant. Sent for approval.', 'Faizal Rahim'], ['Received by Operation.', 'Aida Kamaruddin']],
+            $batch->logs()->get()->map(fn (VdrLog $log) => [$log->remarks, $log->attend_by])->all());
     }
 
-    public function test_the_ceo_step_cannot_be_approved_on_an_expired_quota_and_a_rejection_returns_the_batch_to_operation(): void
+    public function test_the_approvers_decide_in_order_in_their_notifications_and_the_last_approves_the_batch(): void
+    {
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        $hou = $this->holding('hou_operation', 'Lim Siew Peng');
+        $finance = $this->holding('finance', 'Chong Mei Ling');
+        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $request = $this->processed($batch, $operation, $assistant);
+        $this->assertSame(0, ApprovalRequest::visibleTo($ceo)->count());
+
+        Livewire::actingAs($hou)->test(Notifications::class)->set('tab', 'approvals')->call('showRequest', $request->id)
+            ->assertSee('Mmiit Resources')->assertSeeInOrder(['Received', 'Aida Kamaruddin', 'Processed', 'Faizal Rahim'])
+            ->set('decisionNote', 'Checked against the quota.')->call('approve')->assertHasNoErrors();
+        $this->assertSame('Pending Finance', $batch->fresh()->stageLabel());
+        $this->assertNull($request->fresh()->approve($finance));
+        $this->assertNull($request->fresh()->approve($ceo));
+
+        $batch->refresh();
+        $this->assertSame(['approved', 'approved'], [$batch->status, $request->fresh()->status]);
+        $this->assertSame(['Approved by CEO.', 'Verified by Finance.', 'Verified by HOU Operation. Checked against the quota.'], $batch->logs()->limit(3)->pluck('remarks')->all());
+        // Whoever processed it hears from the request; the rest of Operation from the batch
+        $this->assertSame(ApprovalDecided::class, $assistant->unreadNotifications()->sole()->type);
+        $this->assertSame("Batch {$batch->batch_no} approved", $operation->unreadNotifications()->sole()->data['title']);
+
+        Livewire::actingAs($operation)->withQueryParams(['tab' => 'approval'])->test(BatchShow::class, ['batch' => $batch])
+            ->assertSeeInOrder(['Received by Operation', 'Aida Kamaruddin', 'Processed by Operation Assistant', 'Faizal Rahim',
+                '1. Verified by HOU Operation', 'Lim Siew Peng', 'Checked against the quota.', '2. Verified by Finance', 'Chong Mei Ling', '3. Approved by CEO', 'Datuk Hamid']);
+    }
+
+    public function test_the_last_step_of_the_setup_approves_the_batch_whoever_holds_it(): void
+    {
+        [$operation, $assistant, $hou] = [$this->holding('operation', 'Aida Kamaruddin'), $this->holding('operation_assistant', 'Faizal Rahim'), $this->holding('hou_operation', 'Lim Siew Peng')];
+        ApprovalFlow::ofType('vdr_batch')->steps()->where('legacy_key', '!=', 'hou_verified')->update(['retired_at' => now()]);
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+
+        $this->assertNull($this->processed($batch, $operation, $assistant)->approve($hou));
+
+        $this->assertSame('approved', $batch->fresh()->status);
+    }
+
+    public function test_a_batchs_approval_entries_are_named_after_it_link_to_it_and_are_listed_with_it(): void
+    {
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        $hou = $this->holding('hou_operation', 'Lim Siew Peng');
+        $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN, 'modules' => null]);
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $other = $this->batch($this->workorder($this->contractor('Mega Bina Sdn. Bhd.')), [$this->biodata('Agus Alwi')]);
+
+        foreach ([[$operation, fn () => $batch->markReceived($operation)], [$operation, fn () => $other->markReceived($operation)],
+            [$assistant, fn () => $batch->markProcessed($assistant)],
+            [$hou, fn () => $batch->fresh()->approvalRequest->returnForCorrection($hou, 'The IC copy is missing.')]] as [$user, $act]) {
+            $this->actingAs($user);
+            $act();
+        }
+
+        // Its request, steps and tracking log are named after the batch, in VDR, and link to it
+        $no = $batch->batch_no;
+        $parts = ActivityLog::where('parent_type', 'vdr_batch')->where('parent_id', $batch->id)->get();
+        $this->assertEqualsCanonicalizing(["VDR batch {$no} · approval request", "VDR batch {$no} · Verified by HOU Operation", "VDR batch {$no} · tracking log"],
+            $parts->pluck('subject_name')->unique()->values()->all());
+        $this->assertSame(['vdr'], $parts->pluck('module')->unique()->all());
+        $this->assertSame(array_fill(0, $parts->count(), route('vdr.batches.show', $batch)), array_values(ActivityLog::pagesFor($parts)));
+
+        // Who ticked each is written as their name, once
+        $ticks = ActivityLog::where('subject_type', 'vdr_batch')->where('subject_id', $batch->id)->where('action', 'updated')->oldest('id')->get();
+        $this->assertSame([null, 'Aida Kamaruddin'], $ticks[0]->fields['received_by']);
+        $this->assertSame([], array_intersect(['received_by_id', 'processed_by_id'], array_merge(...$ticks->map(fn (ActivityLog $log) => array_keys($log->fields))->all())));
+        $returned = $parts->where('subject_name', "VDR batch {$no} · approval request")->where('action', 'updated')->last();
+        $this->assertSame([['pending', 'returned'], [null, 'Lim Siew Peng']], [$returned->fields['status'], $returned->fields['decided_by_name']]);
+
+        // All entries on the batch: its own and its parts', not the other batch's
+        $ownAndParts = ActivityLog::where(fn ($q) => $q->where('subject_type', 'vdr_batch')->where('subject_id', $batch->id))
+            ->orWhere(fn ($q) => $q->where('parent_type', 'vdr_batch')->where('parent_id', $batch->id))->count();
+        $page = Livewire::actingAs($admin)->test(ActivityLogs::class)->call('view', $returned->id)
+            ->assertSee(e(route('activity-logs', ['about' => "vdr_batch:{$batch->id}"])), false)->assertSee("All entries on VDR batch {$no}")
+            ->set('about', "vdr_batch:{$batch->id}")->assertSee("All entries on VDR batch {$no}, and on its approval request")
+            ->assertDontSee("VDR batch {$other->batch_no} ·");
+        $this->assertSame($ownAndParts, $page->instance()->logs->total());
+        $page->call('clearFilters')->assertSet('about', '');
+    }
+
+    public function test_a_batch_returned_for_correction_is_a_draft_with_neither_ticked_until_it_is_received_and_processed_again(): void
+    {
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        [$hou, $finance] = [$this->holding('hou_operation', 'Lim Siew Peng'), $this->holding('finance', 'Chong Mei Ling')];
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $request = $this->processed($batch, $operation, $assistant);
+        $request->approve($hou);
+
+        Livewire::actingAs($finance)->test(Notifications::class)->set('tab', 'approvals')->call('showRequest', $request->id)
+            ->call('returnForCorrection')->assertHasErrors('decisionNote')
+            ->set('decisionNote', "The sender's IC copy is missing.")->call('returnForCorrection')->assertHasNoErrors();
+
+        $batch->refresh();
+        $this->assertSame(['draft', null, null, 'Faizal Rahim', true], [$batch->status, $batch->received_at, $batch->processed_by, $batch->person_in_charge, $batch->canChangeWorkers()]);
+        $this->assertSame("Returned by Finance: The sender's IC copy is missing.", $batch->logs()->value('remarks'));
+        $this->assertStringEndsWith('It is a draft again: put it right, then tick Received and Processed again.', $operation->notifications()->latest()->first()->data['text']);
+        $this->assertSame(ApprovalDecided::class, $assistant->unreadNotifications()->sole()->type);
+        Livewire::actingAs($operation)->test(BatchShow::class, ['batch' => $batch])
+            ->assertSee('Returned for correction by Chong Mei Ling')->assertSee("The sender's IC copy is missing.")->assertSee('Mark as received')->assertSee('Add workers');
+
+        // Both ticked again: a new round, from the first step
+        $second = $this->processed($batch, $operation, $assistant);
+        $this->assertSame([2, 'pending', 'Pending HOU Operation', 'returned'], [$second->round, $second->status, $batch->fresh()->stageLabel(), $request->fresh()->status]);
+        $this->assertSame('Processed by Operation Assistant. Sent for approval again (round 2).', $batch->logs()->value('remarks'));
+    }
+
+    public function test_whoever_processed_a_batch_can_take_it_back_to_change_it_before_it_is_approved(): void
+    {
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        $hou = $this->holding('hou_operation', 'Lim Siew Peng');
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $request = $this->processed($batch, $operation, $assistant);
+
+        Livewire::actingAs($operation)->test(BatchShow::class, ['batch' => $batch->fresh()])->assertDontSee('Take back to draft')->call('takeBack')->assertForbidden();
+        Livewire::actingAs($assistant)->test(BatchShow::class, ['batch' => $batch->fresh()])->assertSee('Take back to draft')->call('startTakeBack')->call('takeBack')->assertHasNoErrors();
+
+        $batch->refresh();
+        $this->assertSame(['draft', null, 'taken_back', 'Taken back to draft, to change it.'], [$batch->status, $batch->processed_at, $request->fresh()->status, $batch->logs()->value('remarks')]);
+        $this->assertStringStartsWith('It was taken back by Faizal Rahim', (string) $request->fresh()->approve($hou));
+    }
+
+    public function test_a_received_batch_is_sent_back_to_draft_with_a_reason_by_those_who_tick_it(): void
+    {
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $batch->markReceived($operation);
+
+        Livewire::actingAs($this->staff())->test(BatchShow::class, ['batch' => $batch])->assertDontSee('Send back to draft')
+            ->set('sendBackReason', 'Not mine to send.')->call('sendBack')->assertForbidden();
+        Livewire::actingAs($assistant)->test(BatchShow::class, ['batch' => $batch])->call('startSendBack')->call('sendBack')->assertHasErrors('sendBackReason')
+            ->set('sendBackReason', 'Two passport copies are not clear.')->call('sendBack')->assertHasNoErrors()->assertSee('Sent back to draft by Faizal Rahim');
+
+        $batch->refresh();
+        $this->assertSame(['draft', null, 'Two passport copies are not clear.', 0], [$batch->status, $batch->received_at, $batch->sent_back_reason, ApprovalRequest::count()]);
+        $this->assertSame("Batch {$batch->batch_no} sent back to draft", $operation->unreadNotifications()->sole()->data['title']);
+
+        // Received again: what was wrong is put right
+        $this->assertNull($batch->markReceived($operation));
+        $this->assertSame(['received', null, 0], [$batch->fresh()->status, $batch->fresh()->sent_back_reason, $operation->unreadNotifications()->count()]);
+    }
+
+    public function test_a_batch_is_returned_never_rejected_on_its_own_or_among_several(): void
+    {
+        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        [$operation, $assistant, $hou, $finance] = [$this->holding('operation', 'Aida Kamaruddin'), $this->holding('operation_assistant', 'Faizal Rahim'), $this->holding('hou_operation', 'Lim Siew Peng'), $this->holding('finance', 'Chong Mei Ling')];
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Budi Santoso')]);
+        $request = $this->processed($batch, $operation, $assistant);
+        $request->approve($hou);
+        $request->fresh()->approve($finance);
+
+        Livewire::actingAs($ceo)->test(Notifications::class)->call('showRequest', $request->id)
+            ->assertDontSeeHtml('wire:click="reject"')->assertSee('Return')->set('decisionNote', 'No.')->call('reject')->assertForbidden();
+        $page = Livewire::actingAs($ceo)->test(Notifications::class)->set('selected', [(string) $request->id])->call('startBulk', 'reject')
+            ->assertSee('Can only be returned for correction, so it stays ticked')
+            ->set('bulkNote', 'No.')->call('decideSelected');
+
+        $this->assertSame(['pending', 'in_approval'], [$request->fresh()->status, $batch->fresh()->status]);
+        $page->assertSet('selected', [(string) $request->id]);
+    }
+
+    public function test_nothing_is_ticked_or_approved_once_the_quota_has_expired_but_it_can_be_returned(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
-        $batch = $this->batch($workorder, [$this->biodata('Budi Santoso')], 'in_approval', ['approval_step' => 'ceo_approved', 'approval_round' => 1]);
-        $request = ApprovalRequest::submit($batch, $this->holding('finance', 'Chong Mei Ling'));
+        [$operation, $assistant, $hou] = [$this->holding('operation', 'Aida Kamaruddin'), $this->holding('operation_assistant', 'Faizal Rahim'), $this->holding('hou_operation', 'Lim Siew Peng')];
+        $batch = $this->batch($workorder, [$this->biodata('Budi Santoso')]);
+        $request = $this->processed($batch, $operation, $assistant);
+        $received = $this->batch($workorder, [$this->biodata('Agus Alwi')]);
+        $received->markReceived($operation);
         $workorder->quota->update(['expires_at' => today()->subDay()]);
 
-        $page = Livewire::actingAs(User::factory()->ceo()->create(['name' => 'Datuk Hamid']))->test(Notifications::class)
-            ->call('showRequest', $request->id)->call('approve')->assertHasErrors('decisionNote');
-        $this->assertSame('in_approval', $batch->fresh()->status);
+        $this->assertStringStartsWith('The quota approval expired on', (string) $received->fresh()->markProcessed($assistant));
+        Livewire::actingAs($hou)->test(Notifications::class)->set('tab', 'approvals')->call('showRequest', $request->id)->call('approve')->assertHasErrors('decisionNote');
+        $this->assertSame(['received', 'in_approval'], [$received->fresh()->status, $batch->fresh()->status]);
 
-        $page->set('decisionNote', 'The quota has expired. Apply for an extension first.')->call('reject')->assertHasNoErrors();
-
-        $batch->refresh();
-        $this->assertSame(['draft', null, 'rejected'], [$batch->status, $batch->approval_step, $request->fresh()->status]);
-        $return = $batch->lastReturn();
-        $this->assertSame(['ceo_approved', 'Datuk Hamid', 'The quota has expired. Apply for an extension first.'], [$return->step, $return->by_name, $return->comment]);
+        $this->assertNull($request->fresh()->returnForCorrection($hou, 'Apply for an extension first.'));
+        $this->assertSame('draft', $batch->fresh()->status);
     }
 
     public function test_staff_add_notes_to_the_tracking_log_and_mark_them_done_with_the_action_taken(): void
@@ -647,26 +877,163 @@ class VdrTest extends TestCase
         $page->call('startComplete', $note->id)->assertStatus(400);
     }
 
-    public function test_staff_are_shown_the_batches_waiting_for_their_step(): void
+    public function test_staff_are_shown_the_batches_waiting_for_their_tick_and_approvers_those_waiting_for_their_decision(): void
     {
-        $step = fn (string $contractor, string $name, string $step) => $this->batch($this->workorder($this->contractor($contractor)), [$this->biodata($name)], 'in_approval', ['approval_step' => $step, 'approval_round' => 1]);
-        $step('Alam Bina Sdn. Bhd.', 'Agus Alwi', 'received');
-        $step('Bayu Timur Bhd.', 'Budi Santoso', 'hou_verified');
-        $step('Cahaya Kota Bhd.', 'Dedi Riyadi', 'ceo_approved');
-        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        [$operation, $assistant, $hou] = [$this->holding('operation', 'Aida Kamaruddin'), $this->holding('operation_assistant', 'Faizal Rahim'), $this->holding('hou_operation', 'Lim Siew Peng')];
+        $batch = fn (string $contractor, array $workers) => $this->batch($this->workorder($this->contractor($contractor)), $workers);
+        $draft = $batch('Alam Bina Sdn. Bhd.', [$this->biodata('Agus Alwi')]);
+        $batch('Bayu Timur Bhd.', []); // nothing to receive yet
+        $received = $batch('Cahaya Kota Bhd.', [$this->biodata('Dedi Riyadi')]);
+        $received->markReceived($operation);
+        $sent = $batch('Damai Jaya Bhd.', [$this->biodata('Eko Wijaya')]);
+        $this->processed($sent, $operation, $assistant);
 
         $this->assertSame('1 VDR batch waiting for you', MenuAlerts::summary($operation)[0]['label']);
         $list = Livewire::actingAs($operation)->test(Index::class)
-            ->assertSee('1 batch waiting for you')
+            ->assertSee('1 batch waiting for you')->assertSee("To be received: {$draft->batch_no}.")->assertDontSee('waiting for your decision')
             ->call('showWaiting')
-            ->assertSee('Alam Bina Sdn. Bhd.')->assertDontSee('Bayu Timur Bhd.')->assertDontSee('Cahaya Kota Bhd.');
+            ->assertSee('Alam Bina Sdn. Bhd.')->assertDontSee('Bayu Timur Bhd.')->assertDontSee('Cahaya Kota Bhd.')->assertDontSee('Damai Jaya Bhd.');
+        Livewire::actingAs($assistant)->test(Index::class)->assertSee("To be processed: {$received->batch_no}.");
+
+        // An approver decides in Notifications: the list only points there
+        $this->assertSame(['1 request to approve'], array_column(MenuAlerts::summary($hou), 'label'));
+        Livewire::actingAs($hou)->test(Index::class)->assertDontSee('waiting for you<', false)
+            ->assertSee('1 batch waiting for your decision')->assertSee("{$sent->batch_no}. You decide it in your notifications.")->assertSee('Pending HOU Operation');
 
         // Waiting for you and Due back to CLAB are in the Filters popover, counted on its button
         $this->assertSame(1, $list->instance()->advancedFilterCount());
         $this->assertSame(2, $list->set('dueBack', true)->instance()->advancedFilterCount());
 
-        // Super Admin can do any staff step, but not the CEO's
+        // Super Admin can tick either
         $this->assertSame(2, VdrBatch::waitingFor(User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]))->count());
+    }
+
+    public function test_taking_someone_off_the_processed_list_takes_the_tick_away_and_only_the_lists_members_are_told_it_waits(): void
+    {
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        $notOnTheList = User::factory()->create(['name' => 'Joko Susilo', 'role' => User::ROLE_STAFF]);
+        $viewOnly = $this->onStatusList(User::factory()->create(['name' => 'Eko Wijaya', 'role' => User::ROLE_STAFF, 'view_only_modules' => ['vdr']]), 'vdr.processed');
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $admin = User::factory()->create(['name' => 'Redzuan', 'role' => User::ROLE_SUPER_ADMIN, 'modules' => null]);
+        $batch = $this->batch($this->workorder($this->contractor('Mmiit Resources')), [$this->biodata('Agus Alwi')]);
+        $batch->markReceived($operation);
+
+        // Told it waits: the list's members who may change VDR, not others in the position
+        $this->assertSame([1, 0, 0], [$assistant->unreadNotifications()->count(), $notOnTheList->unreadNotifications()->count(), $viewOnly->unreadNotifications()->count()]);
+        $page = fn (User $user) => Livewire::actingAs($user)->test(BatchShow::class, ['batch' => $batch->fresh()]);
+        $page($assistant)->assertSee('Your step: Processed by Operation Assistant')->assertSeeHtml('wire:click="startTick"');
+        $page($notOnTheList)->assertSee('Pending: Processed by Operation Assistant')->assertSee('Faizal Rahim can mark it as processed.')->assertDontSeeHtml('wire:click="startTick"')
+            ->call('markProcessed')->assertForbidden();
+        $page($viewOnly)->call('markProcessed')->assertForbidden();
+
+        // Off the list: no tick, and no one left on it who may change VDR (Eko only views it), so only a Super Admin can
+        Livewire::actingAs($admin)->test(StatusListsPage::class)->call('remove', 'vdr.processed', $assistant->id);
+        $page($assistant)->assertDontSee('Your step')->assertDontSeeHtml('wire:click="startTick"')
+            ->assertSee('No one on the Processed by Operation Assistant list can mark it as processed.')->call('markProcessed')->assertForbidden();
+
+        // Super Admins always can
+        $page($admin)->call('markProcessed')->assertHasNoErrors();
+        $this->assertSame(['in_approval', 'Redzuan'], [$batch->fresh()->status, $batch->fresh()->person_in_charge]);
+    }
+
+    public function test_the_switch_over_puts_each_earlier_batch_where_it_was_with_its_rounds(): void
+    {
+        $this->withOldApprovalColumns();
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 20);
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $assistant = $this->holding('operation_assistant', 'Faizal Rahim');
+        [$hou, $finance] = [$this->holding('hou_operation', 'Lim Siew Peng'), $this->holding('finance', 'Chong Mei Ling')];
+        $hou->forceFill(['position' => 'hou_operation'])->save();
+        $finance->forceFill(['position' => 'finance'])->save();
+        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        ApprovalFlow::ofType('vdr_batch')->steps()->update(['approver_id' => null]);
+
+        // As they were before: five steps on the batch, by round, with a request from 22 Dec 2026 on
+        $people = ['received' => $operation, 'processed' => $assistant, 'hou_verified' => $hou, 'finance_verified' => $finance, 'ceo_approved' => $ceo];
+        $at = fn (int $hours) => now()->startOfDay()->subDays(5)->addHours($hours)->toDateTimeString();
+        $past = [1, 'returned', 'hou_verified'];
+        $before = [
+            'at Received' => ['in_approval', 'received', [[1, null, 'received']], [['in_progress', 1]]],
+            'at Processed' => ['in_approval', 'processed', [[1, null, 'processed']], [['in_progress', 1]]],
+            'at HOU Operation' => ['in_approval', 'hou_verified', [[1, null, 'hou_verified']], [['in_progress', 1]]],
+            'at Finance, returned once' => ['in_approval', 'finance_verified', [$past, [2, null, 'finance_verified']], [['in_progress', 2]]],
+            'at the CEO' => ['in_approval', 'ceo_approved', [[1, null, 'ceo_approved']], [['pending', 1]]],
+            'rejected by the CEO' => ['draft', null, [[1, 'returned', 'ceo_approved']], [['rejected', 1]]],
+            'returned at Received' => ['draft', null, [[1, 'returned', 'received']], [['returned', 1]]],
+            'approved' => ['submitted', null, [[1, 'done', 'ceo_approved']], [['approved', 1]]],
+            'approved with no request' => ['approved', null, [[1, 'done', 'ceo_approved']], []],
+            'never sent' => ['draft', null, [], []],
+        ];
+        $batches = collect($before)->map(function (array $was, string $which) use ($workorder, $people, $at, $operation, $ceo): VdrBatch {
+            [$status, $step, $rounds, $requests] = $was;
+            $batch = $this->batch($workorder, [$this->biodata("Worker {$which}")], $status, ['approval_step' => $step, 'approval_round' => count($rounds), 'sent_by_id' => $rounds ? $operation->id : null]);
+            foreach ($rounds as [$round, $outcome, $last]) {
+                foreach (array_keys($people) as $i => $key) {
+                    if ($key === $last && $outcome === null) {
+                        break;
+                    }
+                    DB::table('vdr_approval_steps')->insert(['vdr_batch_id' => $batch->id, 'round' => $round, 'step' => $key, 'outcome' => $key === $last ? $outcome : 'done', 'user_id' => $people[$key]->id, 'by_name' => $people[$key]->name,
+                        'comment' => $key === $last && $outcome === 'returned' ? 'Not complete.' : null, 'acted_at' => $at($round * 10 + $i)]);
+                    if ($key === $last) {
+                        break;
+                    }
+                }
+            }
+            foreach ($requests as [$requestStatus, $round]) {
+                $decided = in_array($requestStatus, ['approved', 'rejected', 'returned'], true);
+                DB::table('approval_requests')->insert(['subject_type' => 'vdr_batch', 'subject_id' => $batch->id, 'round' => $round, 'requested_by' => $operation->id, 'requested_by_name' => $operation->name,
+                    'requested_at' => $at($round * 10), 'reached_ceo_at' => in_array($requestStatus, ['pending', 'approved', 'rejected'], true) ? $at($round * 10 + 3) : null, 'status' => $requestStatus,
+                    'decided_by' => $decided ? $ceo->id : null, 'decided_by_name' => $decided ? $ceo->name : null, 'decided_at' => $decided ? $at($round * 10 + 4) : null]);
+            }
+
+            return $batch;
+        });
+        $migration = include database_path('migrations/2026_12_24_133139_switch_vdr_batches_to_approval_rounds.php');
+        $standing = fn (): array => $batches->map(function (VdrBatch $batch): array {
+            $batch = $batch->fresh();
+
+            return [$batch->stageLabel(), $batch->received_by, $batch->processed_by, $batch->approvalRequests->map(fn (ApprovalRequest $request) => $request->status.': '
+                .$request->steps->map(fn (ApprovalRequestStep $step) => $request->standingOf($step)[0])->implode(', '))->all()];
+        })->all();
+
+        $migration->up();
+        $migration->up(); // again: nothing more
+
+        $this->assertSame([
+            'at Received' => ['Draft', null, null, ['taken_back: Not reached, Not reached, Not reached']],
+            'at Processed' => ['Received', 'Aida Kamaruddin', null, ['taken_back: Not reached, Not reached, Not reached']],
+            'at HOU Operation' => ['Pending HOU Operation', 'Aida Kamaruddin', 'Faizal Rahim', ['pending: Waiting, Not reached, Not reached']],
+            'at Finance, returned once' => ['Pending Finance', 'Aida Kamaruddin', 'Faizal Rahim', ['returned: Returned, Not reached, Not reached', 'pending: Approved, Waiting, Not reached']],
+            'at the CEO' => ['Pending CEO', 'Aida Kamaruddin', 'Faizal Rahim', ['pending: Approved, Approved, Waiting']],
+            'rejected by the CEO' => ['Draft', null, null, ['returned: Approved, Approved, Returned']],
+            'returned at Received' => ['Draft', null, null, ['returned: Not reached, Not reached, Not reached']],
+            'approved' => ['Submitted to FWCMS', 'Aida Kamaruddin', 'Faizal Rahim', ['approved: Approved, Approved, Approved']],
+            'approved with no request' => ['Approved', 'Aida Kamaruddin', 'Faizal Rahim', ['approved: Approved, Approved, Approved']],
+            'never sent' => ['Draft', null, null, []],
+        ], $standing());
+
+        // Its steps are approved by whoever did them; those with something waiting are told, and Operation what to tick
+        $this->assertSame([$hou->id, $finance->id, $ceo->id], ApprovalFlow::ofType('vdr_batch')->steps->pluck('approver_id')->all());
+        $this->assertSame([1, 1], [$hou->unreadNotifications()->where('type', ApprovalRequested::class)->count(), $finance->unreadNotifications()->where('type', ApprovalRequested::class)->count()]);
+        $alert = $operation->unreadNotifications()->sole()->data['text'];
+        $this->assertStringContainsString("To be received (drafts again): {$batches['at Received']->batch_no}. To be processed: {$batches['at Processed']->batch_no}.", $alert);
+
+        // And back: each waits where it did, with its history as it was
+        $rows = fn () => DB::table('vdr_approval_steps')->count();
+        $kept = $rows();
+        $migration->down();
+        $this->assertSame([
+            'at Received' => ['in_approval', 'received'], 'at Processed' => ['in_approval', 'processed'], 'at HOU Operation' => ['in_approval', 'hou_verified'],
+            'at Finance, returned once' => ['in_approval', 'finance_verified'], 'at the CEO' => ['in_approval', 'ceo_approved'], 'rejected by the CEO' => ['draft', null],
+            'returned at Received' => ['draft', null], 'approved' => ['submitted', null], 'approved with no request' => ['approved', null], 'never sent' => ['draft', null],
+        ], $batches->map(fn (VdrBatch $batch) => [$batch->fresh()->status, $batch->fresh()->approval_step])->all());
+        $this->assertSame([$kept, 0, 4, 1, 1], [$rows(), ApprovalRequestStep::count(), ApprovalRequest::where('status', 'in_progress')->count(), ApprovalRequest::where('status', 'pending')->count(), ApprovalRequest::where('status', 'rejected')->count()]);
+
+        // Forward once more, and what waits carries on from there
+        $migration->up();
+        $this->assertNull($batches['at HOU Operation']->fresh()->approvalRequest->approve($hou));
+        $this->assertNull($batches['at Processed']->fresh()->markProcessed($assistant));
+        $this->assertSame(['Pending Finance', 'Pending HOU Operation', 2], [$batches['at HOU Operation']->fresh()->stageLabel(), $batches['at Processed']->fresh()->stageLabel(), $batches['at Processed']->fresh()->approvalRequest->round]);
     }
 
     public function test_a_workorder_has_the_places_both_its_quota_and_its_act_446_approval_allow(): void
@@ -777,7 +1144,7 @@ class VdrTest extends TestCase
         $this->assertSame(
             ['male', '1990-05-01', 'Medan', 'Pematang Siantar', '2033-06-13', 'Jl. Melati No. 7, RT.04/RW.017, Medan', 'Sri Alwi', 'Wife', 'GW', '1700.00', 'PT Cahaya Karya Nusantara'],
             [$worker->gender, $worker->date_of_birth->toDateString(), $worker->place_of_birth, $worker->passport_issue_place, $worker->passport_expires_at->toDateString(), $worker->home_address,
-                $worker->next_of_kin_name, $worker->next_of_kin_relationship, $worker->work_trade, $worker->salary, $worker->recruiter?->name]);
+                $worker->next_of_kin_name, $worker->next_of_kin_relationship, implode(',', $worker->tradeCodes()), $worker->salary, $worker->recruiter?->name]);
         $this->assertSame(
             ['clab', 'Indonesia', 'KDN/21001/QB2610000', 'BPA/FWCMS/RDAW1000000001', '26CV0000001', today()->addMonths(3)->toDateString(), today()->subDays(12)->toDateString()],
             [$worker->biodata_type, $worker->source_country, $worker->quota_approval_no, $worker->fwcms_ref, $worker->cv_receipt_no, $worker->cv_expires_at->toDateString(), $worker->cv_fee_paid_at->toDateString()]);
@@ -848,6 +1215,7 @@ class VdrTest extends TestCase
         $this->get(route('vdr.batches.letter', [$batch, 'insurance']))->assertNotFound();
         $this->get(route('vdr.batches.letter', [$batch, 'handover']))->assertNotFound();
         $this->get(route('vdr.batches.letter', [$batch, 'unknown']))->assertNotFound();
+        $this->assertSame([[$batch->id, 'Letter: Lampiran A (to print)']], ActivityLog::where('action', 'viewed')->get()->map(fn (ActivityLog $entry) => [$entry->subject_id, $entry->description])->all());
 
         $csv = $this->get(route('vdr.batches.lampiran-a-excel', $batch))->assertOk()->assertDownload("lampiran-a-batch-{$batch->batch_no}.csv")->streamedContent();
         $this->assertStringContainsString('"Agus Alwi",'.$batch->workers[0]->passport_no.',Indonesia,M,,,"PT Cahaya Karya Nusantara",CLAB,', $csv);
@@ -954,12 +1322,12 @@ class VdrTest extends TestCase
         $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 10, expiresAt: today()->addDays(20)->toDateString());
         $arrived = $this->batch($workorder, [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso'), $this->biodata('Dedi Riyadi')], 'arrived', ['arrived_at' => today()]);
         $arrived->workers()->first()->update(['is_ptm' => true]);
-        $this->batch($workorder, [$this->biodata('Joko Susilo')], 'in_approval', ['approval_step' => 'received']);
+        $this->batch($workorder, [$this->biodata('Joko Susilo')], 'received', ['received_at' => now(), 'received_by' => 'Aida']);
         $clab = $this->clabQuota(50);
 
         $page = Livewire::actingAs($this->staff())->test(VdrDashboard::class)
-            ->assertSeeInOrder(['VDR dashboard', 'Quota places left', '6', 'Quotas expiring', '1'])
-            ->assertSeeInOrder(['Batches in progress', 'In approval', '1', 'Arrived, to hand over', '1'])
+            ->assertSeeInOrder(['VDR Dashboard', 'Quota places left', '6', 'Quotas expiring', '1'])
+            ->assertSeeInOrder(['Batches in progress', 'Received', '1', 'Arrived', '1'])
             ->assertSeeInOrder(['CLAB quotas', $clab->approval_no, '50 of 50 left · Any contractor'])
             ->assertSeeInOrder(['Client quotas expiring', 'Mmiit Resources', $workorder->workorder_no.' · 6 places left']);
         $this->assertSame(['arrived' => 2, 'ptm' => 1], array_slice(last($page->instance()->monthlyArrivals), 1));
@@ -1045,7 +1413,7 @@ class VdrTest extends TestCase
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
         $batch = $this->batch($workorder, [$this->biodata('Agus Alwi')], 'draft');
-        $staff = $this->staff();
+        $staff = $this->onStatusList($this->staff(), 'vdr.mark_done');
         $batch->close($staff, 'The contractor withdrew.', today());
 
         $page = Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])
@@ -1060,6 +1428,8 @@ class VdrTest extends TestCase
         Livewire::actingAs(User::factory()->create(['name' => 'Redzuan', 'role' => User::ROLE_SUPER_ADMIN]))->test(BatchShow::class, ['batch' => $batch->fresh()])
             ->call('startUndoDone')->set('undoDoneReason', 'The FCL copies were not uploaded.')->call('undoDone')->assertHasNoErrors()
             ->assertSee('Next: mark it as done again');
+        Livewire::actingAs(User::factory()->create(['role' => User::ROLE_STAFF]))->test(BatchShow::class, ['batch' => $batch->fresh()])
+            ->call('startMarkDone')->assertForbidden();
         Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])
             ->set('logRemarks', 'FCL copies found.')->call('addLog')->assertHasNoErrors()
             ->call('startMarkDone')->set('doneRemark', 'FCL copies uploaded.')->call('markDone')->assertHasNoErrors()

@@ -116,13 +116,17 @@ class WorkerContract extends Model
             ->whereDate('worker_contracts.ends_at', $contract->ends_at);
     }
 
-    /** End early, on $on and for $reason, the worker's contracts that would run past that day (with one contractor, if given). */
+    /**
+     * End early, on $on and for $reason, the worker's contracts that would run past that day (with one contractor, if
+     * given): each one saved, so each is in the Activity Logs.
+     */
     public static function endFor(Worker $worker, CarbonInterface $on, string $reason, ?int $contractorId = null): void
     {
         static::where('worker_id', $worker->id)
             ->whereNull('ended_at')
             ->whereDate('ends_at', '>', $on)
             ->when($contractorId, fn ($q) => $q->where('contractor_id', $contractorId))
-            ->update(['ended_at' => $on->toDateString(), 'end_reason' => $reason]);
+            ->get()
+            ->each->update(['ended_at' => $on->toDateString(), 'end_reason' => $reason]);
     }
 }

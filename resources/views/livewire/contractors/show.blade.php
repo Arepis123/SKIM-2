@@ -1,14 +1,14 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],
-        ['label' => 'All contractors', 'href' => route('contractors.index')],
-        ['label' => 'Contractor details'],
+        ['label' => 'All Contractors', 'href' => route('contractors.index')],
+        ['label' => 'Contractor Details'],
     ]" />
 
     {{-- Header --}}
     <div class="list-header">
         <div>
-            <flux:heading size="xl">Contractor details</flux:heading>
+            <flux:heading size="xl">Contractor Details</flux:heading>
             {{-- Who this page is about: visible on every tab --}}
             <div class="identity-line">
                 <flux:text variant="strong">{{ $contractor->name }}</flux:text>
@@ -79,7 +79,7 @@
     {{-- Tabs --}}
     @php
         // Tab badges flag work waiting on staff, not general counts.
-        // Waiting for the CEO (approving it issues the passes).
+        // Waiting for approval (which issues the passes).
         $pendingPasses = $contractor->specialPassApplications()->whereNull('approved_at')->where('cancelled', false)->where('approval_status', '!=', 'rejected')->count();
         $pendingDocs = $contractor->documents->where('status', 'pending')->count();
     @endphp

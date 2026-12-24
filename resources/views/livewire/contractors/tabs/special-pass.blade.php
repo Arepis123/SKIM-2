@@ -63,7 +63,7 @@
                                     <flux:menu.item icon="printer" :href="route('special-passes.warning-letter', $application)" target="_blank">Print warning letter</flux:menu.item>
                                 @endif
 
-                                {{-- The CEO approves in SKIM, which issues the passes; the signed letter uploaded before then can still be opened --}}
+                                {{-- Approved in SKIM, which issues the passes; the signed letter uploaded before then can still be opened --}}
                                 @if ($application->hasApprovalLetter())
                                     <flux:menu.item icon="file-text" :href="route('special-passes.approval-letter', $application)" target="_blank">View approval letter</flux:menu.item>
                                 @endif
@@ -122,13 +122,13 @@
                 <flux:heading>{{ $viewing->applied_by }}</flux:heading>
             </div>
             <div>
-                {{-- Who approved it in SKIM, or why the CEO rejected it --}}
+                {{-- Who approved it in SKIM, or why it was rejected --}}
                 @if ($viewing->status() === 'rejected')
                     <flux:text>Rejection reason</flux:text>
                     <flux:heading>{{ $viewing->approvalRequest?->decision_note ?? '—' }}</flux:heading>
                 @else
                     <flux:text>Approved by</flux:text>
-                    <flux:heading>{{ $viewing->approved_at ? ($viewing->approvalRequest?->decider?->name ?? '—') : '—' }}</flux:heading>
+                    <flux:heading>{{ $viewing->approved_at ? ($viewing->approvalRequest?->decided_by_name ?? '—') : '—' }}</flux:heading>
                 @endif
             </div>
         </div>

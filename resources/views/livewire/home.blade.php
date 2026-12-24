@@ -86,7 +86,7 @@
                                 <span class="menu-box-label">{{ $item['label'] }}</span>
                             </a>
 
-                            {{-- A group's pages: what needs attention (App\Support\MenuAlerts), a link to the list already filtered --}}
+                            {{-- A group's pages, and the CEO's Approval requests: what needs attention (App\Support\MenuAlerts), a link to the list already filtered --}}
                             @if ($alert = $alerts[$item['key']] ?? null)
                                 <div class="menu-alerts">
                                     <flux:tooltip :content="$alert['title']">

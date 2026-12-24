@@ -93,7 +93,7 @@ class Index extends Component
     {
         $report = $this->definition() ?? abort(404);
         $count = $report->count();
-        ActivityLog::recordDownload('exported', $report::NAME.' ('.$report::CODE."): {$count} ".str('row')->plural($count).' (CSV)', module: $report::MODULE);
+        ActivityLog::recordAction('exported', $report->loggedAs($count, 'CSV'), module: $report::MODULE);
 
         return response()->streamDownload(function () use ($report) {
             $out = fopen('php://output', 'w');

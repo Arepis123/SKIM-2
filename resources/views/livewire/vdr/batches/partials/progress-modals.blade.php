@@ -1,4 +1,4 @@
-{{-- Batch page, after the CEO's approval: the stages recorded here (VdrBatch::NEXT_ACTIONS; FWCMS, Calling Visa and PLKS are on RecordStage), FWCMS rejection and closing --}}
+{{-- Batch page, once it is approved: the stages recorded here (VdrBatch::NEXT_ACTIONS; FWCMS, Calling Visa and PLKS are on RecordStage), FWCMS rejection and closing --}}
 
 {{-- Submitted: FWCMS rejected the batch --}}
 <flux:modal name="batch-reject" class="save-view-modal">

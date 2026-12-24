@@ -13,9 +13,10 @@ use Livewire\Attributes\Computed;
 trait LocalTransferFigures
 {
     /**
-     * The stat strip: open transfers, workers moved lately and how long a transfer takes, counted in the database.
+     * The stat strip: open transfers (waiting for approval or handover, and drafts to put right and send again),
+     * workers moved lately and how long a transfer takes, counted in the database.
      *
-     * @return array{requested: array{count: int, workers: int}, approved: array{count: int, workers: int}, overdue: int, moved: int, moved_transfers: int, turnaround: ?int}
+     * @return array{requested: array{count: int, workers: int}, draft: int, approved: array{count: int, workers: int}, overdue: int, moved: int, moved_transfers: int, turnaround: ?int}
      */
     #[Computed]
     public function stats(): array
@@ -30,6 +31,7 @@ trait LocalTransferFigures
 
         return [
             'requested' => $waiting('requested'),
+            'draft' => $waiting('draft')['count'],
             'approved' => $waiting('approved'),
             'overdue' => (int) $open->sum('overdue'),
             'moved' => (int) $recent->workers,

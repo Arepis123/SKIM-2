@@ -1,15 +1,16 @@
-{{-- Super Admin > Users > Access overview: who can do what, module by module, for management or audit reviews --}}
+{{-- Super Admin > Users > Access overview: who can do what, module by module, then who approves, ticks and stands in, for
+     management or audit reviews --}}
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Super Admin'],
         ['label' => 'Users', 'href' => route('users.index')],
-        ['label' => 'Access overview'],
+        ['label' => 'Access Overview'],
     ]" />
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Access overview</flux:heading>
-            <flux:subheading>What each user can do in SKIM: in each module, full (add, change and delete) or view only. For management or audit reviews.</flux:subheading>
+            <flux:heading size="xl" level="1">Access Overview</flux:heading>
+            <flux:subheading>What each user can do in SKIM: in each module, full (add, change and delete) or view only, and in approvals. For management or audit reviews.</flux:subheading>
         </div>
 
         <flux:button wire:click="export">Export for Excel</flux:button>
@@ -38,7 +39,6 @@
                 @foreach ($columns as $label)
                     <flux:table.column align="center" class="access-col">{{ $label }}</flux:table.column>
                 @endforeach
-                <flux:table.column>Approval step</flux:table.column>
             </flux:table.columns>
 
             <flux:table.rows>
@@ -65,11 +65,10 @@
                                 @endif
                             </flux:table.cell>
                         @endforeach
-                        <flux:table.cell>{{ $user->positionLabel() ?? '–' }}</flux:table.cell>
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell :colspan="count($columns) + 2">
+                        <flux:table.cell :colspan="count($columns) + 1">
                             <div class="table-empty">
                                 <flux:heading>No users found</flux:heading>
                                 <flux:text>Try a different role, or show deactivated users.</flux:text>
@@ -80,4 +79,46 @@
             </flux:table.rows>
         </flux:table>
     </flux:card>
+
+    @if ($this->usersWithDuties->isNotEmpty())
+        <flux:card class="table-card">
+            <div class="card-header">
+                <div>
+                    <flux:heading>Approvals and Status Lists</flux:heading>
+                    <flux:text class="card-header-text">
+                        Who approves each step, who ticks each status, and who is away or stands in. Set in Super Admin >
+                        <flux:link :href="route('configuration', 'approval-steps')" wire:navigate>Configuration</flux:link>
+                    </flux:text>
+                </div>
+            </div>
+
+            <flux:table bleed>
+                <flux:table.columns>
+                    <flux:table.column>User</flux:table.column>
+                    <flux:table.column>Approves</flux:table.column>
+                    <flux:table.column>Status lists</flux:table.column>
+                    <flux:table.column>Stand-ins</flux:table.column>
+                </flux:table.columns>
+
+                <flux:table.rows>
+                    @foreach ($this->usersWithDuties as $user)
+                        <flux:table.row :key="'duties-'.$user->id" class="align-top">
+                            <flux:table.cell class="cell-name">
+                                <flux:link :href="route('users.edit', $user)" variant="ghost" wire:navigate class="user-name">{{ $user->name }}</flux:link>
+                            </flux:table.cell>
+                            @foreach ($user->dutyNotes() as $kind => $lines)
+                                <flux:table.cell class="cell-wrap" wire:key="duties-{{ $user->id }}-{{ $kind }}">
+                                    @forelse ($lines as $line)
+                                        <div>{{ $line }}</div>
+                                    @empty
+                                        –
+                                    @endforelse
+                                </flux:table.cell>
+                            @endforeach
+                        </flux:table.row>
+                    @endforeach
+                </flux:table.rows>
+            </flux:table>
+        </flux:card>
+    @endif
 </div>

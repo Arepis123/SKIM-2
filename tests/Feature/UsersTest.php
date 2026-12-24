@@ -8,10 +8,14 @@ use App\Livewire\GlobalSearch;
 use App\Livewire\Users\AccessOverview;
 use App\Livewire\Users\Form;
 use App\Livewire\Users\Index;
+use App\Models\ApprovalDelegation;
+use App\Models\ApprovalFlow;
+use App\Models\ApprovalFlowStep;
 use App\Models\Contractor;
 use App\Models\User;
 use App\Notifications\SetPasswordLink;
 use App\Support\Menu;
+use App\Support\StatusLists;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -65,11 +69,11 @@ class UsersTest extends TestCase
             ->set('name', '  Nur   Aisyah ')->set('email', 'Nur.Aisyah@Example.test')->set('rank', 'executive')
             ->call('submit')->assertHasErrors(['modules'])->assertSee('Tick at least one module.');
 
-        // Ticked in any order, kept in menu order; the approval step with VDR
-        $form->set('modules', ['vdr', 'labour'])->set('position', 'operation')->call('submit')->assertHasNoErrors()->assertRedirect(route('users.index'));
+        // Ticked in any order, kept in menu order
+        $form->set('modules', ['renewal', 'labour'])->call('submit')->assertHasNoErrors()->assertRedirect(route('users.index'));
 
         $user = User::where('email', 'nur.aisyah@example.test')->sole();
-        $this->assertSame(['Nur Aisyah', 'executive', ['labour', 'vdr'], 'operation'], [$user->name, $user->rank, $user->modules, $user->position]);
+        $this->assertSame(['Nur Aisyah', 'executive', ['labour', 'renewal']], [$user->name, $user->rank, $user->modules]);
         $this->assertTrue($user->isInvited());
 
         $token = null;
@@ -80,7 +84,7 @@ class UsersTest extends TestCase
         });
 
         Auth::logout();
-        $this->get(route('password.set', ['token' => $token, 'email' => $user->email]))->assertOk()->assertSee('Set your password');
+        $this->get(route('password.set', ['token' => $token, 'email' => $user->email]))->assertOk()->assertSee('Set Your Password');
 
         $page = Livewire::withQueryParams(['email' => $user->email])->test(SetPassword::class, ['token' => $token])
             ->set('password', 'kelapa123')->set('password_confirmation', 'kelapa124')->call('save')->assertHasErrors('password')
@@ -97,59 +101,60 @@ class UsersTest extends TestCase
         $this->assertTrue(Auth::attempt(['email' => $user->email, 'password' => 'kelapa123']));
     }
 
-    public function test_the_approval_step_is_kept_only_with_vdr_or_renewal_and_modules_only_for_staff_and_management(): void
+    public function test_modules_are_kept_only_for_staff_and_management(): void
     {
         $admin = $this->superAdmin();
-        $user = $this->staff(['vdr']);
-        $user->update(['position' => 'finance']);
+        $user = $this->staff(['renewal']);
 
-        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])
-            ->assertSet('position', 'finance')->set('modules', ['contractor'])->call('submit')->assertHasNoErrors();
-        $this->assertSame([['contractor'], null], [$user->fresh()->modules, $user->fresh()->position]);
-
-        // Management keep the modules ticked and their approval step, as staff do, and may have the Dashboard alone
-        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])->set('role', User::ROLE_MANAGEMENT)
-            ->set('modules', ['vdr'])->set('position', 'finance')->call('submit')->assertHasNoErrors();
-        $this->assertSame([User::ROLE_MANAGEMENT, ['vdr'], 'finance'], [$user->fresh()->role, $user->fresh()->modules, $user->fresh()->position]);
-        $this->assertSame([$user->id], User::inPosition('finance', 'vdr')->pluck('id')->all());
+        // Management keep the modules ticked, as staff do, and may have the Dashboard alone
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])->set('role', User::ROLE_MANAGEMENT)->call('submit')->assertHasNoErrors();
+        $this->assertSame([User::ROLE_MANAGEMENT, ['renewal']], [$user->fresh()->role, $user->fresh()->modules]);
         Livewire::actingAs($admin)->test(Form::class, ['user' => $user->fresh()])->set('modules', [])->call('submit')->assertHasNoErrors();
-        $this->assertSame([[], null], [$user->fresh()->modules, $user->fresh()->position]);
+        $this->assertSame([], $user->fresh()->modules);
 
         // Super Admin open every module: none are kept
-        Livewire::actingAs($admin)->test(Form::class, ['user' => $user])->set('role', User::ROLE_SUPER_ADMIN)->call('submit')->assertHasNoErrors();
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $user->fresh()])->set('role', User::ROLE_SUPER_ADMIN)->call('submit')->assertHasNoErrors();
         $this->assertNull($user->fresh()->modules);
     }
 
-    public function test_the_form_shows_the_approval_step_in_each_chain_of_the_modules_ticked(): void
-    {
-        Livewire::actingAs($this->superAdmin())->test(Form::class)
-            ->set('modules', ['vdr', 'renewal'])->set('position', 'operation')
-            ->assertSee('VDR: step 1 of 5, Receive')->assertSee('Renewal: step 1 of 4, Mark as processed')
-            ->set('position', 'operation_assistant')
-            ->assertSee('VDR: step 2 of 5, Mark as processed')->assertSee('Renewal: no step for Operation Assistant')
-            ->set('modules', ['renewal'])->assertDontSee('VDR: ')
-            ->set('modules', ['local-transfer'])->set('position', 'hou_operation')->assertSee('Local Transfer: step 1 of 2, Verify')
-            ->set('position', 'operation')->assertSee('Local Transfer: no step for Operation');
-    }
-
-    public function test_super_admins_are_alerted_when_no_ones_position_is_ceo_to_decide_approval_requests(): void
+    public function test_users_shows_the_steps_each_user_approves_and_the_status_lists_they_are_on(): void
     {
         $admin = $this->superAdmin();
-        $ceo = User::factory()->ceo()->create();
-        $ceoAlerts = fn (): int => $admin->notifications()->where('data->title', "No one's position is CEO")->count();
+        $officer = $this->onStatusList($this->staff(['vdr', 'renewal']), 'vdr.received', 'payment.mark_paid');
+        foreach (['permit_renewal', 'outsource_renewal'] as $type) {
+            $this->nameApprover($type, $officer, 'finance_verified');
+        }
 
-        $this->artisan('skim:alerts')->assertSuccessful();
-        $this->assertSame(0, $ceoAlerts());
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $officer])
+            ->assertDontSee('Approval step')
+            ->assertSeeInOrder(['Approves', 'Verified by Finance: PLKS renewal, Outsource renewal', 'Status lists', 'Received by Operation: VDR batch', 'Mark as paid: Payment request']);
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $this->staff(['vdr'])])->assertSeeInOrder(['Approves', 'None', 'Status lists', 'None'])->assertDontSee('Stand-ins');
+        // A Super Admin can decide and tick everything: only what they are named for is listed
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $admin])->assertDontSee('Approvals and status lists');
+        Livewire::actingAs($admin)->test(Index::class)->assertSeeInOrder(['Approves', $officer->name]);
+    }
 
-        // Deactivating the only CEO: told at once, in notifications rather than on the list
-        Livewire::actingAs($admin)->test(Index::class)->call('deactivate', $ceo->id)->assertDontSee("No one's position is CEO");
-        $this->assertSame(1, $ceoAlerts());
-        $this->artisan('skim:alerts')->assertSuccessful(); // same day: nothing new
-        $this->assertSame(1, $ceoAlerts());
+    public function test_skim_has_one_ceo_and_no_one_else_is_given_the_position_or_signed_in_again_as_one(): void
+    {
+        $admin = $this->superAdmin();
+        $hamid = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        $manager = User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']);
+        $secondCeo = "Datuk Hamid's position is CEO. SKIM has one CEO: change theirs first.";
 
-        $this->travel(1)->days();
-        $this->artisan('skim:alerts')->assertSuccessful();
-        $this->assertSame(2, $ceoAlerts());
+        Livewire::actingAs($admin)->test(Form::class)
+            ->set('name', 'Puan Siti')->set('email', 'siti@example.test')->set('role', User::ROLE_MANAGEMENT)->set('rank', 'ceo')
+            ->call('submit')->assertHasErrors('rank')->assertSee($secondCeo);
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $manager])->set('rank', 'ceo')->call('submit')->assertHasErrors('rank');
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $hamid])->set('name', 'Datuk Hamid Ali')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['general_manager', ['Datuk Hamid Ali']], [$manager->fresh()->rank, User::approvers()->pluck('name')->all()]);
+
+        // A former CEO, deactivated, can't sign in again as CEO while there is one; once there isn't, they can
+        $former = User::factory()->ceo()->create(['name' => 'Tan Sri Ahmad', 'deactivated_at' => now()]);
+        Livewire::actingAs($admin)->test(Index::class)->call('reactivate', $former->id);
+        $this->assertTrue($former->fresh()->isDeactivated());
+        $hamid->update(['rank' => 'general_manager']);
+        Livewire::actingAs($admin)->test(Index::class)->call('reactivate', $former->id);
+        $this->assertSame(['Tan Sri Ahmad'], User::approvers()->pluck('name')->all());
     }
 
     public function test_staff_open_only_their_modules_by_menu_search_and_link(): void
@@ -235,57 +240,59 @@ class UsersTest extends TestCase
         Notification::assertNotSentTo($deactivated, SetPasswordLink::class);
     }
 
-    public function test_deactivating_shows_the_steps_the_user_holds_and_tells_super_admins_of_a_step_left_with_no_one(): void
+    public function test_deactivating_shows_the_steps_the_user_approves_and_tells_super_admins_of_a_step_left_with_no_one(): void
     {
         $admin = $this->superAdmin();
-        $hou = User::factory()->create(['name' => 'Aida Kamaruddin', 'position' => 'hou_operation']);
+        $aida = User::factory()->create(['name' => 'Aida Kamaruddin']);
         $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
-        User::factory()->create(['name' => 'Chong Mei Ling', 'position' => 'hou_operation', 'view_only_modules' => ['local-transfer']]);
+        $this->nameApprover('local_transfer', $aida, 'hou_verified');
+        $this->nameApprover('permit_renewal', $aida, 'hou_verified');
+        ApprovalFlowStep::whereNull('approver_id')->update(['approver_id' => $ceo->id]);
 
-        // View only holds no step: Chong carries on with HOU Operation's VDR and Renewal steps, not Local Transfer's.
         $list = Livewire::actingAs($admin)->test(Index::class)
-            ->assertDontSee('No one holds')
-            ->call('confirmDeactivate', $hou->id)
-            ->assertSee('Only they hold Local Transfer: HOU Operation (Verify)')->assertSee('Also held by Chong Mei Ling, who carries on with it.')
-            ->call('confirmDeactivate', $ceo->id)->assertSee('They&#039;re the only CEO', false);
+            ->call('confirmDeactivate', $aida->id)
+            ->assertSee('They approve 2 steps')->assertSee('Local transfer: Verified by HOU Operation')->assertSee('PLKS renewal: Verified by HOU Operation')
+            ->call('confirmDeactivate', $ceo->id)->assertSee('PLKS renewal: Approved by CEO');
 
-        // Operation, Operation Assistant and Finance hold none of their 5 steps; without Aida, Local Transfer's goes too.
-        $list->call('deactivate', $hou->id)->assertDontSee('No one holds');
-        $this->assertTrue($hou->fresh()->isDeactivated());
-        $alert = $admin->notifications()->sole()->data;
-        $this->assertSame(['No one holds 6 approval steps', route('users.index')], [$alert['title'], $alert['url']]);
-        $this->assertStringContainsString('Local Transfer: HOU Operation (Verify); ', $alert['text']);
+        $list->call('deactivate', $aida->id);
+        $this->assertTrue($aida->fresh()->isDeactivated());
+        $alert = $admin->notifications()->where('data->title', '2 approval steps have no one to decide them')->sole()->data;
+        $this->assertSame(route('configuration', 'approval-steps'), $alert['url']);
+        $this->assertStringContainsString('PLKS renewal: Verified by HOU Operation (', $alert['text']);
     }
 
-    public function test_super_admins_are_alerted_each_morning_to_approval_steps_no_one_holds_and_again_when_they_change(): void
+    public function test_super_admins_are_alerted_each_morning_to_steps_and_lists_with_no_one_and_again_when_they_change(): void
     {
         $admin = $this->superAdmin();
-        User::factory()->ceo()->create();
-        $hou = User::factory()->create(['position' => 'hou_operation']);
+        $ceo = User::factory()->ceo()->create();
+        $hou = $this->nameApprover('permit_renewal', User::factory()->create(), 'hou_verified');
+        ApprovalFlowStep::whereNull('approver_id')->whereNot('legacy_key', 'checked')->update(['approver_id' => $ceo->id]);
+        $titles = fn (): array => $admin->notifications()->get()->pluck('data.title')->all();
 
         $this->artisan('skim:alerts')->assertSuccessful();
         $this->artisan('skim:alerts')->assertSuccessful(); // same day, same steps: nothing new
-        $this->assertSame(['No one holds 5 approval steps'], $admin->notifications()->get()->pluck('data.title')->all());
+        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '9 status lists have no one on them'], $titles());
         $this->assertSame(0, $hou->notifications()->count());
+        $lists = $admin->notifications()->get()->firstWhere('data.url', route('configuration', 'status-lists'))->data;
+        $this->assertStringContainsString('VDR batch: Received by Operation; ', $lists['text']);
 
         // Saving a user that leaves more steps with no one: told at once, the same day
-        Livewire::actingAs($admin)->test(Form::class, ['user' => $hou])->set('position', '')->call('submit')->assertHasNoErrors();
-        $this->assertEqualsCanonicalizing(['No one holds 5 approval steps', 'No one holds 8 approval steps'], $admin->notifications()->get()->pluck('data.title')->all());
+        Livewire::actingAs($admin)->test(Form::class, ['user' => $hou])->set('modules', ['labour'])->call('submit', true)->assertHasNoErrors();
+        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '9 status lists have no one on them', '2 approval steps have no one to decide them'], $titles());
 
-        // Every step held: nothing
-        foreach (array_keys(User::POSITIONS) as $position) {
-            User::factory()->create(['position' => $position]);
-        }
+        // Every step with an approver and someone on every list: nothing
+        ApprovalFlowStep::query()->update(['approver_id' => $ceo->id]);
+        $this->onStatusList(User::factory()->create(), ...array_keys(StatusLists::LISTS));
         $this->travel(1)->days();
         $this->artisan('skim:alerts')->assertSuccessful();
-        $this->assertSame(2, $admin->notifications()->count());
+        $this->assertSame(3, $admin->notifications()->count());
     }
 
     public function test_access_is_copied_from_a_colleague_but_not_their_position(): void
     {
         $admin = $this->superAdmin();
         $colleague = User::factory()->create([
-            'name' => 'Lim Siew Peng', 'rank' => 'manager', 'modules' => ['vdr', 'renewal'], 'view_only_modules' => ['renewal'], 'position' => 'operation',
+            'name' => 'Lim Siew Peng', 'rank' => 'manager', 'modules' => ['vdr', 'renewal'], 'view_only_modules' => ['renewal'],
         ]);
         User::factory()->create(['name' => 'Gone Already', 'deactivated_at' => now()]);
 
@@ -293,7 +300,7 @@ class UsersTest extends TestCase
             ->assertSee('Lim Siew Peng')->assertDontSee('Gone Already')
             ->set('copyFrom', (string) $colleague->id)
             ->assertSet('role', User::ROLE_STAFF)->assertSet('modules', ['vdr', 'renewal'])->assertSet('viewOnly', ['renewal'])
-            ->assertSet('position', 'operation')->assertSet('rank', '')->assertSet('copyFrom', '')
+            ->assertSet('rank', '')->assertSet('copyFrom', '')
             ->assertSee('Copied from Lim Siew Peng. Check it, then add the user.');
 
         // Not their own: Super Admin can't change their own access
@@ -357,5 +364,40 @@ class UsersTest extends TestCase
         $this->assertSame(['Name', 'Email', 'Position', 'Role', 'Dashboard', 'Contractor', 'Labour'], array_slice(array_values($rows)[0], 0, 7));
         $this->assertSame(['Aida Kamaruddin', 'Staff', '–', '–', 'Full', 'View only'], array_values(array_intersect_key(array_values($rows)[1], array_flip([0, 3, 4, 5, 6, 8]))));
         $this->assertCount(2, $rows);
+    }
+
+    public function test_the_access_overview_lists_who_approves_ticks_and_stands_in_and_exports_it(): void
+    {
+        $chong = User::factory()->create(['name' => 'Chong Mei Ling']);
+        $lim = User::factory()->create(['name' => 'Lim Siew Peng']);
+        User::factory()->create(['name' => 'Eko Wijaya']);
+        foreach (['vdr_batch', 'permit_renewal'] as $type) {
+            $this->nameApprover($type, $chong, 'finance_verified');
+        }
+        $this->nameApprover('payment_fomema', $chong, 'finance_approved');
+        // A step taken off the setup is no longer theirs to approve
+        ApprovalFlow::ofType('payment_fomema')->steps()->sole()->update(['retired_at' => now()]);
+        $this->onStatusList($lim, 'vdr.mark_done', 'renewal.mark_done', 'payment.mark_paid');
+        $this->travelTo('2027-03-01 10:00');
+        // Now or to come; one that is over is left out
+        ApprovalDelegation::factory()->create(['approver_id' => $chong->id, 'stand_in_id' => $lim->id, 'starts_on' => '2027-03-02', 'ends_on' => '2027-03-13']);
+        ApprovalDelegation::factory()->create(['approver_id' => $chong->id, 'stand_in_id' => $lim->id, 'starts_on' => '2027-02-01', 'ends_on' => '2027-02-05']);
+
+        $page = Livewire::actingAs($this->superAdmin())->test(AccessOverview::class);
+        $duties = [
+            'Chong Mei Ling' => ['Verified by Finance: VDR batch, PLKS renewal', '', 'Away 02 Mar 2027 to 13 Mar 2027: Lim Siew Peng stands in'],
+            'Eko Wijaya' => ['', '', ''],
+            'Lim Siew Peng' => ['', 'Mark as done: VDR batch, PLKS renewal; Mark as paid: Payment request', 'Stands in for Chong Mei Ling, 02 Mar 2027 to 13 Mar 2027'],
+        ];
+        // Those with none are only in the table of modules
+        $this->assertSame(['Chong Mei Ling', 'Lim Siew Peng'], $page->instance()->usersWithDuties->pluck('name')->values()->all());
+        $page->assertSeeInOrder(['Approvals and Status Lists', ...explode('; ', implode('; ', array_filter(array_merge(...array_values($duties)))))]);
+
+        ob_start();
+        $page->instance()->export()->sendContent();
+        $rows = array_map(fn (string $line) => str_getcsv($line, escape: ''), array_filter(explode("\n", substr(ob_get_clean(), 3))));
+        $at = array_search('Approves', $rows[0], true);
+        $this->assertSame(['Approves', 'Status lists', 'Stand-ins', 'Status'], array_slice($rows[0], $at, 4));
+        $this->assertSame($duties, collect($rows)->keyBy(0)->only(array_keys($duties))->map(fn (array $row) => array_slice($row, $at, 3))->all());
     }
 }

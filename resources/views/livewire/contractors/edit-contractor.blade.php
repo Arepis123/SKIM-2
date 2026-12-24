@@ -11,14 +11,14 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],
-        ['label' => 'All contractors', 'href' => route('contractors.index')],
-        ['label' => 'Contractor details', 'href' => $backUrl],
+        ['label' => 'All Contractors', 'href' => route('contractors.index')],
+        ['label' => 'Contractor Details', 'href' => $backUrl],
         ['label' => 'Edit'],
     ]" />
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Edit contractor</flux:heading>
+            <flux:heading size="xl" level="1">Edit Contractor</flux:heading>
             <div class="identity-line">
                 <flux:text variant="strong">{{ $contractor->name }}</flux:text>
                 <flux:text class="identity-sep" aria-hidden="true">·</flux:text>

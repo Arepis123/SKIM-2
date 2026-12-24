@@ -139,6 +139,6 @@ class RecordEpassResult extends Component
         $this->renewal->load('workers.labourWorker');
 
         return view('livewire.outsource-renewals.record-epass-result', ['workers' => $this->paid()])
-            ->title('Record ePass result · '.$this->renewal->workorder_no);
+            ->title('Record ePass Result · '.$this->renewal->workorder_no);
     }
 }

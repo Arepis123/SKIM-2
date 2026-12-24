@@ -4,6 +4,7 @@ namespace App\Models\Concerns;
 
 use App\Models\DoneMark;
 use App\Models\User;
+use App\Support\StatusLists;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
@@ -75,12 +76,14 @@ trait CanBeMarkedDone
     }
 
     /**
-     * Ended and not done, which (as ending ticks it) means a Super Admin undid it: those who may change the module (not
-     * view only), and Super Admin, mark it as done again.
+     * Ended and not done, which (as ending ticks it) means a Super Admin undid it: the members of its Mark as done list
+     * (StatusLists), and Super Admin, mark it as done again; those who may change the module when it has no list.
      */
     public function canMarkDone(User $user): bool
     {
-        return ! $this->isDone() && $this->hasEnded() && $user->canEdit(static::MODULE);
+        $list = StatusLists::keyFor(static::class, 'mark_done');
+
+        return ! $this->isDone() && $this->hasEnded() && ($list ? StatusLists::allows($list, $user) : $user->canEdit(static::MODULE));
     }
 
     public function canUndoDone(User $user): bool

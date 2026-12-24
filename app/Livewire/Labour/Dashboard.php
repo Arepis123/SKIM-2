@@ -15,7 +15,7 @@ use Livewire\Component;
  * Leave application, already filtered (passport expiry sorted soonest first).
  */
 #[Layout('layouts.app')]
-#[Title('Labour dashboard')]
+#[Title('Labour Dashboard')]
 class Dashboard extends Component
 {
     /** Leave shown on the dashboard: what is still ahead or needs following up (returned and closed leave is history). */

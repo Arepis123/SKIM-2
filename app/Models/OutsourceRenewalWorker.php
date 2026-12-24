@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 /**
  * A worker in an outsource renewal, as they stood when it was opened, with the contractor they were placed with, their
- * FOMEMA medical (fomema_status, an OutsourceRenewal::FOMEMA_STATUSES key) and, after the CEO's approval, each step
+ * FOMEMA medical (fomema_status, an OutsourceRenewal::FOMEMA_STATUSES key) and, after the approval, each step
  * (stage, an OutsourceRenewal::WORKER_STAGES key) with its date and who did it. outcome: renewed, not_renewed,
  * not_submitted, or com (unfit, sent home).
  */
@@ -53,9 +53,23 @@ class OutsourceRenewalWorker extends Model
         return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
     }
 
+    /** The contractor they are with now (CLAB included), or else the one when the renewal was opened. */
+    public function currentContractor(): ?Contractor
+    {
+        return $this->labourWorker?->contractor ?? $this->contractor;
+    }
+
+    /** "Mega Bina Sdn. Bhd.", "CLAB", or "—". */
+    public function contractorName(): string
+    {
+        $contractor = $this->currentContractor();
+
+        return $contractor?->isClab() ? 'CLAB' : ($contractor?->name ?? '—');
+    }
+
     public function paymentRequests(): BelongsToMany
     {
-        return $this->belongsToMany(PaymentRequest::class, 'payment_request_workers');
+        return $this->belongsToMany(PaymentRequest::class, 'payment_request_workers')->using(PaymentRequestWorker::class);
     }
 
     public function outcomeLabel(): ?string
@@ -84,13 +98,16 @@ class OutsourceRenewalWorker extends Model
         return OutsourceRenewal::FOMEMA_STATUSES[$this->fomema_status]['color'] ?? 'zinc';
     }
 
-    /** "Registered 03 Dec 2026 · Klinik Mesra", "Result 10 Dec 2026"…, or null. */
+    /** "Registered 03 Dec 2026 · Klinik Mesra", "Result 10 Dec 2026 · Tuberculosis"…, or null: unfit with why. */
     public function fomemaDetail(): ?string
     {
+        $why = $this->fomema_unfit_reason ? ' · '.$this->fomema_unfit_reason : '';
+
         return match ($this->fomema_status) {
             'registered' => 'Registered '.$this->fomema_registered_at?->format('d M Y').($this->fomema_clinic ? ' · '.$this->fomema_clinic : ''),
-            'appealed' => 'Appealed '.$this->fomema_appealed_at?->format('d M Y'),
-            'suitable', 'unfit' => 'Result '.$this->fomema_result_at?->format('d M Y'),
+            'appealed' => 'Appealed '.$this->fomema_appealed_at?->format('d M Y').$why,
+            'unfit' => 'Result '.$this->fomema_result_at?->format('d M Y').$why,
+            'suitable' => 'Result '.$this->fomema_result_at?->format('d M Y'),
             default => null,
         };
     }
@@ -155,11 +172,16 @@ class OutsourceRenewalWorker extends Model
         return $this->paymentRequests->filter(fn (PaymentRequest $request) => $request->purpose === $purpose && $request->status !== 'cancelled')->sortByDesc('id')->first();
     }
 
-    /** FOMEMA for a worker still before FWCMS; Lanjutan once submitted on FWCMS. Never twice for one purpose. */
+    /**
+     * A FOMEMA checkup for a worker still before FWCMS once FOMEMA started for them, registered on it; an appeal once
+     * FOMEMA found them unfit, before or after the appeal is recorded (the user, 23 Dec 2026); Lanjutan once submitted
+     * on FWCMS. Never twice for one purpose.
+     */
     public function canBeInPaymentFor(string $purpose): bool
     {
         return ! $this->hasPaymentFor($purpose) && match ($purpose) {
-            'fomema' => $this->isBeforeFwcms(),
+            'fomema' => $this->isBeforeFwcms() && $this->fomema_registered_at !== null,
+            'fomema_appeal' => $this->isBeforeFwcms() && ($this->fomema_status === 'unfit' || $this->fomema_appealed_at !== null),
             'lanjutan' => $this->stage === 'submitted' && $this->outcome === null,
             default => false,
         };
@@ -229,6 +251,7 @@ class OutsourceRenewalWorker extends Model
     {
         return match (true) {
             $this->renewal->status === 'draft' => 'draft',
+            $this->renewal->status === 'fomema' => 'fomema_started',
             $this->renewal->status === 'in_approval' => 'in_approval',
             $this->stage === 'approved' => match (true) {
                 $this->isOnHold() => 'held',

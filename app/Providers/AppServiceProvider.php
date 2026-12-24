@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Listeners\RecordModelActivity;
 use App\Livewire\Hooks\EnforceViewOnly;
+use App\Models\ActivityLog;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\OutsourceRenewal;
@@ -12,7 +13,11 @@ use App\Models\PermitRenewal;
 use App\Models\SpecialPassApplication;
 use App\Models\User;
 use App\Models\VdrBatch;
+use Illuminate\Console\Events\CommandFinished;
+use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
@@ -40,6 +45,12 @@ class AppServiceProvider extends ServiceProvider
         // Every add, change and delete of a record, for Super Admin > Activity Logs.
         Event::listen(['eloquent.created: *', 'eloquent.updated: *', 'eloquent.deleted: *'], RecordModelActivity::class);
 
+        // Which command made an entry with no one signed in: SKIM's own (the schedule hands its task processes this
+        // hidden context), or one someone ran on the server by hand.
+        Event::listen(ScheduledTaskStarting::class, fn () => Context::addHidden('skim.scheduled', true));
+        Event::listen(CommandStarting::class, fn (CommandStarting $event) => ActivityLog::commandStarting((string) $event->command, Context::hasHidden('skim.scheduled')));
+        Event::listen(CommandFinished::class, fn () => ActivityLog::commandFinished());
+
         // Short names for what can be sent to Management for approval (approval_requests.subject_type).
         Relation::morphMap([
             'leave' => LeaveApplication::class,
@@ -53,6 +64,9 @@ class AppServiceProvider extends ServiceProvider
 
         // Dashboard: Management and Super Admin. It is all that sets Management apart from Staff.
         Gate::define('management', fn (User $user) => $user->isManagement() || $user->isSuperAdmin());
+
+        // Approval requests in the menu, in place of the header's bell: the CEO, who decides them.
+        Gate::define('ceo', fn (User $user) => $user->isCeo());
 
         // Super Admin menu (Report, Configuration, Activity Logs, Users).
         Gate::define('super-admin', fn (User $user) => $user->isSuperAdmin());

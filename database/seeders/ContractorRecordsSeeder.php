@@ -13,8 +13,8 @@ class ContractorRecordsSeeder extends Seeder
 {
     private const OFFICERS = ['Nor Hayati Ahmad', 'Faizal Rahim', 'Lim Siew Peng', 'Ravi Chandran', 'Aida Kamaruddin'];
 
-    /** Given names and family names per nationality, combined into unique worker names. */
-    private const WORKERS = [
+    /** Given names and family names per nationality, combined into unique worker names (OutsourceRenewalSeeder too). */
+    public const WORKERS = [
         'Indonesia' => [['Budi', 'Agus', 'Dedi', 'Slamet', 'Joko', 'Hendra', 'Rudi', 'Wahyu'], ['Santoso', 'Setiawan', 'Kurniawan', 'Riyadi', 'Susilo', 'Wijaya', 'Pratama']],
         'Bangladesh' => [['Md. Rahim', 'Abdul', 'Shahidul', 'Md. Jahangir', 'Rafiqul', 'Md. Kamal'], ['Uddin', 'Karim', 'Islam', 'Alam', 'Hasan', 'Hossain']],
         'Nepal' => [['Ram Bahadur', 'Bishnu', 'Hari', 'Krishna', 'Dil'], ['Thapa', 'Gurung', 'Tamang', 'Magar', 'Rai']],

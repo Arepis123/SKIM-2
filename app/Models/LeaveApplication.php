@@ -2,20 +2,22 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\GoesForApproval;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A worker's application for leave to return to their home country. Staff submit it; Management approve
- * or reject it (confirmed by CLAB, 7 Dec 2026). Once approved, CLAB issues a letter for Immigration
- * (Jabatan Imigresen Malaysia).
+ * A worker's application for leave to return to their home country. Staff submit it, and it goes through the Leave
+ * approval steps (Configuration > Approval Steps: the CEO's, as it starts), each decided in Notifications. Once
+ * approved, CLAB issues a letter for Immigration (Jabatan Imigresen Malaysia).
  */
 class LeaveApplication extends Model
 {
+    use GoesForApproval;
+
     protected $guarded = [];
 
     /** The worker's substatus while away on approved leave (markAway); Configuration counts it as Inactive. */
@@ -82,10 +84,13 @@ class LeaveApplication extends Model
         return self::TRANSPORTS[$this->transport]['label'] ?? null;
     }
 
-    /** Only pending applications can be edited; once decided, the letter depends on them. */
+    /**
+     * Pending applications can be edited until a step of their approval is decided: once one is, its approver went by
+     * what it said. Once approved, the letter depends on it.
+     */
     public function canEdit(): bool
     {
-        return $this->status === 'pending';
+        return $this->status === 'pending' && ! $this->approvalRequest?->steps->contains(fn (ApprovalRequestStep $step) => $step->isDecided());
     }
 
     /** Leave that hasn't started can still be cancelled. */
@@ -101,12 +106,13 @@ class LeaveApplication extends Model
     }
 
     /**
-     * The leave has started: the worker's substatus becomes AWAY_SUBSTATUS, by SKIM, keeping the one they had to put back
-     * when they return (markBack). Once per leave, while it's on (from the leave date to the return date, not back yet),
-     * and only for a worker still active. Their outsource contract carries on. Run nightly (skim:mark-workers-on-leave)
-     * and when leave that has already started is approved. True when the worker was marked away.
+     * The leave has started: the worker's substatus becomes AWAY_SUBSTATUS, keeping the one they had to put back when
+     * they return (markBack). Once per leave, while it's on (from the leave date to the return date, not back yet), and
+     * only for a worker still active. Their outsource contract carries on. Run nightly (skim:mark-workers-on-leave), as
+     * SKIM's doing, and when leave that has already started is approved, as the doing of $by who approved it. True when
+     * the worker was marked away.
      */
-    public function markAway(): bool
+    public function markAway(?User $by = null): bool
     {
         $worker = $this->worker;
 
@@ -114,15 +120,17 @@ class LeaveApplication extends Model
             return false;
         }
 
-        ActivityLog::asSkim(fn () => DB::transaction(function () use ($worker) {
+        $markAway = fn () => DB::transaction(function () use ($worker, $by) {
             $this->update(['worker_away_at' => now(), 'worker_substatus_before' => $worker->substatus]);
             $worker->changeSubstatus(
                 self::AWAY_SUBSTATUS,
                 "On leave {$this->reference_no}, {$this->leave_from->format('d M Y')} to {$this->return_by->format('d M Y')}.",
-                ActivityLog::SKIM,
+                $by?->name ?? ActivityLog::SKIM,
                 keepContract: true,
             );
-        }));
+        });
+
+        $by ? $markAway() : ActivityLog::asSkim($markAway);
 
         return true;
     }
@@ -142,10 +150,24 @@ class LeaveApplication extends Model
         return in_array($this->status(), ['approved', 'on_leave', 'overdue', 'returned'], true);
     }
 
-    /** The request to Management (the latest, if it was ever sent again). */
-    public function approvalRequest(): MorphOne
+    /** Checked before each step's approval: still pending, and the leave rules still met (the permit or passport may have changed). */
+    public function approvalCheck(): ?string
     {
-        return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
+        return $this->status !== 'pending'
+            ? 'The application is no longer pending.'
+            : self::problemFor($this->worker, $this->leave_from, $this->return_by, $this->id);
+    }
+
+    /** Approved: the letter can be printed. Leave that has already started marks the worker away now, by $by. */
+    public function approvedByAll(User $by, ?string $note): void
+    {
+        $this->update(['status' => 'approved', 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]);
+        $this->markAway($by);
+    }
+
+    public function rejectedInApproval(User $by, string $note): void
+    {
+        $this->update(['status' => 'rejected', 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]);
     }
 
     public function worker(): BelongsTo

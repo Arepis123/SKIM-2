@@ -1,4 +1,4 @@
-{{-- Renewal page, after the CEO's approval: the form for each step (PermitRenewal::pendingSteps()), for the workers
+{{-- Renewal page, after its approval: the form for each step (PermitRenewal::pendingSteps()), for the workers
      ticked, and closing. Each worker goes on alone: the ones not ticked wait at their step. --}}
 @php
     $stepAt = fn (string $stage) => $progressStage === $stage ? collect($pending)->firstWhere('stage', $stage) : null;
@@ -17,7 +17,7 @@
                     <x-info about="submitting to JIM">
                         <p>{{ $fromEclab ? 'The application goes' : 'The application and the passports go' }} to Immigration for each worker submitted.</p>
                         <p>Put a worker on hold if Immigration hold them up (Special Pass or Senarai Syak). The others go on without them.</p>
-                        <p>On hold for a Special Pass with none pending or in force: one is applied for, saved in the contractor's Special Pass tab and sent to the CEO.</p>
+                        <p>A hold for a Special Pass is only noted: nothing is applied for or approved here. A Special Pass made in the contractor's Special Pass tab shows on the worker.</p>
                         <p>Submit the held worker once Immigration let them through.</p>
                     </x-info>
                 </div>
@@ -47,20 +47,6 @@
                 @endforeach
             </div>
 
-            {{-- On hold for a Special Pass with none pending or in force: one application for them, sent to the CEO --}}
-            @if (($applicants = $this->jimSpecialPassApplicants)->isNotEmpty())
-                <flux:field>
-                    <flux:label>Special Pass reason</flux:label>
-                    <flux:autocomplete wire:model="specialPassReason" placeholder="Choose or type a reason">
-                        @foreach (\App\Support\OptionLists::values('special-pass-reasons') as $option)
-                            <flux:autocomplete.item>{{ $option }}</flux:autocomplete.item>
-                        @endforeach
-                    </flux:autocomplete>
-                    <flux:description>{{ $applicants->count() <= 3 ? $applicants->pluck('name')->join(', ', ' and ').' '.($applicants->count() === 1 ? 'has' : 'have') : $applicants->count().' workers have' }} no Special Pass. One is applied for and sent to the CEO.</flux:description>
-                    <flux:error name="specialPassReason" />
-                </flux:field>
-            @endif
-
             <flux:date-picker wire:model="actionDate" :label="$submitting ? 'Submission date' : 'Date put on hold'" :max="today()->toDateString()" />
             @if ($submitting)
                 <flux:input wire:model="actionNote" label="Comment" badge="Optional" placeholder="e.g. a batch code" />
@@ -86,7 +72,7 @@
                     <flux:text inline>Tick the workers whose TP came.</flux:text>
                     <x-info about="the CIDB temporary pass">
                         <p>The TP CIDB (Perakuan Pendaftaran Personel Binaan), from CIDB CIMS.</p>
-                        <p>Next, {{ $fromEclab ? 'upload the ePass and the TP to e-CLAB.' : 'tell the contractor the ePass and the passports are ready.' }}</p>
+                        <p>Next, {{ $fromEclab ? 'upload the ePass and the TP to e-CLAB.' : 'notify the contractor that the ePass and the passports are ready.' }}</p>
                     </x-info>
                 </div>
             </div>
@@ -120,6 +106,7 @@
             </div>
 
             @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
+            @include('livewire.renewals.partials.runaway-answers')
             <flux:date-picker wire:model="actionDate" label="Upload date" :max="today()->toDateString()" />
 
             <div class="modal-actions">
@@ -137,10 +124,10 @@
     @if (! $fromEclab && ($step = $stepAt('tp_received')))
         <form wire:submit="tellContractor" class="modal-form">
             <div>
-                <flux:heading size="lg">Tell {{ $contractor->name }} the ePass is ready</flux:heading>
+                <flux:heading size="lg">Notify {{ $contractor->name }} that the ePass is ready</flux:heading>
                 <div class="card-header-text">
-                    <flux:text inline>Tick the workers they were told about.</flux:text>
-                    <x-info about="telling the contractor">
+                    <flux:text inline>Tick the workers they were notified about.</flux:text>
+                    <x-info about="notifying the contractor">
                         <p>Email them the ePass (work permit) to download, or call them.</p>
                         <p>The passports are collected at the counter or sent back by reverse courier.</p>
                         <p>A worker still with JIM is collected on another visit.</p>
@@ -149,18 +136,27 @@
             </div>
 
             @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
+            {{-- Beside the email: SKIM's email for it, in a new tab, to change and send --}}
             <flux:radio.group wire:model="toldVia" label="How">
                 @foreach (\App\Models\PermitRenewal::TOLD_VIA as $key => $label)
-                    <flux:radio :value="$key" :label="$label" />
+                    @if ($key === 'email')
+                        <div class="radio-with-action">
+                            <flux:radio :value="$key" :label="$label" />
+                            <flux:button size="xs" variant="filled" :href="route('renewals.notify-email', $renewal)" icon:trailing="arrow-up-right" target="_blank">Email template</flux:button>
+                        </div>
+                    @else
+                        <flux:radio :value="$key" :label="$label" />
+                    @endif
                 @endforeach
             </flux:radio.group>
+            @include('livewire.renewals.partials.runaway-answers')
             <flux:date-picker wire:model="actionDate" label="Date told" :max="today()->toDateString()" />
 
             <div class="modal-actions">
                 <flux:modal.close>
                     <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary">Contractor told</flux:button>
+                <flux:button type="submit" variant="primary">Contractor notified</flux:button>
             </div>
         </form>
     @endif

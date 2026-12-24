@@ -39,6 +39,15 @@ class ActivityLogFactory extends Factory
         return $this->state(fn (array $attributes) => ['user_id' => null, 'user_name' => ActivityLog::SKIM, 'ip_address' => null]);
     }
 
+    /** Done by a Super Admin: marked as theirs, and kept for good. */
+    public function bySuperAdmin(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'user_id' => User::factory()->state(['role' => User::ROLE_SUPER_ADMIN, 'modules' => null]),
+            'by_super_admin' => true,
+        ]);
+    }
+
     /** A list exported to a file, from $module. */
     public function exported(string $description = 'Workers list (CSV)', string $module = 'labour'): static
     {

@@ -2,14 +2,18 @@
 
 namespace App\Livewire\OutsourceRenewals;
 
+use App\Livewire\Concerns\AsksAboutRunaways;
+use App\Livewire\Concerns\KeepsRenewalDocuments;
 use App\Livewire\Concerns\KeepsRenewalLog;
+use App\Livewire\Concerns\ListsOutsourceRenewalWorkers;
 use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\ProcessesRenewals;
 use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ApprovalRequest;
 use App\Models\OutsourceRenewal;
 use App\Models\OutsourceRenewalLog;
 use App\Models\OutsourceRenewalWorker;
-use App\Models\PaymentRequest;
 use App\Models\Worker;
 use App\Models\WorkerContract;
 use Carbon\CarbonInterface;
@@ -25,20 +29,23 @@ use Livewire\Component;
 
 /**
  * Outsource renewal details: the workers with their FOMEMA medical and where each stands, the payment requests, the
- * tracking log, the approval chain and the renewal's details. Staff key in FOMEMA for the workers ticked, at any stage
- * before FWCMS, and send an unfit worker home (COM). While it is a draft they can change a worker's new passport or
- * permit date, or take a worker out, then send it for approval; the staff member whose step is waiting does it here.
- * Once approved, each worker goes on alone (OutsourceRenewal::pendingSteps()). Payment requests (FOMEMA, Lanjutan) are
- * asked for, approved step by step, and marked paid on the Payments tab. A renewed worker with a contractor then gets a
- * new contract, made on the New contracts page (Contracts) and listed on the Details tab.
+ * tracking log, the approval and the renewal's details. Staff send an unfit worker home (COM) at any stage before
+ * FWCMS. While it is a draft they can change a worker's new passport or permit date, or take a worker out. Those on the
+ * status list then tick Processed, which sends it for approval (ProcessesRenewals): it is approved in Notifications.
+ * Once approved, each worker goes on alone (OutsourceRenewal::pendingSteps()). FOMEMA is recorded, and payment requests
+ * (a FOMEMA checkup or appeal, Lanjutan) asked for, on pages of their own (RecordFomema, RequestPayment); the requests
+ * are approved in Notifications too, and on the Payments tab marked paid, sent again once returned, or cancelled. A
+ * renewed worker with a contractor then gets a new contract, made on the New contracts page (Contracts) and listed on the Details tab. Uploading the ePass to e-CLAB,
+ * staff ask the contractors of the workers ticked about their runaway workers (AsksAboutRunaways). On the Documents tab
+ * they upload documents to the renewal, each for it only or for some of its workers too (KeepsRenewalDocuments).
  */
 #[Layout('layouts.app')]
-#[Title('Outsource renewal')]
+#[Title('Outsource Renewal')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use KeepsRenewalLog, MarksDone, TagsTheRecord;
+    use AsksAboutRunaways, KeepsRenewalDocuments, KeepsRenewalLog, ListsOutsourceRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
 
-    public const TABS = ['workers', 'payments', 'log', 'approval', 'details'];
+    public const TABS = ['workers', 'payments', 'documents', 'log', 'approval', 'details'];
 
     public OutsourceRenewal $renewal;
 
@@ -60,10 +67,6 @@ class Show extends Component implements ViewOnlyInModule
     /** A Worker::STATUSES key: follows the substatus chosen, unless staff change it. */
     public string $statusAfter = '';
 
-    public string $stepComment = '';
-
-    public string $returnReason = '';
-
     /** The date of what is being recorded. */
     public string $actionDate = '';
 
@@ -82,17 +85,7 @@ class Show extends Component implements ViewOnlyInModule
     /** @var array<int, string> submitting on FWCMS: renewal worker ID => 'submit', 'wait', or an OutsourceRenewal::HOLD_REASONS key */
     public array $fwcmsChoices = [];
 
-    /** An OutsourceRenewal::FOMEMA_ACTIONS key. */
-    public string $fomemaAction = 'registered';
-
-    public string $fomemaClinic = '';
-
-    /** A PaymentRequest::PURPOSES key. */
-    public string $paymentPurpose = 'lanjutan';
-
-    public string $paymentAmount = '';
-
-    /** The payment request being approved, returned, paid or cancelled. */
+    /** The payment request being paid or cancelled. */
     public ?int $paymentId = null;
 
     public function viewOnlyModule(): string
@@ -102,12 +95,12 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyActions(): array
     {
-        return [];
+        return ['downloadDocument', 'sortWorkers', 'exportWorkers'];
     }
 
     public function viewOnlyProperties(): array
     {
-        return ['tab', 'tags'];
+        return ['tab', 'tags', 'workerSearch'];
     }
 
     public function mount(OutsourceRenewal $renewal): void
@@ -131,6 +124,43 @@ class Show extends Component implements ViewOnlyInModule
     protected function taggedRecord(): OutsourceRenewal
     {
         return $this->renewal;
+    }
+
+    protected function documentRenewal(): OutsourceRenewal
+    {
+        return $this->renewal;
+    }
+
+    protected function runawayRenewal(): OutsourceRenewal
+    {
+        return $this->renewal;
+    }
+
+    /**
+     * Uploading to e-CLAB: the contractors of the workers ticked, those back with CLAB left out.
+     *
+     * @return list<int>|null
+     */
+    protected function askingContractorIds(): ?array
+    {
+        if ($this->progressStage !== 'tp_received') {
+            return null;
+        }
+
+        return $this->renewal->workers()->where('stage', 'tp_received')->whereIn('id', array_map('intval', $this->progressIds))
+            ->with('labourWorker.contractor')->get()
+            ->filter(fn (OutsourceRenewalWorker $worker) => $worker->labourWorker?->contractor_id && ! $worker->isWithClab())
+            ->map(fn (OutsourceRenewalWorker $worker) => $worker->labourWorker->contractor_id)
+            ->unique()->values()->all();
+    }
+
+    /** Uploading to e-CLAB: the runaway workers to ask about follow the workers ticked. */
+    public function updatedProgressIds(): void
+    {
+        if ($this->progressStage === 'tp_received') {
+            $this->forgetRunaways();
+            $this->startAskingAboutRunaways();
+        }
     }
 
     protected function doneRecord(): OutsourceRenewal
@@ -268,26 +298,7 @@ class Show extends Component implements ViewOnlyInModule
         $this->renewal->refresh();
     }
 
-    // ----- FOMEMA -----
-
-    /** Record FOMEMA for the workers it can be recorded for: those ticked on the Workers tab first. */
-    public function startFomema(string $action = 'registered'): void
-    {
-        abort_unless(isset(OutsourceRenewal::FOMEMA_ACTIONS[$action]) && $this->renewal->isOpenForFomema(), 400);
-        $this->reset('fomemaClinic', 'progressIds');
-        $this->resetValidation();
-        $this->fomemaAction = $action;
-        $this->actionDate = today()->toDateString();
-        $this->progressIds = $this->fomemaWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all();
-        Flux::modal('outsource-fomema')->show();
-    }
-
-    public function updatedFomemaAction(): void
-    {
-        abort_unless(isset(OutsourceRenewal::FOMEMA_ACTIONS[$this->fomemaAction]), 400);
-        unset($this->fomemaWorkers);
-        $this->progressIds = $this->fomemaWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all();
-    }
+    // ----- New contracts -----
 
     /** @return Collection<int, OutsourceRenewalWorker> the renewed workers with a contractor whose new contract is still to make */
     #[Computed]
@@ -304,170 +315,15 @@ class Show extends Component implements ViewOnlyInModule
         return WorkerContract::where('outsource_renewal_id', $this->renewal->id)->with('contractor')->orderBy('id')->get();
     }
 
-    /** @return Collection<int, OutsourceRenewalWorker> the workers the FOMEMA action chosen can be recorded for */
-    #[Computed]
-    public function fomemaWorkers(): Collection
-    {
-        return $this->renewal->workers()->get()->filter(fn (OutsourceRenewalWorker $w) => $w->canRecordFomema($this->fomemaAction))->values();
-    }
-
-    public function recordFomema(): void
-    {
-        $this->validate([
-            'fomemaAction' => ['required', Rule::in(array_keys(OutsourceRenewal::FOMEMA_ACTIONS))],
-            'progressIds' => ['required', 'array', 'min:1'],
-            'progressIds.*' => [Rule::in($this->fomemaWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all())],
-            'actionDate' => $this->dateRules($this->renewal->submitted_at),
-            'fomemaClinic' => ['nullable', 'string', 'max:150'],
-        ], ['progressIds.required' => 'Tick at least one worker.', 'progressIds.*.in' => 'A worker ticked has moved on since. Close this and try again.'],
-            ['actionDate' => 'date', 'fomemaClinic' => 'clinic']);
-
-        $this->renewal->recordFomema(auth()->user(), Carbon::parse($this->actionDate), $this->fomemaAction, $this->progressIds, $this->fomemaClinic);
-        $count = count($this->progressIds);
-        $this->done('outsource-fomema', 'FOMEMA: '.lcfirst(OutsourceRenewal::FOMEMA_ACTIONS[$this->fomemaAction]['label']).' for '.$count.' '.str('worker')->plural($count).'.');
-    }
-
-    // ----- Approval chain -----
-
-    public function startSend(): void
-    {
-        abort_if((bool) $this->renewal->sendProblem(), 400);
-        Flux::modal('outsource-send')->show();
-    }
-
-    public function sendForApproval(): void
-    {
-        $this->renewal->sendForApproval(auth()->user());
-        $this->done('outsource-send', "Renewal {$this->renewal->workorder_no} sent for approval. Operation have been notified.");
-    }
-
-    /** The waiting step of the renewal, or of payment request $paymentId. */
-    public function startStep(?int $paymentId = null): void
-    {
-        abort_unless($this->approving($paymentId)->canActOnStep(auth()->user()), 403);
-        $this->paymentId = $paymentId;
-        $this->reset('stepComment');
-        $this->resetValidation();
-        Flux::modal('outsource-step')->show();
-    }
-
-    public function completeStep(): void
-    {
-        $record = $this->approving($this->paymentId);
-        abort_unless($record->canActOnStep(auth()->user()), 403);
-        $this->validate(['stepComment' => ['nullable', 'string', 'max:500']], [], ['stepComment' => 'comment']);
-
-        $done = $record->chainSteps()[$record->approval_step]['label'];
-        $record->completeStep(auth()->user(), $this->stepComment);
-        $next = $record->chainSteps()[$record->approval_step] ?? null;
-
-        $this->reset('stepComment', 'paymentId');
-        $this->done('outsource-step', match (true) {
-            $next === null => "{$done}. {$record->approvalName()} is approved.",
-            $next['position'] === null => "{$done}. Sent to the CEO for approval.",
-            default => "{$done}. Next: {$next['holder']}, who have been notified.",
-        });
-    }
-
-    public function startReturn(?int $paymentId = null): void
-    {
-        abort_unless($this->approving($paymentId)->canActOnStep(auth()->user()), 403);
-        $this->paymentId = $paymentId;
-        $this->reset('returnReason');
-        $this->resetValidation();
-        Flux::modal('outsource-return')->show();
-    }
-
-    public function returnToOperation(): void
-    {
-        $record = $this->approving($this->paymentId);
-        abort_unless($record->canActOnStep(auth()->user()), 403);
-        $this->validate(['returnReason' => ['required', 'string', 'max:500']], [
-            'returnReason.required' => 'Give the reason, so Operation know what to put right.',
-        ], ['returnReason' => 'reason']);
-
-        $record->returnToOperation(auth()->user(), $this->returnReason);
-        $this->reset('returnReason', 'paymentId');
-        $this->done('outsource-return', "{$record->approvalName()} returned to Operation.");
-    }
-
-    /** The renewal, or one of its payment requests. */
-    private function approving(?int $paymentId): OutsourceRenewal|PaymentRequest
-    {
-        return $paymentId ? $this->renewal->paymentRequests()->findOrFail($paymentId) : $this->renewal;
-    }
-
     // ----- Payment requests -----
-
-    /** Ask for a payment: the workers it can be for, every one ticked, and the amount a worker last used. */
-    public function startPayment(string $purpose): void
-    {
-        abort_unless(isset(PaymentRequest::PURPOSES[$purpose]) && ! $this->renewal->hasEnded() && auth()->user()->canEdit('renewal'), 400);
-        $this->reset('progressIds');
-        $this->resetValidation();
-        $this->paymentPurpose = $purpose;
-        $amount = PaymentRequest::defaultAmount($purpose);
-        $this->paymentAmount = $amount !== null ? number_format($amount, 2, '.', '') : '';
-        $this->progressIds = $this->paymentWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all();
-        Flux::modal('outsource-payment')->show();
-    }
-
-    public function updatedPaymentPurpose(): void
-    {
-        abort_unless(isset(PaymentRequest::PURPOSES[$this->paymentPurpose]), 400);
-        unset($this->paymentWorkers);
-        $amount = PaymentRequest::defaultAmount($this->paymentPurpose);
-        $this->paymentAmount = $amount !== null ? number_format($amount, 2, '.', '') : '';
-        $this->progressIds = $this->paymentWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all();
-    }
-
-    /** @return Collection<int, OutsourceRenewalWorker> the workers who can be on a request for the purpose chosen */
-    #[Computed]
-    public function paymentWorkers(): Collection
-    {
-        return $this->renewal->workers()->with('paymentRequests')->get()->filter(fn (OutsourceRenewalWorker $w) => $w->canBeInPaymentFor($this->paymentPurpose))->values();
-    }
-
-    public function requestPayment(): void
-    {
-        $this->validate([
-            'paymentPurpose' => ['required', Rule::in(array_keys(PaymentRequest::PURPOSES))],
-            'paymentAmount' => ['required', 'numeric', 'gt:0', 'max:'.PaymentRequest::LIMIT],
-            'progressIds' => ['required', 'array', 'min:1'],
-            'progressIds.*' => [Rule::in($this->paymentWorkers->pluck('id')->map(fn (int $id) => (string) $id)->all())],
-        ], ['progressIds.required' => 'Tick at least one worker.', 'progressIds.*.in' => 'A worker ticked is on another request since. Close this and try again.'],
-            ['paymentAmount' => 'amount a worker']);
-
-        $requests = $this->renewal->requestPayment(auth()->user(), $this->paymentPurpose, (float) $this->paymentAmount, $this->progressIds);
-
-        $this->tab = 'payments';
-        $this->done('outsource-payment', $requests->count() === 1
-            ? "Payment request {$requests->first()->reference_no} ({$requests->first()->amountLabel()}) sent for approval."
-            : "{$requests->count()} payment requests sent for approval, as one is at most RM ".number_format(PaymentRequest::LIMIT).': '.$requests->pluck('reference_no')->join(', ', ' and ').'.');
-    }
-
-    /** What workers the requests would go on: the split SKIM makes at RM 50,000 a request. */
-    #[Computed]
-    public function paymentSplit(): array
-    {
-        $amount = (float) $this->paymentAmount;
-        $count = count($this->progressIds);
-        if ($amount <= 0 || $count === 0) {
-            return [];
-        }
-
-        $per = PaymentRequest::workersPerRequest($amount);
-
-        return collect(range(1, (int) ceil($count / $per)))->map(fn (int $i) => min($per, $count - ($i - 1) * $per))->all();
-    }
 
     /** A returned payment request goes for approval again, from its first step. */
     public function resendPayment(int $paymentId): void
     {
         $payment = $this->renewal->paymentRequests()->findOrFail($paymentId);
         abort_unless(auth()->user()->canEdit('renewal'), 403);
-        $payment->sendForApproval(auth()->user());
-        Flux::toast(variant: 'success', text: "Payment request {$payment->reference_no} sent for approval again.");
+        $why = $payment->sendForApproval(auth()->user());
+        Flux::toast(variant: $why === null ? 'success' : 'warning', text: $why ?? "Payment request {$payment->reference_no} sent for approval again. Next: {$payment->approvalRequest->sentToLabel()}.");
         $this->renewal->refresh();
     }
 
@@ -486,7 +342,7 @@ class Show extends Component implements ViewOnlyInModule
         $payment = $this->renewal->paymentRequests()->findOrFail($this->paymentId);
         abort_unless($payment->canMarkPaid(auth()->user()), 403);
         $this->validate([
-            'actionDate' => $this->dateRules($payment->approvalSteps()->max('acted_at') ? Carbon::parse($payment->approvalSteps()->max('acted_at')) : null),
+            'actionDate' => $this->dateRules($payment->approvalRequest?->decided_at),
             'actionNote' => ['nullable', 'string', 'max:100'],
         ], [], ['actionDate' => 'payment date', 'actionNote' => 'payment ref. no.']);
 
@@ -515,7 +371,7 @@ class Show extends Component implements ViewOnlyInModule
         $this->done('outsource-cancel-payment', "Payment request {$payment->reference_no} cancelled. Its workers can go on another request.");
     }
 
-    // ----- After the CEO's approval: each worker goes on alone -----
+    // ----- After the approval: each worker goes on alone -----
 
     /** Open the form for the workers at $stage (OutsourceRenewal::pendingSteps()), every one ready ticked. */
     public function startProgress(string $stage): void
@@ -523,13 +379,7 @@ class Show extends Component implements ViewOnlyInModule
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        if ($stage === 'submitted') {
-            $this->startPayment('lanjutan');
-
-            return;
-        }
-
-        $this->reset('actionNote', 'progressIds', 'fwcmsChoices');
+        $this->reset('actionNote', 'progressIds', 'fwcmsChoices', 'runawayAnswers');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -543,6 +393,9 @@ class Show extends Component implements ViewOnlyInModule
             }
         } else {
             $this->progressIds = $step['workers']->pluck('id')->map(fn (int $id) => (string) $id)->all();
+        }
+        if ($stage === 'tp_received') {
+            $this->startAskingAboutRunaways();
         }
 
         Flux::modal($step['modal'])->show();
@@ -585,13 +438,21 @@ class Show extends Component implements ViewOnlyInModule
         $this->done('outsource-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: upload the ePass and the TP to e-CLAB.');
     }
 
-    /** Uploaded to e-CLAB, or kept by CLAB for a worker back with CLAB: the end for those workers. */
+    /**
+     * Uploaded to e-CLAB, or kept by CLAB for a worker back with CLAB: the end for those workers. The contractors of the
+     * uploaded ones are asked about their runaway workers, with any answer given there and then.
+     */
     public function complete(): void
     {
         $workers = $this->validateProgress('tp_received', 'date');
+        $this->validate($this->runawayRules(), [], ['runawayAnswers.*' => 'answer']);
+        $answers = $this->runawayAnswersGiven();
+        $on = Carbon::parse($this->actionDate);
 
-        $this->renewal->complete(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
-        $this->done('outsource-eclab', 'Done for '.$this->workerCount($workers).'.'.($this->renewal->refresh()->status === 'completed' ? " Renewal {$this->renewal->workorder_no} is complete." : ''));
+        $this->renewal->recordRunawayAnswers(auth()->user(), $on, $answers, asking: true, contractorIds: $this->askingContractorIds());
+        $this->renewal->complete(auth()->user(), $on, $workers->pluck('id')->all());
+        $this->done('outsource-eclab', 'Done for '.$this->workerCount($workers).'.'.$this->runawayNote($answers, asking: true)
+            .($this->renewal->refresh()->status === 'completed' ? " Renewal {$this->renewal->workorder_no} is complete." : ''));
     }
 
     /**
@@ -671,15 +532,17 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'progressStage', 'progressIds', 'fwcmsChoices', 'fomemaClinic');
-        unset($this->fomemaWorkers, $this->paymentWorkers);
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'progressStage', 'progressIds', 'fwcmsChoices', 'runawayAnswers');
+        $this->forgetRunaways();
         $this->renewal->refresh();
     }
 
     public function render()
     {
-        $this->renewal->load('workers.labourWorker.contractor', 'workers.contractor', 'workers.paymentRequests', 'approvalSteps', 'logs',
-            'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks', 'paymentRequests.workers', 'paymentRequests.approvalSteps', 'paymentRequests.approvalRequest');
+        $this->renewal->load('workers.labourWorker.contractor', 'workers.contractor', 'workers.paymentRequests', 'logs', 'doneMarks',
+            'paymentRequests.workers', 'paymentRequests.contractor', 'documents.workerDocuments.worker',
+            ...array_map(fn (string $relation) => "paymentRequests.approvalRequest.{$relation}", ApprovalRequest::WITH_APPROVERS));
+        $this->loadApproval();
 
         return view('livewire.outsource-renewals.show', [
             'editing' => $this->workerId ? $this->renewal->workers->firstWhere('id', $this->workerId) : null,

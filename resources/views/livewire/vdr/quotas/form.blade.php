@@ -10,11 +10,11 @@
     <x-breadcrumbs :items="[
         ['label' => 'VDR'],
         ['label' => 'Quota', 'href' => $backUrl],
-        ['label' => $editing ? 'Edit quota' : 'New CLAB quota'],
+        ['label' => $editing ? 'Edit Quota' : 'New CLAB Quota'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">{{ $editing ? "Edit {$kindLabel} quota {$editing->approval_no}" : 'New CLAB quota' }}</flux:heading>
+        <flux:heading size="xl" level="1">{{ $editing ? "Edit {$kindLabel} Quota {$editing->approval_no}" : 'New CLAB Quota' }}</flux:heading>
         <flux:subheading>
             @if (! $editing)
                 CLAB's quota approval from KDN. Batches are submitted to FWCMS under it, and each worker uses one place.

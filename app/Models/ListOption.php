@@ -21,7 +21,7 @@ class ListOption extends Model
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean', 'sort_order' => 'integer'];
+        return ['is_active' => 'boolean', 'sort_order' => 'integer', 'cancel_permit_fee' => 'decimal:2', 'visa_fee' => 'decimal:2', 'security_deposit' => 'decimal:2'];
     }
 
     /** The values of one list, in the order Super Admin set. */

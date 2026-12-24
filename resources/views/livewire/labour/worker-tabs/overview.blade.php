@@ -62,8 +62,14 @@
             </div>
 
             <div>
-                <flux:text>Work trade</flux:text>
-                <flux:heading>{{ $worker->workTradeLabel() ?? '—' }}</flux:heading>
+                <flux:text>Work trades</flux:text>
+                <div>
+                    @forelse ($worker->workTradeLabels() as $trade)
+                        <flux:badge size="sm">{{ $trade }}</flux:badge>
+                    @empty
+                        <flux:heading>—</flux:heading>
+                    @endforelse
+                </div>
             </div>
 
             <div>

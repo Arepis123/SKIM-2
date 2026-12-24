@@ -42,7 +42,7 @@ class EditContractorTest extends TestCase
         $this->actingAs(User::factory()->create())->get(route('contractors.show', $contractor))
             ->assertSee(['Edit contractor', route('contractors.edit', $contractor)]);
         $this->get(route('contractors.edit', $contractor))->assertOk()
-            ->assertSeeInOrder(['Edit contractor', 'Bina Jaya Sdn. Bhd.', 'CLAB005001', 'Company', 'Address', 'CIDB', 'Directors', 'Lim Wei Ming']);
+            ->assertSeeInOrder(['Edit Contractor', 'Bina Jaya Sdn. Bhd.', 'CLAB005001', 'Company', 'Address', 'CIDB', 'Directors', 'Lim Wei Ming']);
 
         // View only in Contractor: neither
         $this->actingAs(User::factory()->create(['view_only_modules' => ['contractor']]));

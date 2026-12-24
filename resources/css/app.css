@@ -174,6 +174,10 @@ body { min-height: 100vh; background: #fff; -webkit-font-smoothing: antialiased;
 /* Lucide glyphs fill their box more than Heroicons: size dropdown-menu icons down to 16px */
 [data-flux-menu-item-icon] { width: 1rem; height: 1rem; }
 
+/* Badges sit centred on the line. One that starts with an icon ("Done") otherwise takes its baseline from the icon,
+   so it sat a little off the badge beside it, as "Transferred" then "Done" in a list's Status column */
+[data-flux-badge] { vertical-align: middle; }
+
 /* Settings-style pages (profile) — modelled on the Flux settings demo */
 [x-cloak] { display: none !important; }
 /* Configuration (Super Admin): its sections by area on the left, the open one on the right */
@@ -227,6 +231,24 @@ body.sorting, body.sorting .config-handle { cursor: grabbing; }
 }
 .config-box-section > [data-flux-heading] + [data-flux-text] { margin-top: 0.125rem; }
 .config-box-section > [data-flux-card] { margin-top: 0.75rem; }
+/* Configuration > Approvals: Approval Steps and Status Lists */
+.config-flow > * + * { margin-top: 0.75rem; }
+.config-flow-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1rem; flex-wrap: wrap; }
+.config-flow-header [data-flux-heading] + [data-flux-text] { margin-top: 0.125rem; }
+.config-flow-actions { display: flex; align-items: center; gap: 0.75rem; }
+.config-step-no { display: inline-block; min-width: 1.5rem; color: #71717a; font-variant-numeric: tabular-nums; }
+.config-step-problem { display: block; margin-top: 0.125rem; font-size: 0.8125rem; color: #b45309; white-space: normal; }
+.dark .config-step-problem { color: #fbbf24; }
+.config-step-today { white-space: normal; color: #52525b; }
+.dark .config-step-today { color: #a1a1aa; }
+.config-footnote { font-size: 0.8125rem; }
+.config-list-card > * + * { margin-top: 0.75rem; }
+.config-list-card [data-flux-heading] + [data-flux-text] { margin-top: 0.125rem; }
+.config-list-members { border-top: 1px solid #e4e4e7; }
+.dark .config-list-members { border-color: #3f3f46; }
+.config-list-member { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 0.5rem; border-bottom: 1px solid #e4e4e7; font-size: 0.875rem; }
+.dark .config-list-member { border-color: #3f3f46; }
+.config-list-empty { font-style: italic; }
 .config-box-thumb { flex: none; width: 5.5rem; aspect-ratio: 16 / 10; padding: 0; justify-content: center; align-items: center; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08); }
 .config-key-column { width: 9rem; }
 .config-key-select { width: 6rem; }
@@ -267,6 +289,12 @@ body.sorting, body.sorting .config-handle { cursor: grabbing; }
 .setting-row:last-child { padding-bottom: 0; }
 .setting-row > div > * + * { margin-top: 0.25rem; }
 .tabular { font-variant-numeric: tabular-nums; }
+.away-periods { border-top: 1px solid #e4e4e7; }
+.away-period { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding-block: 0.75rem; border-bottom: 1px solid #e4e4e7; }
+.dark .away-periods, .dark .away-period { border-color: #3f3f46; }
+.away-period > div > * + * { margin-top: 0.25rem; }
+.away-period-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.5rem; }
+.away-note { margin-top: 0.5rem; }
 
 /* Settings page */
 html[data-text-size="small"] { font-size: 87.5%; }  /* 14px base — Flux sizes are rem-based, so everything scales */
@@ -457,6 +485,23 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 .picker-modal { width: 60rem; max-width: calc(100vw - 2rem); }
 .modal-form > * + * { margin-top: 1.5rem; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+/* Edit columns (components/arrange-columns-modal): Shown and More columns side by side, a row per column with its tick box,
+   the shown ones with a drag handle on the left; the fixed first column greyed */
+.arrange-modal { width: 44rem; max-width: calc(100vw - 2rem); }
+/* Labour details > Biodata > Past passports and permits: a table each, wide enough for its six columns */
+.history-modal { width: 52rem; max-width: calc(100vw - 2rem); }
+.arrange-columns { display: grid; gap: 1.25rem; align-items: start; }
+@media (width >= 640px) { .arrange-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.arrange-heading { margin-bottom: 0.5rem; }
+.arrange-row > [data-flux-field] { flex: 1; min-width: 0; }
+.arrange-list { border: 1px solid #e4e4e7; border-radius: 0.5rem; overflow: hidden; }
+.arrange-row { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem; background: white; border-top: 1px solid #f4f4f5; }
+.arrange-list > .arrange-row:first-child, .arrange-list > div:first-child > .arrange-row:first-child { border-top: 0; }
+.arrange-row.is-fixed { background: #fafafa; }
+.arrange-row.is-fixed .config-handle { cursor: default; }
+.dark .arrange-list { border-color: #3f3f46; }
+.dark .arrange-row { background: #18181b; border-top-color: #27272a; }
+.dark .arrange-row.is-fixed { background: #27272a; }
 /* VDR batch stage forms: the stage's fields side by side, then one row per worker */
 .modal-fields { display: grid; gap: 1rem; }
 @media (width >= 640px) { .modal-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -541,6 +586,22 @@ html:has(.menu-page)::-webkit-scrollbar { display: none; }
 /* Contractor detail tabs */
 .tab-panel { padding-top: 1rem; }
 .tab-panel > * + * { margin-top: 1rem; }
+/* A panel pointed out ($pointOut, resources/js/point-out.js): ringed in the theme colour half a rem around its content,
+   held a moment, then faded. Scrolled to clear of the sticky header (3rem). */
+[data-point-out] { scroll-margin-top: 4rem; }
+.tab-panel.is-pointed-out { position: relative; isolation: isolate; }
+.tab-panel.is-pointed-out::before {
+    content: ''; position: absolute; inset: 0.5rem -0.5rem -0.5rem; z-index: -1; border-radius: 1rem; pointer-events: none;
+    animation: point-out 2.6s ease-out forwards;
+}
+@keyframes point-out {
+    0% { box-shadow: 0 0 0 2px transparent, 0 0 0 7px transparent; background-color: transparent; }
+    12%, 55% {
+        box-shadow: 0 0 0 2px var(--color-accent), 0 0 0 7px color-mix(in oklab, var(--color-accent) 22%, transparent);
+        background-color: color-mix(in oklab, var(--color-accent) 7%, transparent);
+    }
+    100% { box-shadow: 0 0 0 2px transparent, 0 0 0 7px transparent; background-color: transparent; }
+}
 /* Approval requests: the ticked-requests callout sticks under the sticky header (3rem, z-index 10) while the list scrolls.
    The page colour around it (on the inner box, so the collapse can close fully) hides rows passing underneath; the
    padding and margins keep its place when not stuck. */
@@ -592,6 +653,16 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .progress-workers .item-row:first-child { border-top: 0; }
 .progress-workers-all { padding-block: 0.5rem; border-bottom: 1px solid rgb(0 0 0 / 0.07); }
 .dark .progress-workers-all { border-bottom-color: rgb(255 255 255 / 0.08); }
+/* Outsource renewal, Record FOMEMA and Request payment pages: the workers a card a contractor, each ticked together;
+   an appeal's amount beside each worker ticked; then the requests SKIM will make */
+.contractor-cards > * + * { margin-top: 1rem; }
+.appeal-amount-cell { width: 11rem; }
+/* What goes beside a name, lighter: how many workers a contractor's card or a request has */
+.beside-name { margin-inline-start: 0.5rem; font-weight: 400; color: #71717a; }
+.dark .beside-name { color: #a1a1aa; }
+.payment-plan { margin-top: 0.5rem; }
+.payment-plan .item-row { padding-block: 0.5rem; align-items: baseline; }
+.payment-plan .item-row:first-child { border-top: 0; }
 /* More than 4 workers: the modal widens and lists them in two columns, so there is less to scroll through */
 .save-view-modal:has(.progress-workers-grid) { width: 56rem; }
 @media (width >= 768px) {
@@ -635,6 +706,9 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .user-position { max-width: 22rem; }
 .user-steps { margin-top: 0.5rem; font-size: 0.875rem; color: #52525b; list-style: disc; padding-left: 1.25rem; }
 .dark .user-steps { color: #a1a1aa; }
+.user-duties { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.5rem 1.5rem; font-size: 0.875rem; }
+.user-duties dt { color: #71717a; }
+.dark .user-duties dt { color: #a1a1aa; }
 .user-copied { margin-top: 0.5rem; }
 .user-until { margin-top: 0.25rem; }
 /* Access overview: who can do what in each module */
@@ -655,6 +729,28 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .application-flyout { width: 34rem; }
 .flyout-divider { margin-block: 1.5rem 1rem; }
 .flyout-table { margin-top: 0.5rem; }
+/* An approval request's flyout (Notifications): Details, Approval chain and Workers in an accordion; the facts two to a row */
+.request-sections { margin-top: 1.5rem; }
+.request-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.875rem 1.25rem; }
+.request-facts > .is-wide { grid-column: 1 / -1; }
+.request-facts [data-flux-heading] { margin-top: 0.125rem; overflow-wrap: anywhere; }
+/* An approval request's chain (x-approval-chain): names joined by arrows, wrapping; the role under each name */
+.chain-links { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 0.625rem; }
+.chain-link { display: flex; align-items: center; gap: 0.625rem; }
+.chain-arrow { color: #a1a1aa; }
+.chain-person { display: flex; flex-direction: column; line-height: 1.3; border-radius: 0.25rem; }
+.chain-name { font-size: 0.875rem; font-weight: 500; color: #27272a; }
+.chain-role { font-size: 0.75rem; color: #71717a; }
+.chain-mark { font-size: 0.75rem; font-style: italic; color: #71717a; }
+.dark .chain-mark { color: #a1a1aa; }
+.dark .chain-name { color: #fff; }
+.dark .chain-role, .dark .chain-arrow { color: #a1a1aa; }
+.chain-link.is-waiting .chain-name, .chain-link.is-waiting .chain-role { color: #b45309; }
+.chain-link.is-upcoming .chain-name, .chain-link.is-withdrawn .chain-name, .chain-link.is-taken_back .chain-name, .chain-link.is-unreached .chain-name { color: #a1a1aa; }
+.chain-link.is-rejected .chain-name, .chain-link.is-rejected .chain-role, .chain-link.is-returned .chain-name, .chain-link.is-returned .chain-role { color: #dc2626; }
+.dark .chain-link.is-waiting .chain-name, .dark .chain-link.is-waiting .chain-role { color: #fbbf24; }
+.dark .chain-link.is-upcoming .chain-name, .dark .chain-link.is-withdrawn .chain-name, .dark .chain-link.is-taken_back .chain-name, .dark .chain-link.is-unreached .chain-name { color: #71717a; }
+.dark .chain-link.is-rejected .chain-name, .dark .chain-link.is-rejected .chain-role, .dark .chain-link.is-returned .chain-name, .dark .chain-link.is-returned .chain-role { color: #f87171; }
 .application-form > * + * { margin-top: 1rem; }
 /* A clearable combobox (flux:select.input clearable) has two buttons at its end, the x and the arrow, but Flux leaves
    room for one: room for both while the x shows, as flux:input gives two (pe-16), so a long name doesn't run under it */
@@ -673,6 +769,14 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .worker-error { margin-top: 0.5rem; }
 .worker-callout { margin-block: 0.75rem; }
 .check-col { width: 2.5rem; }
+/* New receipt's fees: an amount and its SST in a box each, wide enough for 9,999,999.99 */
+.receipt-fees-header { flex-wrap: wrap; }
+.receipt-add-fee { width: 18rem; max-width: 100%; }
+.receipt-fees .receipt-fee { min-width: 16rem; white-space: normal; }
+.receipt-fees .receipt-money { width: 8.5rem; margin-inline-start: auto; }
+.receipt-fees .receipt-money input { text-align: end; font-variant-numeric: tabular-nums; appearance: textfield; }
+.receipt-fees .receipt-money input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.receipt-fees [data-flux-error] { max-width: 12rem; margin-inline-start: auto; white-space: normal; }
 
 /* Contractor details: who the page is about, under the title */
 .identity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; margin-top: 0.375rem; }
@@ -708,6 +812,39 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .letter-sign { margin-top: 2rem; }
 .letter-signs { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
 .letter-sign-line { width: 14rem; height: 3.5rem; border-bottom: 1px solid #71717a; margin-bottom: 0.375rem; }
+.letter-cancelled { padding: 0.375rem 0.625rem; border: 2px solid #dc2626; color: #dc2626; font-weight: 600; }
+/* The Official Receipt / Invoice (letters/receipt), laid out as legacy's */
+.receipt-paper { padding: 14mm 14mm; font-size: 9pt; line-height: 1.4; }
+.receipt-paper p { margin: 0; }
+.receipt-paper .is-end { text-align: end; font-variant-numeric: tabular-nums; }
+.receipt-paper .is-middle { text-align: center; }
+.receipt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.receipt-company { font-size: 12pt; }
+.receipt-customs { margin-inline-start: 0.75rem; }
+.receipt-logo { height: 5rem; width: auto; }
+.receipt-title { display: grid; grid-template-columns: 1fr 9rem; align-items: center; margin-block: 0.75rem 1rem; }
+.receipt-title h1 { margin: 0; text-align: center; font-size: 14pt; font-weight: 700; }
+.receipt-title.is-alone { grid-template-columns: 1fr; }
+.receipt-paper .letter-cancelled { margin-bottom: 1rem; }
+.receipt-to { width: 100%; margin-bottom: 1rem; }
+.receipt-to th, .receipt-to td { padding: 0.125rem 0.5rem 0.125rem 0; text-align: start; vertical-align: top; }
+.receipt-to th { width: 4.5rem; font-weight: 600; white-space: nowrap; }
+.receipt-to td:last-child { width: 10rem; }
+.receipt-rows { width: 100%; border-collapse: collapse; }
+.receipt-rows th, .receipt-rows td { padding: 0.3rem 0.4rem; border: 1px solid #a1a1aa; vertical-align: top; }
+.receipt-rows th { font-weight: 600; text-align: center; white-space: nowrap; }
+.receipt-rows .is-middle { text-wrap: balance; }
+.receipt-rows th:nth-child(3) { width: 31%; }
+.receipt-rows tr { break-inside: avoid; }
+.receipt-remarks { margin-top: 0.5rem; }
+/* The Payment Advice (letters/payment-advice): the same paper, a row a fee */
+.advice-rows th:nth-child(2) { width: 46%; }
+.advice-rows th:nth-child(3) { width: auto; }
+.advice-pay { margin-top: 0.75rem; padding: 0.5rem 0.75rem; border: 1px solid #a1a1aa; }
+.advice-pay ol { margin: 0.25rem 0 0; padding-inline-start: 1.25rem; list-style: decimal; }
+.advice-pay li + li { margin-top: 0.125rem; }
+.receipt-foot { display: flex; justify-content: space-between; gap: 1rem; margin-top: 0.75rem; }
+.receipt-foot p + p { margin-top: 0.75rem; }
 .letter-footnote { margin-top: 2.5rem !important; font-size: 8.5pt; color: #71717a; }
 @media print {
     @page { size: A4; margin: 0; }
@@ -745,6 +882,32 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 /* A field whose value is a list of badges takes a full row; the badges wrap with a gap */
 div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) > *:has(> div > [data-flux-badge]) { grid-column: 1 / -1; }
 div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([data-flux-heading], [data-flux-badge])) > * > div:has(> [data-flux-badge]) { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+/* Worker bank accounts (Biodata): one account per line, bank names in one column so the numbers line up */
+.bank-account-list { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr); gap: 0.25rem 1.5rem; }
+
+/* A radio option with a button beside it (Notify contractor: Email template) */
+.radio-with-action { display: flex; align-items: center; gap: 0.75rem; }
+/* Flux spaces only the group's own radios: the same space below this one */
+.radio-with-action:not(:last-child) { margin-bottom: 0.75rem; }
+
+/* Notify Contractor by Email > Template: the subject over the message; the variables beside them, each with what it is */
+.template-fields > * + * { margin-top: 1rem; }
+.template-variables .item-row { padding-block: 0.5rem; align-items: baseline; }
+.template-variables .item-row > :first-child { flex-shrink: 0; }
+.email-source { width: 12rem; flex-shrink: 0; }
+.template-pickers { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+.heading-with-badge { display: flex; align-items: center; gap: 0.5rem; }
+/* The message's variables in bold, on a layer over the textarea (resources/js/template-editor.js): only they show on it,
+   thickened with a stroke so they keep the textarea's letter widths; one SKIM doesn't know in red */
+.template-editor { position: relative; }
+.template-highlights { position: absolute; pointer-events: none; overflow: hidden; color: transparent; border-style: solid; border-color: transparent; margin: 0; }
+.template-highlights mark { color: var(--color-accent-content); background: color-mix(in oklab, var(--color-accent) 14%, transparent); -webkit-text-stroke: 0.6px currentColor; border-radius: 0.2rem; }
+.template-highlights mark.is-unknown { color: var(--color-red-600); background: color-mix(in oklab, var(--color-red-500) 14%, transparent); }
+.dark .template-highlights mark.is-unknown { color: var(--color-red-400); }
+
+/* PLKS renewal > Upload application documents: each file's name, then its description and who it is for */
+.upload-row > * + * { margin-top: 0.75rem; }
+.upload-row-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
 
 /* Header bell: unread count on the button; the latest notifications in a dropdown */
 .bell { position: relative; display: inline-flex; }
@@ -854,6 +1017,9 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .activity-days { width: 13rem; }
 .activity-fields { margin-top: 0.5rem; }
 .activity-system { color: var(--color-zinc-500); font-style: italic; }
+.activity-mark { margin-inline-start: 0.375rem; }
+.activity-about { margin-top: 0.5rem; }
+.activity-about-link { display: inline-block; margin-top: 0.5rem; font-size: 0.875rem; }
 .activity-what { white-space: normal; min-width: 12rem; max-width: 24rem; }
 .activity-value { white-space: normal; word-break: break-word; }
 
@@ -883,6 +1049,35 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
     .director-row + .director-row .director-remove { margin-top: 0.25rem; }
 }
 .director-none { margin-top: 1rem; }
+
+/* Edit worker: one row per trade and per bank account, as directors on Edit contractor: the row's fields side by side,
+   Remove at the end. From 768px the rows line up like a table, so only the first row shows the labels. */
+.entry-row { display: flex; align-items: flex-start; gap: 0.75rem; margin-top: 1rem; }
+.entry-row + .entry-row { padding-top: 1rem; border-top: 1px dashed var(--color-zinc-200); }
+.dark .entry-row + .entry-row { border-top-color: var(--color-zinc-700); }
+.entry-fields { flex: 1; display: grid; gap: 1rem 1.25rem; grid-template-columns: 1fr; }
+.entry-remove { margin-top: 2.25rem; }
+@media (width >= 768px) {
+    .entry-fields-trade { grid-template-columns: 1.6fr 1fr 1.2fr; }
+    .entry-fields-account { grid-template-columns: 1fr 1.4fr; }
+    .entry-fields-passport { grid-template-columns: 1fr 1fr 1fr; }
+    .entry-fields-permit { grid-template-columns: 1.4fr 1fr; }
+    .entry-row + .entry-row { margin-top: 0.75rem; padding-top: 0; border-top: 0; }
+    .entry-row + .entry-row .entry-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    .entry-row + .entry-row .entry-remove { margin-top: 0.25rem; }
+}
+.entry-none { margin-top: 1rem; }
+/* Edit worker > Passport and permit: a new passport and a new permit are each a row of their own, so both keep their
+   labels; the two buttons sit side by side in the card's header */
+.entry-row.new-entry + .entry-row.new-entry { margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed var(--color-zinc-200); }
+.dark .entry-row.new-entry + .entry-row.new-entry { border-top-color: var(--color-zinc-700); }
+.entry-row.new-entry .entry-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; white-space: normal; }
+.entry-row.new-entry .entry-remove { margin-top: 2.25rem; }
+.card-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+/* Upload documents > Passport and permit: each no. changed, then a new one's details below its choice */
+.number-choice > * + * { margin-top: 1rem; }
+.number-choice + .number-choice { padding-top: 1rem; border-top: 1px dashed var(--color-zinc-200); }
+.dark .number-choice + .number-choice { border-top-color: var(--color-zinc-700); }
 
 /* Report (livewire/reports/index): across the top, laid out as Configuration (the user's change), the modules on the
    left and the reports of the one picked on the right, by code; below, the report picked, as the report viewer the

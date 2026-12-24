@@ -2,26 +2,25 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Local Transfer'],
-        ['label' => 'All local transfers', 'href' => route('local-transfers.index')],
-        ['label' => 'Transfer details'],
+        ['label' => 'All Local Transfers', 'href' => route('local-transfers.index')],
+        ['label' => 'Transfer Details'],
     ]" />
 
     @php
         $request = $transfer->approvalRequest;
         $from = $transfer->fromContractor;
         $to = $transfer->toContractor;
-        $requester = $transfer->requestedBy?->name ?? $request?->requester?->name;
-        $myStep = $transfer->canActOnStep(auth()->user());
-        $houRejected = $transfer->hou_outcome === 'rejected';
+        $requester = $transfer->requested_by_name ?? $transfer->requestedBy?->name ?? $request?->requesterName();
         $canMarkDone = $transfer->canMarkDone(auth()->user());
-        // View only in Local Transfer (Super Admin > Users): no cancelling, contract or handover
+        // View only in Local Transfer (Super Admin > Users): no editing, cancelling, contract or handover
         $editsTransfers = auth()->user()->can('edit-module', 'local-transfer');
+        $canTakeBack = $editsTransfers && $request?->canBeTakenBackBy(auth()->user());
     @endphp
 
     {{-- Header --}}
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Transfer details</flux:heading>
+            <flux:heading size="xl" level="1">Transfer Details</flux:heading>
             {{-- Which transfer this is: visible on every tab --}}
             <div class="identity-line">
                 <flux:text variant="strong">{{ $transfer->reference_no }}</flux:text>
@@ -48,9 +47,11 @@
             @if ($editsTransfers && $transfer->canCancel())
                 <flux:button wire:click="startCancel">Cancel transfer</flux:button>
             @endif
-            @if ($myStep)
-                <flux:button wire:click="startReject">Reject</flux:button>
-                <flux:button variant="primary" wire:click="startVerify">Verify</flux:button>
+            @if ($canTakeBack)
+                <flux:button wire:click="startTakeBack">Take back to draft</flux:button>
+            @endif
+            @if ($editsTransfers && $transfer->isDraft())
+                <flux:button variant="primary" :href="route('local-transfers.edit', $transfer)" wire:navigate>Edit</flux:button>
             @endif
             @if ($transfer->hasContract())
                 <flux:button :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
@@ -75,12 +76,11 @@
     {{-- Key figures: how far the transfer has gone --}}
     @php
         [$decision, $decisionNote] = match (true) {
-            $transfer->isWaitingForHou() => ['HOU Operation', 'Waiting for them to verify it'],
-            $houRejected => ['Rejected', $transfer->hou_at->format('d M Y').' by '.$transfer->hou_by.', HOU Operation'],
-            $request?->status === 'pending' => ['The CEO', ($transfer->hou_by ? 'Verified by '.$transfer->hou_by : 'Sent').' '.$request->requested_at->format('d M Y')],
-            in_array($request?->status, ['approved', 'rejected'], true) => [$request->statusLabel(), $request->decided_at->format('d M Y').' by '.($request->decider?->name ?? 'the CEO')],
+            $request?->currentStep() !== null => [$request->currentStep()->waitingLabel(), 'Sent '.$request->requested_at->format('d M Y')],
+            in_array($request?->status, ['approved', 'rejected'], true) => [$request->statusLabel(), $request->decided_at->format('d M Y').' by '.$request->deciderLabel()],
+            in_array($request?->status, ['returned', 'taken_back'], true) => [$transfer->isDraft() ? 'Draft' : $request->statusLabel(), $request->statusLabel().' '.$request->decided_at->format('d M Y').' by '.$request->deciderLabel()],
             $request?->status === 'withdrawn' => ['Withdrawn', 'When the transfer was cancelled'],
-            $transfer->status === 'cancelled' => ['—', 'Cancelled before it was verified'],
+            $transfer->isDraft() => ['Draft', 'Not sent for approval yet'],
             default => ['—', 'No request on record'],
         };
         [$moved, $movedNote] = match ($transfer->status) {
@@ -88,7 +88,8 @@
             'cancelled' => ['Not moved', 'Cancelled '.$transfer->cancelled_at->format('d M Y')],
             'rejected' => ['Not moved', 'Rejected'],
             'approved' => ['Not yet', 'Ready for handover'],
-            default => ['Not yet', 'Waiting for approval'],
+            'draft' => ['Not yet', 'Still a draft'],
+            default => ['Not yet', 'Pending approval'],
         };
     @endphp
     {{-- Outsource: the last stat is when the workers are due back to CLAB --}}
@@ -103,21 +104,21 @@
                 $transfer->status === 'completed' => [$contractEnd?->format('d M Y') ?? '—', 'Workers no longer on the contract'],
                 $transfer->status === 'approved' && $transfer->hasContract() => [$contractEnd->format('d M Y'), 'If handed over on '.$transfer->contract_starts_at->format('d M Y')],
                 $transfer->status === 'approved' => ['—', 'Generate the contract first'],
-                $transfer->status === 'requested' => ['—', 'Usually a year from the handover'],
+                in_array($transfer->status, ['draft', 'requested'], true) => ['—', 'Usually a year from the handover'],
                 default => ['—', 'No contract'],
             };
         }
     @endphp
     <flux:card class="stat-strip">
         <x-stat :label="$transfer->workerTypeLabel().' workers'" icon="users" color="blue" :value="$transfer->workers_count">
-            {{ match ($transfer->status) { 'completed' => $transfer->isReturn() ? 'Now held by CLAB' : 'Now with the receiving contractor', 'requested', 'approved' => 'Still with the sending contractor', default => 'Stayed with the sending contractor' } }}
+            {{ match ($transfer->status) { 'completed' => $transfer->isReturn() ? 'Now held by CLAB' : 'Now with the receiving contractor', 'draft', 'requested', 'approved' => 'Still with the sending contractor', default => 'Stayed with the sending contractor' } }}
         </x-stat>
 
         <x-stat label="Submitted" icon="send" color="amber" :value="$transfer->submitted_at->format('d M Y')">
             {{ $requester ? 'By '.$requester : 'Requester not on record' }}
         </x-stat>
 
-        <x-stat :label="$transfer->status === 'requested' ? 'Waiting for' : 'Approval'" icon="clipboard-check" color="teal" :value="$decision">
+        <x-stat label="Approval" icon="clipboard-check" color="teal" :value="$decision">
             {{ $decisionNote }}
         </x-stat>
 
@@ -136,39 +137,6 @@
                         <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
                     </x-slot>
                 </flux:callout>
-            </div>
-        @elseif ($transfer->isWaitingForHou())
-            {{-- HOU Operation's step, then the CEO's --}}
-            @php $holders = \App\Models\User::inPosition('hou_operation', \App\Models\LocalTransfer::MODULE)->orderBy('name')->pluck('name'); @endphp
-            <div @class(['approval-callout', 'is-info' => ! $myStep])>
-                <flux:callout :color="$myStep ? 'sky' : 'amber'" :icon="$myStep ? 'user-check' : 'clock'"
-                    :heading="($myStep ? 'Your step: ' : 'Waiting for HOU Operation: ').'verify the transfer (step 1 of 2)'">
-                    <flux:callout.text>
-                        @if ($myStep)
-                            Check the contractors and the workers, then verify it.
-                            <x-info about="your step">
-                                <p>The CEO approves it next.</p>
-                                <p>If something is wrong, reject it with the reason.</p>
-                            </x-info>
-                        @elseif ($holders->isNotEmpty())
-                            {{ $holders->join(', ', ' or ') }} can do this step.
-                            <x-info about="this step">
-                                <p>They have been notified. The CEO approves it next.</p>
-                            </x-info>
-                        @else
-                            No one holds the HOU Operation approval step yet.
-                            <x-info about="this step">
-                                <p>A Super Admin can do it, or give the approval step to someone in Super Admin > Users.</p>
-                                <p>The CEO approves it next.</p>
-                            </x-info>
-                        @endif
-                    </flux:callout.text>
-                </flux:callout>
-            </div>
-        @elseif ($houRejected)
-            <div class="approval-callout is-info">
-                <flux:callout color="red" icon="circle-x" :heading="'Rejected by '.$transfer->hou_by.' (HOU Operation) on '.$transfer->hou_at->format('d M Y')"
-                    :text="'Reason: '.$transfer->hou_note" />
             </div>
         @elseif ($transfer->status !== 'completed')
             <x-approval-callout :request="$request" :next="$transfer->status === 'approved'" closable />
@@ -196,7 +164,13 @@
             <flux:tab name="contractors">Contractors</flux:tab>
             <flux:tab name="workers">Workers</flux:tab>
             <flux:tab name="approval">Approval</flux:tab>
-            <flux:tab name="activity">Activity</flux:tab>
+            <flux:tab name="documents">Documents</flux:tab>
+            <flux:tab name="log">
+                Tracking Log
+                @if ($open = $transfer->logs->filter->isOpen()->count())
+                    <flux:badge size="sm" color="amber" class="tab-count">{{ $open }}</flux:badge>
+                @endif
+            </flux:tab>
         </flux:tabs>
 
         {{-- The two contractors, then the transfer itself --}}
@@ -259,12 +233,12 @@
                         <flux:text>Requested by</flux:text>
                         <flux:heading>{{ $requester ?? '—' }}</flux:heading>
                     </div>
-                    @if ($transfer->hou_outcome)
-                        <div>
-                            <flux:text>{{ $houRejected ? 'Rejected by HOU Operation' : 'Verified by HOU Operation' }}</flux:text>
-                            <flux:heading>{{ $transfer->hou_by }}, {{ $transfer->hou_at->format('d M Y') }}{{ $transfer->hou_note ? ' · '.$transfer->hou_note : '' }}</flux:heading>
+                    @foreach ($request?->steps->filter->isDecided() ?? [] as $step)
+                        <div wire:key="decided-{{ $step->id }}">
+                            <flux:text>{{ $step->decisionLabel() }}</flux:text>
+                            <flux:heading>{{ $step->deciderLabel() ?? '—' }}, {{ $step->decided_at?->format('d M Y') }}{{ $step->note ? ' · '.$step->note : '' }}</flux:heading>
                         </div>
-                    @endif
+                    @endforeach
                     <div>
                         <flux:text>Worker type</flux:text>
                         <flux:heading>{{ $transfer->workerTypeLabel() }} · {{ match (true) { $transfer->isReturn() => 'returned to CLAB', $transfer->needsContract() => $transfer->contractPeriodLabel().' contract', default => 'moved for good' } }}</flux:heading>
@@ -283,12 +257,6 @@
                         <flux:text>Reason</flux:text>
                         <flux:heading>{{ $transfer->reason ?? '—' }}</flux:heading>
                     </div>
-                    @if ($request?->decision_note)
-                        <div>
-                            <flux:text>Note from the CEO</flux:text>
-                            <flux:heading>{{ $request->decision_note }}</flux:heading>
-                        </div>
-                    @endif
                     @if ($transfer->status === 'cancelled')
                         <div>
                             <flux:text>Why it was cancelled</flux:text>
@@ -301,128 +269,27 @@
 
         {{-- The workers in the transfer, and where each one is now --}}
         <flux:tab.panel name="workers" class="tab-panel">
-            <flux:card size="sm" class="table-card">
-                <div class="card-header">
-                    <div>
-                        <flux:heading>Workers</flux:heading>
-                        <flux:text class="card-header-text">
-                            @switch ($transfer->status)
-                                @case('completed')
-                                    {{ $transfer->workersLabel() }} moved on {{ $transfer->completed_at->format('d M Y') }}.
-                                    @break
-                                @case('requested')
-                                @case('approved')
-                                    {{ $transfer->workersLabel() }} in this transfer. Each one's employment changes at handover.
-                                    @break
-                                @default
-                                    {{ $transfer->workersLabel() }} in this transfer. They stayed where they were.
-                            @endswitch
-                        </flux:text>
-                    </div>
-                </div>
-
-                <flux:table bleed container:class="directors-table" class="table-compact">
-                    <flux:table.columns>
-                        <flux:table.column>Worker</flux:table.column>
-                        <flux:table.column>Passport no.</flux:table.column>
-                        <flux:table.column>Nationality</flux:table.column>
-                        <flux:table.column>Permit expiry</flux:table.column>
-                        <flux:table.column>Status</flux:table.column>
-                        <flux:table.column>Now with</flux:table.column>
-                    </flux:table.columns>
-
-                    <flux:table.rows>
-                        @forelse ($transfer->workers as $worker)
-                            @php $tone = \App\Models\Contractor::expiryTone($worker->permit_expires_at); @endphp
-                            <flux:table.row :key="'w-'.$worker->id" class="hover-row">
-                                <flux:table.cell variant="strong">
-                                    <flux:link :href="route('labour.workers.show', $worker)" variant="ghost" wire:navigate>{{ $worker->name }}</flux:link>
-                                </flux:table.cell>
-                                <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
-                                <flux:table.cell>{{ $worker->nationality }}</flux:table.cell>
-                                <flux:table.cell>
-                                    <span @class(['expiry-'.$tone => $tone])>{{ $worker->permit_expires_at?->format('d M Y') ?? '—' }}</span>
-                                </flux:table.cell>
-                                <flux:table.cell>
-                                    <flux:badge size="sm" :color="$worker->statusColor()" inset="top bottom">{{ $worker->statusLabel() }}</flux:badge>
-                                </flux:table.cell>
-                                <flux:table.cell>{{ $worker->contractor?->name ?? '—' }}</flux:table.cell>
-                            </flux:table.row>
-                        @empty
-                            <flux:table.row>
-                                <flux:table.cell colspan="6">
-                                    <div class="table-empty">
-                                        <flux:heading>No workers on record</flux:heading>
-                                        <flux:text>The workers in this transfer will appear here.</flux:text>
-                                    </div>
-                                </flux:table.cell>
-                            </flux:table.row>
-                        @endforelse
-                    </flux:table.rows>
-                </flux:table>
-            </flux:card>
+            @include('livewire.local-transfers.partials.workers-table')
         </flux:tab.panel>
 
-        {{-- The approval chain: HOU Operation, then the CEO, as on VDR and Renewal --}}
+        {{-- Each round it was sent in, with its steps. Read only: a step is decided in Notifications --}}
         <flux:tab.panel name="approval" class="tab-panel">
-            <flux:card size="sm" class="table-card">
-                <div class="card-header">
-                    <div>
-                        <flux:heading>Approval</flux:heading>
-                        <flux:text class="card-header-text">The steps are done in this order; either step can reject the transfer, which ends it.</flux:text>
-                    </div>
-                </div>
-
-                <flux:table bleed container:class="directors-table" class="table-compact">
-                    <flux:table.columns>
-                        <flux:table.column>Step</flux:table.column>
-                        <flux:table.column>Status</flux:table.column>
-                        <flux:table.column>Processed by</flux:table.column>
-                        <flux:table.column>Date</flux:table.column>
-                        <flux:table.column>Comment</flux:table.column>
-                    </flux:table.columns>
-
-                    <flux:table.rows>
-                        @foreach ($transfer->approvalRows() as $key => $row)
-                            <flux:table.row :key="'step-'.$key">
-                                <flux:table.cell variant="strong">{{ $loop->iteration }}. {{ $row['label'] }}</flux:table.cell>
-                                <flux:table.cell>
-                                    <flux:badge size="sm" :color="$row['color']" inset="top bottom">{{ $row['status'] }}</flux:badge>
-                                </flux:table.cell>
-                                <flux:table.cell>{{ $row['by'] ?? '—' }}</flux:table.cell>
-                                <flux:table.cell class="tabular">{{ $row['at']?->format('d M Y, g:i a') ?? '—' }}</flux:table.cell>
-                                <flux:table.cell class="cell-wrap">{{ $row['comment'] ?? '—' }}</flux:table.cell>
-                            </flux:table.row>
-                        @endforeach
-                    </flux:table.rows>
-                </flux:table>
-            </flux:card>
+            <x-approval-rounds :requests="$transfer->approvalRequests" what="transfer" />
         </flux:tab.panel>
 
-        {{-- What has happened to the transfer, newest first --}}
-        <flux:tab.panel name="activity" class="tab-panel">
-            <flux:card size="sm">
-                <flux:heading>Activity</flux:heading>
-                <flux:text class="card-header-text">The request, HOU Operation's check, the CEO's decision, and the handover or cancellation.</flux:text>
-
-                <flux:timeline align="start" class="activity-full">
-                    @foreach (array_reverse($transfer->activity()) as $event)
-                        <flux:timeline.item>
-                            <flux:timeline.indicator :color="$event['type'] === 'rejected' ? 'red' : null">
-                                <flux:icon :name="$event['icon']" variant="micro" />
-                            </flux:timeline.indicator>
-                            <flux:timeline.content>
-                                <flux:heading>{{ $event['label'] }}{{ $event['by'] ? ' by '.$event['by'] : '' }}</flux:heading>
-                                @if ($event['text'])
-                                    <flux:text>{{ $event['text'] }}</flux:text>
-                                @endif
-                                <flux:text size="sm" class="activity-date tabular">{{ $event['at']->format($event['timed'] ? 'd M Y, g:i a' : 'd M Y') }}</flux:text>
-                            </flux:timeline.content>
-                        </flux:timeline.item>
-                    @endforeach
-                </flux:timeline>
-            </flux:card>
+        {{-- Files kept on the transfer, as on VDR --}}
+        <flux:tab.panel name="documents" class="tab-panel">
+            @include('livewire.vdr.partials.documents', [
+                'documents' => $transfer->documents, 'what' => 'transfer', 'module' => 'local-transfer', 'locked' => $transfer->isDone(),
+                'about' => "Documents for this transfer: letters from the contractors, the signed contract and the like.",
+            ])
         </flux:tab.panel>
+
+        {{-- What has happened, as on VDR: the transfer's steps, the staff's notes to follow up, and each document uploaded or deleted --}}
+        <flux:tab.panel name="log" class="tab-panel">
+            @include('livewire.vdr.partials.tracking-log', ['logs' => $transfer->trackingLog(), 'what' => 'transfer', 'module' => 'local-transfer', 'locked' => $transfer->isDone()])
+        </flux:tab.panel>
+
     </flux:tab.group>
 
     {{-- Handover: move the workers --}}
@@ -502,42 +369,26 @@
         @endif
     </flux:modal>
 
-    {{-- HOU Operation's step: verify, then the CEO approves --}}
-    <flux:modal name="transfer-verify" class="save-view-modal">
-        @if ($myStep)
-            <form wire:submit="verify" class="modal-form">
+    {{-- Whoever sent it takes it back, to change it --}}
+    <flux:modal name="transfer-take-back" class="save-view-modal">
+        @if ($canTakeBack)
+            @php $doneSteps = $request->steps->filter->isDecided()->pluck('name'); @endphp
+            <form wire:submit="takeBack" class="modal-form">
                 <div>
-                    <flux:heading size="lg">Verify transfer {{ $transfer->reference_no }}</flux:heading>
-                    <flux:text class="card-header-text">Then it goes to the CEO for approval.</flux:text>
+                    <flux:heading size="lg">Take back transfer {{ $transfer->reference_no }}?</flux:heading>
+                    <flux:text class="card-header-text">
+                        It becomes a draft, so you can edit it and send it for approval again. No one else can put its workers in another transfer meanwhile.
+                        @if ($doneSteps->isNotEmpty())
+                            It then starts again from the first step, so {{ $doneSteps->join(', ', ' and ') }} {{ $doneSteps->count() === 1 ? 'is' : 'are' }} done again.
+                        @endif
+                    </flux:text>
                 </div>
-
-                <flux:textarea wire:model="stepComment" label="Comment" badge="Optional" rows="2" placeholder="e.g. Quota and workers checked." />
 
                 <div class="modal-actions">
                     <flux:modal.close>
-                        <flux:button variant="filled">Cancel</flux:button>
+                        <flux:button variant="filled">Keep waiting</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary">Verify</flux:button>
-                </div>
-            </form>
-        @endif
-    </flux:modal>
-
-    <flux:modal name="transfer-reject" class="save-view-modal">
-        @if ($myStep)
-            <form wire:submit="reject" class="modal-form">
-                <div>
-                    <flux:heading size="lg">Reject transfer {{ $transfer->reference_no }}?</flux:heading>
-                    <flux:text class="card-header-text">It ends here and the workers stay where they are. {{ $requester ?? 'Whoever requested it' }} is told why.</flux:text>
-                </div>
-
-                <flux:textarea wire:model="rejectReason" label="Reason" rows="2" placeholder="e.g. The receiving contractor has no quota for these workers." />
-
-                <div class="modal-actions">
-                    <flux:modal.close>
-                        <flux:button variant="filled">Cancel</flux:button>
-                    </flux:modal.close>
-                    <flux:button type="submit" variant="danger">Reject transfer</flux:button>
+                    <flux:button type="submit" variant="primary">Take back</flux:button>
                 </div>
             </form>
         @endif
@@ -550,7 +401,7 @@
                 <div>
                     <flux:heading size="lg">Cancel transfer {{ $transfer->reference_no }}?</flux:heading>
                     <flux:text class="card-header-text">
-                        {{ $request?->status === 'pending' ? "The request for the CEO's approval is withdrawn, and the workers stay where they are." : 'The workers stay where they are.' }}
+                        {{ $transfer->status === 'requested' ? 'The request for approval is withdrawn, and the workers stay where they are.' : 'The workers stay where they are.' }}
                     </flux:text>
                 </div>
 

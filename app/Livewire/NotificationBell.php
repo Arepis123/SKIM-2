@@ -8,7 +8,8 @@ use Livewire\Attributes\On;
 use Livewire\Component;
 
 /**
- * The bell in the top header: a count of unread notifications, and the latest few in a dropdown.
+ * The bell in the top header: a count of unread notifications, and the latest few in a dropdown. Not the CEO's, who
+ * have Approval requests in the menu instead (ApprovalRequestsMenuItem).
  * Opening one marks it read and shows it in full on the Notifications page. Checks again every 30 s.
  */
 class NotificationBell extends Component
@@ -27,13 +28,11 @@ class NotificationBell extends Component
         return auth()->user()->notifications()->latest()->limit(self::LATEST)->get();
     }
 
-    /** Requests waiting for the CEO (shown to those ranked CEO, who decide them). */
+    /** Requests waiting for the user's decision, as the approver of the step they wait at. */
     #[Computed]
     public function pendingApprovals(): int
     {
-        return auth()->user()->isCeo()
-            ? ApprovalRequest::where('status', 'pending')->where('requested_by', '!=', auth()->id())->count()
-            : 0;
+        return ApprovalRequest::waitingForDecisionBy(auth()->user())->count();
     }
 
     /** The Notifications page read or decided something. */

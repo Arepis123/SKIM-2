@@ -61,6 +61,6 @@ class AddWorkers extends Component
     {
         return view('livewire.vdr.batches.add-workers')
             ->layout($this->batchLayout())
-            ->title('Add workers · Batch '.$this->batch->batch_no);
+            ->title('Add Workers · Batch '.$this->batch->batch_no);
     }
 }

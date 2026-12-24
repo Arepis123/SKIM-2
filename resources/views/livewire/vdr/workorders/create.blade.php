@@ -5,11 +5,11 @@
     <x-breadcrumbs :items="[
         ['label' => 'VDR'],
         ['label' => 'All VDRs', 'href' => $backUrl],
-        ['label' => 'New workorder'],
+        ['label' => 'New Workorder'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New workorder</flux:heading>
+        <flux:heading size="xl" level="1">New Workorder</flux:heading>
         <flux:subheading>Open a contractor's file for new foreign workers. Its batches can't apply for more workers than the quota approves.</flux:subheading>
     </div>
 

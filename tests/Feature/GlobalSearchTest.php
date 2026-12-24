@@ -78,6 +78,11 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(['Hari Magar', 'Ram Bahadur Rai'], array_column($this->search($this->staff(), 'L91036')[0]['items'], 'title'));
         $old = $this->search($this->staff(), 'Z1111111')[0]['items'][0];
         $this->assertSame(['Bishnu Tamang', 'Old passport'], [$old['title'], $old['note']]);
+        // A passport before that, kept among the past passports, finds them too, ranked with the old passport no.
+        $moved->pastPassports()->create(['passport_no' => 'Z0000001']);
+        $past = $this->search($this->staff(), 'z0000001')[0]['items'];
+        $this->assertSame([['Bishnu Tamang', 'Old passport', 1]], array_map(fn (array $item) => [$item['title'], $item['note'], $item['rank']], $past));
+        $this->assertSame(['Bishnu Tamang'], array_column($this->search($this->staff(), 'Z000000')[0]['items'], 'title'));
         $this->assertSame('Bishnu Tamang', $this->search($this->staff(), $moved->permit_no)[0]['items'][0]['title']);
 
         Livewire::actingAs($this->staff())->test(GlobalSearch::class)->set('query', 'L9103663')
@@ -163,23 +168,24 @@ class GlobalSearchTest extends TestCase
         $titles = fn (array $groups, string $key) => array_column(collect($groups)->firstWhere('key', $key)['items'] ?? [], 'title');
 
         $staff = $this->search($this->staff(), 'leave');
-        $this->assertSame(['Leave application'], $titles($staff, 'menus'));
+        $this->assertSame(['Leave Application'], $titles($staff, 'menus'));
         $this->assertSame(['New leave application'], $titles($staff, 'actions'));
         $this->assertSame(['Change Status', 'Change Status'], $titles($this->search($this->staff(), 'change status'), 'menus'));
 
         $management = $this->search($this->management(), 'a');
-        $this->assertNotContains('All labours', $titles($management, 'menus'));
-        $this->assertContains('Approval requests', $titles($management, 'menus'));
+        $this->assertNotContains('All Labours', $titles($management, 'menus'));
+        $this->assertContains('Approval Requests', $titles($management, 'menus'));
+        $this->assertContains('My Requests', $titles($this->search($this->staff(), 'requests'), 'menus'));
         $this->assertNull(collect($management)->firstWhere('key', 'actions'));
         $this->assertSame(['Dashboard'], $titles($this->search($this->management(), 'dash'), 'menus'));
 
         // With Labour ticked, Management have its menus and actions too.
         $labour = $this->search($this->management(['labour']), 'leave');
-        $this->assertSame(['Leave application'], $titles($labour, 'menus'));
+        $this->assertSame(['Leave Application'], $titles($labour, 'menus'));
         $this->assertSame(['New leave application'], $titles($labour, 'actions'));
     }
 
-    public function test_management_find_labours_contractors_and_approval_requests(): void
+    public function test_the_ceo_and_whoever_has_a_hand_in_an_approval_request_find_it(): void
     {
         $c = $this->contractor('Mega Bina Sdn. Bhd.', 'CLAB004899');
         $worker = $this->worker($c, 'Ram Bahadur Rai', 'L9103663');
@@ -188,15 +194,18 @@ class GlobalSearchTest extends TestCase
             'return_by' => today()->addDays(30), 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
         ]);
         $leave->assignReferenceNo();
-        $request = ApprovalRequest::submit($leave, $this->staff());
-        $hamid = $this->management(['labour']);
+        $aida = $this->staff();
+        $request = ApprovalRequest::send($leave, $aida);
+        $hamid = User::factory()->ceo()->create(['modules' => ['labour']]);
 
         $groups = collect($this->search($hamid, 'Ram Bahadur'))->keyBy('key');
         $this->assertSame(route('labour.workers.show', $worker), $groups['labours']['items'][0]['url']);
         $this->assertSame(route('notifications', ['tab' => 'approvals', 'request' => $request->id]), $groups['requests']['items'][0]['url']);
+        $this->assertSame(['Pending', 'amber'], $groups['requests']['items'][0]['badge']);
 
-        // Without Labour, the request alone.
-        $this->assertSame(['requests'], collect($this->search($this->management(), 'Ram Bahadur'))->pluck('key')->all());
+        // Whoever asked finds it too, with where it waits; Management with no hand in it don't.
+        $this->assertSame(['Pending CEO', 'amber'], collect($this->search($aida, 'Ram Bahadur'))->keyBy('key')['requests']['items'][0]['badge']);
+        $this->assertSame([], collect($this->search($this->management(), 'Ram Bahadur'))->pluck('key')->all());
 
         // The link opens the request on the approval list.
         Livewire::withQueryParams(['request' => $request->id])->actingAs($hamid)->test(Notifications::class)

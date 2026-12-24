@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\ActivityLog;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -53,6 +54,28 @@ class AccountSwitchTest extends TestCase
 
         $this->post(route('accounts.switch', $this->redzuan))->assertRedirect(route('home')); // staff land on Home
         $this->assertAuthenticatedAs($this->redzuan);
+    }
+
+    public function test_a_switch_is_logged_as_the_account_switched_from(): void
+    {
+        $this->actingAs($this->redzuan)->post(route('accounts.switch', $this->management));
+
+        $log = ActivityLog::where('action', 'switched')->sole();
+        $this->assertSame(
+            [$this->redzuan->id, $this->management->id, 'Switched to Management (management@example.com)'],
+            [$log->user_id, $log->subject_id, $log->description],
+        );
+    }
+
+    public function test_there_is_no_switching_where_the_switcher_is_turned_off(): void
+    {
+        config(['prototype.switcher' => false]);
+
+        $this->actingAs($this->redzuan)->get('/home')->assertOk()->assertDontSee('Switch account');
+
+        $this->post(route('accounts.switch', $this->management))->assertNotFound();
+        $this->assertAuthenticatedAs($this->redzuan);
+        $this->assertSame(0, ActivityLog::where('action', 'switched')->count());
     }
 
     public function test_cannot_switch_to_an_unlinked_account(): void

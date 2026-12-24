@@ -106,7 +106,7 @@ trait KeepsVdrDocuments
         });
 
         $this->resetFiles();
-        Flux::modal('vdr-documents-upload')->close();
+        Flux::modal('documents-upload')->close();
         Flux::toast(variant: 'success', text: count($names).' '.str('document')->plural(count($names)).' uploaded.');
     }
 
@@ -125,7 +125,7 @@ trait KeepsVdrDocuments
     {
         $this->refuseIfDocumentsLocked();
         $this->deletingDocumentId = $this->ownDocuments()->findOrFail($id)->id;
-        Flux::modal('vdr-documents-delete')->show();
+        Flux::modal('documents-delete')->show();
     }
 
     public function deleteDocument(): void
@@ -139,7 +139,7 @@ trait KeepsVdrDocuments
         VdrLog::event($this->documentOwner(), "Document deleted: {$document->file_name}.", auth()->user()->name);
 
         $this->reset('deletingDocumentId');
-        Flux::modal('vdr-documents-delete')->close();
+        Flux::modal('documents-delete')->close();
         Flux::toast(text: "{$document->file_name} deleted.");
     }
 

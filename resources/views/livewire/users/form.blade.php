@@ -8,11 +8,11 @@
     <x-breadcrumbs :items="[
         ['label' => 'Super Admin'],
         ['label' => 'Users', 'href' => route('users.index')],
-        ['label' => $editing ? $editing->name : 'Add user'],
+        ['label' => $editing ? $editing->name : 'Add User'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">{{ $editing ? 'Edit '.$editing->name : 'Add user' }}</flux:heading>
+        <flux:heading size="xl" level="1">{{ $editing ? 'Edit '.$editing->name : 'Add User' }}</flux:heading>
         <flux:subheading>
             @if (! $editing)
                 They are emailed a link to set their password, and can sign in once they have.
@@ -32,7 +32,7 @@
             <div class="form-grid card-form">
                 <flux:input wire:model="name" label="Full name" maxlength="100" />
                 <flux:input wire:model="email" type="email" label="Email" maxlength="255" description:trailing="They sign in with it, and the link is sent to it." />
-                <flux:select wire:model="rank" variant="listbox" label="Position" placeholder="Choose a position" clearable description:trailing="Their position in CLAB. Those whose position is CEO decide approval requests; otherwise it doesn't change what they can do.">
+                <flux:select wire:model="rank" variant="listbox" label="Position" placeholder="Choose a position" clearable description:trailing="Their position in CLAB. The CEO, one only, decides approval requests, and only a General Manager can stand in for them; otherwise it doesn't change what they can do.">
                     @foreach (\App\Models\User::RANKS as $key => $label)
                         <flux:select.option :value="$key">{{ $label }}</flux:select.option>
                     @endforeach
@@ -50,7 +50,7 @@
                 @elseif ($this->copySources->isNotEmpty())
                     <div>
                         <flux:select wire:model.live="copyFrom" variant="listbox" searchable label="Copy access from" placeholder="Pick a colleague" class="user-position"
-                            description="Fills in their role, modules, view only and approval step below, to check before saving. Not their position.">
+                            description="Fills in their role, modules and view only below, to check before saving. Not their position or the steps they approve.">
                             @foreach ($this->copySources as $colleague)
                                 <flux:select.option :value="$colleague->id" wire:key="copy-{{ $colleague->id }}">{{ $colleague->name }}</flux:select.option>
                             @endforeach
@@ -92,25 +92,29 @@
                             <flux:error name="viewOnly.*" />
                         </flux:field>
                     @endif
+                @endif
 
-                    @if ($this->hasApprovalModule())
-                        <div>
-                            <flux:select wire:model.live="position" variant="listbox" label="Approval step" placeholder="None" clearable class="user-position"
-                                description="Their step in the Local Transfer, VDR and Renewal approvals, for the modules ticked and not view only: SKIM sends them what is waiting for it. The CEO's step is for those whose position is CEO.">
-                                @foreach (\App\Models\User::POSITIONS as $key => $label)
-                                    <flux:select.option :value="$key">{{ $label }}</flux:select.option>
-                                @endforeach
-                            </flux:select>
-
-                            @if ($steps = $this->stepsInChains())
-                                <ul class="user-steps">
-                                    @foreach ($steps as $line)
-                                        <li wire:key="step-{{ $loop->index }}">{{ $line }}</li>
+                {{-- Configuration > Approvals, about them: read here, set there --}}
+                @if ($duties = $this->duties())
+                    <flux:field>
+                        <flux:label>Approvals and status lists</flux:label>
+                        <flux:description>
+                            Set in Super Admin > Configuration:
+                            <flux:link :href="route('configuration', 'approval-steps')" wire:navigate>Approval Steps</flux:link>,
+                            <flux:link :href="route('configuration', 'status-lists')" wire:navigate>Status Lists</flux:link> and
+                            <flux:link :href="route('configuration', 'stand-ins')" wire:navigate>Stand-Ins</flux:link>
+                        </flux:description>
+                        <dl class="user-duties">
+                            @foreach ($duties as $label => $lines)
+                                <dt>{{ $label }}</dt>
+                                <dd>
+                                    @foreach ($lines as $line)
+                                        <div>{{ $line }}</div>
                                     @endforeach
-                                </ul>
-                            @endif
-                        </div>
-                    @endif
+                                </dd>
+                            @endforeach
+                        </dl>
+                    </flux:field>
                 @endif
 
                 <flux:date-picker wire:model="accessUntil" label="Access until" placeholder="No end" clearable :min="today()->toDateString()" :disabled="$isSelf" class="user-position"
@@ -123,6 +127,44 @@
             <flux:button type="submit" variant="primary">{{ $editing ? 'Save' : 'Add user and email the link' }}</flux:button>
         </div>
     </form>
+
+    {{-- Save asks first when it takes away a step they approve, a status they tick, or someone they stand in for --}}
+    <flux:modal name="losing-steps" class="save-view-modal" wire:close="stopAsking">
+        @if ($asking && $editing)
+            @php
+                ['now' => $now, 'later' => $later] = $this->losing;
+                $kinds = [
+                    'approves' => ['They no longer approve', 'Only Super Admins can decide what reaches it until you pick someone else in Configuration > Approval Steps.'],
+                    'standsIn' => ['They can no longer stand in for', 'Name someone else: end the period in Configuration > Stand-Ins, and add a new one.'],
+                    'ticks' => ['They can no longer tick', null],
+                ];
+            @endphp
+            <div class="modal-form">
+                <div>
+                    <flux:heading size="lg">Save {{ $editing->name }} with these changes?</flux:heading>
+                    <flux:text class="card-header-text">They take away what only they do, or are named for.</flux:text>
+                </div>
+
+                @foreach (['now' => $now, 'later' => $later] as $when => $lost)
+                    @foreach ($kinds as $kind => [$heading, $text])
+                        @if ($lost[$kind])
+                            <flux:callout :color="$kind === 'ticks' ? 'zinc' : 'red'" :icon="$kind === 'ticks' ? 'user-check' : 'triangle-exclamation-point'" wire:key="losing-{{ $when }}-{{ $kind }}"
+                                :heading="$heading.($when === 'later' ? ', after '.\Illuminate\Support\Carbon::parse($accessUntil)->format('d M Y') : '')">
+                                <flux:callout.text>{{ implode('; ', $lost[$kind]) }}. {{ $text }}</flux:callout.text>
+                            </flux:callout>
+                        @endif
+                    @endforeach
+                @endforeach
+
+                <div class="modal-actions">
+                    <flux:modal.close>
+                        <flux:button variant="filled">Cancel</flux:button>
+                    </flux:modal.close>
+                    <flux:button variant="primary" wire:click="submit(true)">Save anyway</flux:button>
+                </div>
+            </div>
+        @endif
+    </flux:modal>
 
     {{-- Sign-ins: when, and from which browser, with any wrong passwords; "Sign out everywhere" for a lost device --}}
     @if ($editing && ! $editing->isInvited())
@@ -182,7 +224,7 @@
             <div class="card-header">
                 <div>
                     <flux:heading>Activity</flux:heading>
-                    <flux:text class="card-header-text">What they added, changed, deleted, exported or downloaded, latest first.</flux:text>
+                    <flux:text class="card-header-text">What they added, changed, deleted, exported, opened, downloaded or emailed, latest first.</flux:text>
                 </div>
 
                 <flux:button size="sm" :href="route('activity-logs', ['user' => $editing->id])" wire:navigate>View all</flux:button>
@@ -216,14 +258,19 @@
                                     <span class="access-none">–</span>
                                 @endif
                             </flux:table.cell>
-                            <flux:table.cell class="activity-what">{{ $log->summary() }}</flux:table.cell>
+                            <flux:table.cell class="activity-what">
+                                {{ $log->summary() }}
+                                @if ($log->on_behalf_of_name)
+                                    <flux:text size="sm">For {{ $log->on_behalf_of_name }}</flux:text>
+                                @endif
+                            </flux:table.cell>
                         </flux:table.row>
                     @empty
                         <flux:table.row>
                             <flux:table.cell colspan="4">
                                 <div class="table-empty">
                                     <flux:heading>Nothing recorded yet</flux:heading>
-                                    <flux:text>SKIM keeps what each user does for {{ \App\Models\ActivityLog::KEEP_YEARS }} years.</flux:text>
+                                    <flux:text>SKIM keeps what each user does for {{ \App\Models\ActivityLog::KEEP_YEARS }} years, and what a Super Admin does for good.</flux:text>
                                 </div>
                             </flux:table.cell>
                         </flux:table.row>

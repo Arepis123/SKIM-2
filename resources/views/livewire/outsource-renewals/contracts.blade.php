@@ -11,13 +11,13 @@
 
     <x-breadcrumbs :items="array_values(array_filter([
         ['label' => 'Renewal'],
-        ['label' => 'Outsource renewal', 'href' => route('outsource-renewals.index')],
+        ['label' => 'Outsource Renewal', 'href' => route('outsource-renewals.index')],
         $renewal ? ['label' => $renewal->workorder_no, 'href' => $backUrl] : null,
-        ['label' => 'New contracts'],
+        ['label' => 'New Contracts'],
     ]))" />
 
     <div>
-        <flux:heading size="xl" level="1">New contracts</flux:heading>
+        <flux:heading size="xl" level="1">New Contracts</flux:heading>
         <flux:subheading>Renewed outsource workers with a contractor and no new contract yet. Each contractor's workers share one contract.</flux:subheading>
     </div>
 

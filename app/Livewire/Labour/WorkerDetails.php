@@ -13,6 +13,7 @@ use Flux\Flux;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Renderless;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithFileUploads;
@@ -114,6 +115,15 @@ class WorkerDetails extends Component implements ViewOnlyInModule
         $this->worker->unsetRelation('photo');
         Flux::modal('delete-document')->close();
         Flux::toast(text: "{$document->file_name} deleted.");
+    }
+
+    /** The photo opened larger (clicked in the header): in the Activity Logs, as a document opened. */
+    #[Renderless]
+    public function viewPhoto(): void
+    {
+        if ($photo = $this->worker->photo) {
+            ActivityLog::recordAction('viewed', "Photo: {$photo->file_name}", $this->worker);
+        }
     }
 
     public function downloadDocument(int $id)

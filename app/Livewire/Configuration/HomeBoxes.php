@@ -3,6 +3,7 @@
 namespace App\Livewire\Configuration;
 
 use App\Livewire\Concerns\SuperAdminOnly;
+use App\Models\ActivityLog;
 use App\Models\HomeBox;
 use App\Models\User;
 use App\Support\Menu;
@@ -58,7 +59,8 @@ class HomeBoxes extends Component
     }
 
     /**
-     * Each section's boxes in order, each with its settings (a module added to the menu since gets them, last).
+     * Each section's boxes in order, each with its settings (a module added to the menu since gets them, last, which
+     * is SKIM's doing, not a change anyone made: left out of the Activity Logs).
      *
      * @return array<string, list<array{key: string, label: string, icon: string, onlyFor: ?string, box: HomeBox}>>
      */
@@ -68,11 +70,11 @@ class HomeBoxes extends Component
         $boxes = HomeBox::all()->keyBy('key');
 
         return array_map(fn (array $items): array => array_map(fn (array $item): array => $item + [
-            'box' => $boxes[$item['key']] ??= HomeBox::create([
+            'box' => $boxes[$item['key']] ??= ActivityLog::withoutRecording(fn (): HomeBox => HomeBox::create([
                 'key' => $item['key'],
                 'sort_order' => (int) HomeBox::max('sort_order') + 1,
                 'photo' => (new HomeBox(['key' => $item['key']]))->originalPhoto(),
-            ]),
+            ])),
         ], $items), Menu::boxSections());
     }
 
@@ -121,7 +123,8 @@ class HomeBoxes extends Component
 
     /**
      * A box's number key, chosen in its row. A number another box has moves here, and that box takes this one's
-     * old number (or none).
+     * old number (or none). The Activity Logs get each box's number before and after, not the steps around the
+     * one-box-per-number rule.
      */
     public function updatedShortcuts(?string $value, int|string $id): void
     {
@@ -140,9 +143,17 @@ class HomeBoxes extends Component
 
         // One box per number (a unique column): free this box's number, give it to the other, then take the other's
         DB::transaction(function () use ($box, $other, $number, $previous): void {
-            $box->update(['shortcut' => null]);
-            $other?->update(['shortcut' => $previous]);
-            $box->update(['shortcut' => $number]);
+            ActivityLog::withoutRecording(function () use ($box, $other, $number, $previous): void {
+                $box->update(['shortcut' => null]);
+                $other?->update(['shortcut' => $previous]);
+                $box->update(['shortcut' => $number]);
+            });
+
+            ActivityLog::recordFieldChange($box, 'shortcut', $previous === null ? null : (string) $previous, $number === null ? null : (string) $number);
+
+            if ($other) {
+                ActivityLog::recordFieldChange($other, 'shortcut', (string) $number, $previous === null ? null : (string) $previous);
+            }
         });
 
         $label = $this->label($box);

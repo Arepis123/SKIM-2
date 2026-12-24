@@ -26,18 +26,26 @@ class OptionLists
     private const LISTS = [
         'special-pass-reasons' => [
             'area' => 'Contractor',
-            'label' => 'Special pass reasons',
+            'label' => 'Special Pass Reasons',
             'item' => 'reason',
             'description' => 'The reasons offered when applying for a special pass. Staff may still type a reason of their own.',
             'used_in' => ['special_pass_applications' => 'reason'],
+            'suggestions' => true,
+        ],
+        'fomema-unfit-reasons' => [
+            'area' => 'Renewal',
+            'label' => 'FOMEMA Unfit Reasons',
+            'item' => 'reason',
+            'description' => 'The reasons offered when an outsource renewal worker is keyed in unfit by FOMEMA. Staff may still type a reason of their own.',
+            'used_in' => ['outsource_renewal_workers' => 'fomema_unfit_reason'],
             'suggestions' => true,
         ],
         'nationalities' => [
             'area' => 'Labour',
             'label' => 'Nationalities',
             'item' => 'nationality',
-            'description' => "The nationalities to choose from on a worker's details.",
-            'used_in' => ['workers' => 'nationality'],
+            'description' => "The nationalities to choose from on a worker's details, and as the workers' country on a payment advice or receipt.",
+            'used_in' => ['workers' => 'nationality', 'receipts' => 'country', 'payment_advices' => 'country'],
         ],
         'substatuses' => [
             'area' => 'Labour',
@@ -50,15 +58,16 @@ class OptionLists
             'locked' => [
                 'Hired' => 'PLKS renewal and VDR set it.',
                 'Permit Expired' => 'PLKS renewal and local transfer look for it.',
-                Worker::POLICE_REPORT_SUBSTATUS => 'A police report sets it.',
+                Worker::RUNAWAY_SUBSTATUS => 'A police report sets it, and PLKS renewal asks the contractor about it.',
+                Worker::CANCEL_PERMIT_SUBSTATUS => 'Labour > Change Status asks for it once a runaway worker\'s permit is cancelled.',
             ],
         ],
         'work-trades' => [
             'area' => 'Labour',
-            'label' => 'Work trades',
+            'label' => 'Work Trades',
             'item' => 'trade',
             'description' => "CIDB construction trades: a worker's trade, and a VDR candidate's. Records keep the code, so a trade's name can change at any time.",
-            'used_in' => ['workers' => 'work_trade', 'vdr_biodata' => 'trade'],
+            'used_in' => ['worker_trades' => 'code', 'vdr_biodata' => 'trade'],
             'code' => 10,
         ],
         'banks' => [
@@ -66,11 +75,11 @@ class OptionLists
             'label' => 'Banks',
             'item' => 'bank',
             'description' => "The banks to choose from for a worker's bank account.",
-            'used_in' => ['workers' => 'bank_name'],
+            'used_in' => ['worker_bank_accounts' => 'bank_name'],
         ],
         'leave-reasons' => [
             'area' => 'Labour',
-            'label' => 'Leave reasons',
+            'label' => 'Leave Reasons',
             'item' => 'reason',
             'description' => 'The reasons to choose from on a leave application, and to filter the applications by.',
             'used_in' => ['leave_applications' => 'reason'],
@@ -90,15 +99,23 @@ class OptionLists
     }
 
     /**
-     * The values staff choose from, in order. A record's own value stays a choice on that record even once hidden.
+     * The values staff choose from, in order. A record's own value (or values, for a worker's bank accounts) stays a
+     * choice on that record even once hidden.
      *
+     * @param  string|list<?string>|null  $keep
      * @return list<string>
      */
-    public static function values(string $key, ?string $keep = null): array
+    public static function values(string $key, string|array|null $keep = null): array
     {
         $values = ListOption::inList($key)->where('is_active', true)->pluck('value')->all();
 
-        return $keep !== null && $keep !== '' && ! in_array($keep, $values, true) ? [...$values, $keep] : $values;
+        foreach ((array) $keep as $value) {
+            if ($value !== null && $value !== '' && ! in_array($value, $values, true)) {
+                $values[] = $value;
+            }
+        }
+
+        return $values;
     }
 
     /**
@@ -112,17 +129,20 @@ class OptionLists
     }
 
     /**
-     * A coded list's choices, code => name, in order. A record's own code stays a choice on that record even once
-     * hidden (named by the list, or by its code if the list doesn't have it).
+     * A coded list's choices, code => name, in order. A record's own code (or codes, for a worker's trades) stays a
+     * choice on that record even once hidden (named by the list, or by its code if the list doesn't have it).
      *
+     * @param  string|list<string>|null  $keep
      * @return array<string, string>
      */
-    public static function codes(string $key, ?string $keep = null): array
+    public static function codes(string $key, string|array|null $keep = null): array
     {
         $codes = ListOption::inList($key)->where('is_active', true)->pluck('value', 'code')->all();
 
-        if ($keep !== null && $keep !== '' && ! isset($codes[$keep])) {
-            $codes[$keep] = self::names($key)[$keep] ?? $keep;
+        foreach ((array) $keep as $code) {
+            if ($code !== null && $code !== '' && ! isset($codes[$code])) {
+                $codes[$code] = self::names($key)[$code] ?? $code;
+            }
         }
 
         return $codes;
@@ -146,6 +166,19 @@ class OptionLists
     public static function groups(string $key): array
     {
         return ListOption::inList($key)->pluck('counts_as', 'value')->all();
+    }
+
+    /**
+     * Each nationality's Cancel Permit fee, as "RM 750.00", hidden ones too (Configuration > Labour > Cancel Permit Fees):
+     * what a contractor pays CLAB to cancel at JIM the permit of a runaway worker no longer with them.
+     *
+     * @return array<string, string>
+     */
+    public static function cancelPermitFees(): array
+    {
+        return ListOption::inList('nationalities')->whereNotNull('cancel_permit_fee')->pluck('cancel_permit_fee', 'value')
+            ->map(fn (string $fee) => 'RM '.number_format((float) $fee, 2))
+            ->all();
     }
 
     /** Why $value can't be changed (SKIM's own code sets or looks for it), or null. */

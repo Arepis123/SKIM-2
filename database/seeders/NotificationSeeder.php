@@ -2,7 +2,9 @@
 
 namespace Database\Seeders;
 
+use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
+use App\Models\ApprovalRequestStep;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\SpecialPassApplication;
@@ -17,7 +19,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Approval requests behind the sample leave, special pass and local transfer records, and the
- * notifications they sent: requests to the CEO, decisions back to staff. Local transfers are verified by HOU
+ * notifications they sent: each step's to its approver, decisions back to staff. Local transfers are verified by HOU
  * Operation first; the newest still wait for them. Then today's alerts and
  * two messages from SKIM. Redzuan sends about half the requests, so their bell has decisions to show.
  */
@@ -44,6 +46,7 @@ class NotificationSeeder extends Seeder
         mt_srand(712);
         $this->now = now();
         DB::table('notifications')->delete();
+        ApprovalRequestStep::query()->delete();
         ApprovalRequest::query()->delete();
 
         $this->redzuan = User::where('email', 'test@example.com')->firstOrFail();
@@ -113,25 +116,14 @@ class NotificationSeeder extends Seeder
 
     private function localTransfers(): void
     {
-        $hou = User::inPosition('hou_operation', LocalTransfer::MODULE)->orderBy('id')->first();
-
         foreach (LocalTransfer::orderBy('submitted_at')->orderBy('id')->get() as $transfer) {
             $by = $this->requester();
             $requestedAt = $transfer->submitted_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59));
-            $transfer->update(['requested_by_id' => $by->id, 'created_at' => $requestedAt]);
+            $transfer->update(['requested_by_id' => $by->id, 'requested_by_name' => $by->name, 'created_at' => $requestedAt]);
 
-            // The newest requests still wait for HOU Operation; the rest were verified a few hours after.
-            if (! $hou || ($transfer->status === 'requested' && $transfer->submitted_at->gt(today()->subDays(3)))) {
-                $transfer->update(['approval_step' => $transfer->status === 'requested' ? 'hou_verified' : null]);
-
-                continue;
-            }
-
-            $requestedAt = $requestedAt->copy()->addHours(mt_rand(1, 4))->min($this->now->copy()->subHours(2));
-            $transfer->update([
-                'approval_step' => $transfer->status === 'requested' ? 'ceo_approved' : null,
-                'hou_outcome' => 'verified', 'hou_user_id' => $hou->id, 'hou_by' => $hou->name, 'hou_at' => $requestedAt,
-            ]);
+            // The newest requests still wait at their first step, HOU Operation's; the rest were verified a few hours after.
+            $verifiedAt = $transfer->status === 'requested' && $transfer->submitted_at->gt(today()->subDays(3)) ? null
+                : $requestedAt->copy()->addHours(mt_rand(1, 4))->min($this->now->copy()->subHours(2));
             $status = match ($transfer->status) {
                 'requested' => 'pending',
                 'rejected' => 'rejected',
@@ -141,19 +133,54 @@ class NotificationSeeder extends Seeder
             $decidedAt = match ($status) {
                 'pending' => null,
                 'withdrawn' => $transfer->cancelled_at,
-                default => $requestedAt->copy()->addHours(mt_rand(3, 72))->min(now()->subHour()),
+                default => $verifiedAt->copy()->addHours(mt_rand(3, 72))->min(now()->subHour()),
             };
             // Whoever asked for a transfer called it off.
             if ($status === 'withdrawn') {
                 $transfer->update(['cancelled_by' => $by->name]);
             }
 
-            $this->request($transfer, $by, $requestedAt, $status, $decidedAt);
+            $this->request($transfer, $by, $requestedAt, $status, $decidedAt, verifiedAt: $verifiedAt);
         }
     }
 
-    /** The request, and the notifications it sent at the time (only recent ones: older ones would have been cleared). */
-    private function request($subject, User $by, Carbon $requestedAt, string $status, ?Carbon $decidedAt, ?string $note = null): void
+    /**
+     * The request's round of steps, as its kind's setup has them: any before the last approved at $verifiedAt (none yet:
+     * it waits at the first), and the last, the CEO's, as the request was decided. The one it reached last.
+     */
+    private function steps(ApprovalRequest $request, ?Carbon $verifiedAt): ApprovalRequestStep
+    {
+        $setup = ApprovalFlow::ofType($request->flow_type)->steps;
+        $reachedAt = $request->requested_at;
+        $reached = null;
+
+        foreach ($setup as $i => $flowStep) {
+            $last = $i === $setup->count() - 1;
+            $outcome = match (true) {
+                $reachedAt === null => null,
+                $last => in_array($request->status, ['approved', 'rejected'], true) ? $request->status : null,
+                default => $verifiedAt ? 'approved' : null,
+            };
+            $by = $last ? $this->management : $flowStep->approver;
+            $step = $request->steps()->create([
+                'subject_type' => $request->subject_type, 'subject_id' => $request->subject_id, 'round' => $request->round,
+                'approval_flow_step_id' => $flowStep->id, 'sort' => $i + 1, 'name' => $flowStep->name, 'reached_at' => $reachedAt,
+                'outcome' => $outcome, 'decided_by_id' => $outcome ? $by?->id : null, 'decided_by_name' => $outcome ? $by?->name : null,
+                'capacity' => $outcome ? 'approver' : null, 'note' => $outcome && $last ? $request->decision_note : null,
+                'decided_at' => $outcome ? ($last ? $request->decided_at : $verifiedAt) : null,
+            ]);
+            $reached = $reachedAt ? $step : $reached;
+            $reachedAt = $outcome === 'approved' ? $step->decided_at : null;
+        }
+
+        return $reached;
+    }
+
+    /**
+     * The request, sent at $requestedAt and approved at the steps before the CEO's at $verifiedAt, if it has any, and
+     * the notifications it sent at the time (only recent ones: older ones would have been cleared).
+     */
+    private function request($subject, User $by, Carbon $requestedAt, string $status, ?Carbon $decidedAt, ?string $note = null, ?Carbon $verifiedAt = null): void
     {
         $type = $subject->getMorphClass();
         if ($status === 'rejected' && ! $note) {
@@ -163,23 +190,30 @@ class NotificationSeeder extends Seeder
         $request = ApprovalRequest::create([
             'subject_type' => $type,
             'subject_id' => $subject->id,
+            'flow_type' => $subject->approvalFlowType(),
+            'round' => 1,
             'requested_by' => $by->id,
+            'requested_by_name' => $by->name,
             'requested_at' => $requestedAt,
             'status' => $status,
             'decided_by' => in_array($status, ['approved', 'rejected'], true) ? $this->management->id : null,
+            'decided_by_name' => in_array($status, ['approved', 'rejected'], true) ? $this->management->name : null,
             'decided_at' => $decidedAt,
             'decision_note' => $status === 'withdrawn' ? null : $note,
         ]);
+        $step = $this->steps($request, $verifiedAt);
 
-        if ($requestedAt->lt($this->now->copy()->subDays(21))) {
+        if ($step->reached_at->lt($this->now->copy()->subDays(21))) {
             return;
         }
 
-        // To the CEO when it was asked for: read once decided.
-        Carbon::setTestNow($requestedAt);
-        $this->management->notify(new ApprovalRequested($request));
-        if ($decidedAt) {
-            $this->management->unreadNotifications()->where('data->approval_request_id', $request->id)->update(['read_at' => $decidedAt]);
+        // To the approver of the step it reached, when it did: read once decided.
+        if ($approver = $step->approver()) {
+            Carbon::setTestNow($step->reached_at);
+            $approver->notify(new ApprovalRequested($request, $step));
+            if ($decidedAt) {
+                $approver->unreadNotifications()->where('data->approval_request_id', $request->id)->update(['read_at' => $decidedAt]);
+            }
         }
 
         // Back to staff when decided: the last two days still unread.

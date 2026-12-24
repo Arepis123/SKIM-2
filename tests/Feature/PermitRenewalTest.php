@@ -2,19 +2,24 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ExportList;
 use App\Livewire\Contractors\Show as ContractorShow;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
+use App\Livewire\Labour\ChangeStatus;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Renewals\Create;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
 use App\Livewire\Renewals\Index;
+use App\Livewire\Renewals\NotifyEmail;
 use App\Livewire\Renewals\RecordJimResult;
 use App\Livewire\Renewals\Show;
 use App\Models\ActivityLog;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
+use App\Models\ListOption;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalLog;
+use App\Models\RunawayCheck;
 use App\Models\SpecialPass;
 use App\Models\SpecialPassApplication;
 use App\Models\Tag;
@@ -22,8 +27,14 @@ use App\Models\User;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use App\Notifications\ApprovalRequested;
+use App\Support\Lists\PermitRenewalList;
+use App\Support\NotifyContractorEmail;
 use Carbon\CarbonInterface;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -49,10 +60,26 @@ class PermitRenewalTest extends TestCase
         return User::factory()->create(['name' => 'Nurul Nadia', 'role' => User::ROLE_STAFF]);
     }
 
-    /** A staff member holding a position in the approval chain (User::POSITIONS). */
+    /** Staff who tick Processed on PLKS renewals (operation), or approve that step of them (finance, hou_operation). */
     private function holding(string $position, string $name): User
     {
-        return User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF, 'position' => $position]);
+        $user = User::factory()->create(['name' => $name, 'role' => User::ROLE_STAFF]);
+
+        return $position === 'operation'
+            ? $this->onStatusList($user, 'renewal.processed')
+            : $this->nameApprover('permit_renewal', $user, ['finance' => 'finance_verified', 'hou_operation' => 'hou_verified'][$position]);
+    }
+
+    /** Marked as processed by $by, so sent for approval, with its first $steps steps approved. */
+    private function processed(PermitRenewal $renewal, User $by, int $steps = 0): PermitRenewal
+    {
+        $this->assertNull($renewal->fresh()->markProcessed($by));
+        for ($i = 0; $i < $steps; $i++) {
+            $request = $renewal->fresh()->approvalRequest;
+            $this->assertNull($request->approve($request->currentStep()->approver()));
+        }
+
+        return $renewal->refresh();
     }
 
     /** An active Normal worker of $contractor whose permit expires $permitDays days from today (negative: already expired). */
@@ -82,7 +109,7 @@ class PermitRenewalTest extends TestCase
     }
 
     /**
-     * A renewal of these workers, at $status, with its documents and receipt in. Past the CEO's approval, every worker
+     * A renewal of these workers, at $status, with its documents and receipt in. Past its approval, every worker
      * is at $status too, with the step dates given in $attributes (jim_submitted_at, jim_received_at…).
      */
     private function renewal(Contractor $contractor, array $workers, string $status = 'draft', array $attributes = []): PermitRenewal
@@ -225,10 +252,12 @@ class PermitRenewalTest extends TestCase
             ->call('submit')->assertHasErrors('contractorId');
         $this->assertSame(0, PermitRenewal::count());
 
-        // A draft whose contractor's membership has since expired can't be sent for approval
+        // A draft whose contractor's membership has since expired can't be processed
         $draft = $this->renewal($lapsed, [$worker]);
-        $this->assertStringContainsString("Tiang Utama Bhd.'s CLAB membership expired on", $draft->sendProblem());
-        Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $draft])->call('startSend')->assertStatus(400);
+        $this->assertStringContainsString("Tiang Utama Bhd.'s CLAB membership expired on", $draft->processProblem());
+        Livewire::actingAs($this->holding('operation', 'Aida Kamaruddin'))->test(Show::class, ['renewal' => $draft])->call('startProcess')->assertStatus(400);
+        $this->assertStringContainsString('membership expired', $draft->markProcessed(User::where('name', 'Aida Kamaruddin')->sole()));
+        $this->assertSame(['draft', 0], [$draft->fresh()->status, ApprovalRequest::count()]);
     }
 
     public function test_a_counter_application_is_saved_as_a_draft_with_the_next_workorder_no_and_a_year_on_each_permit(): void
@@ -351,71 +380,211 @@ class PermitRenewalTest extends TestCase
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $submitted])->set('workorderType', 'special_pass')->assertStatus(400);
     }
 
-    public function test_a_draft_is_sent_for_approval_only_with_every_document_and_the_official_receipt(): void
+    public function test_a_draft_is_processed_only_with_every_document_and_the_official_receipt_by_those_on_the_list_and_so_sent_for_approval(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)], attributes: ['documents_received' => null, 'receipt_no' => null]);
         $operation = $this->holding('operation', 'Aida Kamaruddin');
-        Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $renewal])->call('startSend')->assertStatus(400);
+        $finance = $this->holding('finance', 'Chong Mei Ling');
+        $this->holding('hou_operation', 'Lim Siew Peng');
+        User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
+        $this->assertSame(0, PermitRenewal::waitingFor($operation)->count());
+        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->call('startProcess')->assertStatus(400);
 
-        $page = Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $renewal]);
+        // Anyone who edits Renewal puts the draft right; those on the list are shown it once nothing is missing
+        $staff = $this->staff();
+        $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal]);
         foreach (array_keys(PermitRenewal::REQUIRED_DOCUMENTS) as $key) {
             $page->set("received.{$key}", today()->toDateString());
         }
-        $this->assertSame('Key in the official receipt no. first.', $renewal->fresh()->sendProblem());
+        $this->assertSame('Key in the official receipt no. first.', $renewal->fresh()->processProblem());
+        $page->set('receiptNo', 'OR100002-KL')->assertSee('Aida Kamaruddin can mark it as processed.')->assertDontSeeHtml('wire:click="startProcess"');
+        $this->assertSame([[$renewal->id], []], [PermitRenewal::waitingFor($operation)->pluck('id')->all(), PermitRenewal::waitingFor($staff)->pluck('id')->all()]);
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call('startProcess')->assertForbidden();
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call('markProcessed')->assertForbidden();
 
-        $page->set('receiptNo', 'OR100002-KL')->call('startSend')->call('sendForApproval');
+        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal->fresh()])->call('startProcess')
+            ->assertSee('Verified by Finance (Chong Mei Ling), then Verified by HOU Operation (Lim Siew Peng), then Approved by CEO (Datuk Hamid)')
+            ->call('markProcessed')->assertHasNoErrors()->assertSee('Pending Finance');
 
         $renewal->refresh();
-        $this->assertSame(['in_approval', 'processed', 'OR100002-KL'], [$renewal->status, $renewal->approval_step, $renewal->receipt_no]);
-        $this->assertSame("PLKS renewal {$renewal->workorder_no} is waiting for you: Processed by Operation", $operation->notifications()->sole()->data['title']);
+        $this->assertSame(['in_approval', 'Aida Kamaruddin', 'Aida Kamaruddin', $operation->id, 'OR100002-KL'],
+            [$renewal->status, $renewal->person_in_charge, $renewal->processed_by, $renewal->processed_by_id, $renewal->receipt_no]);
+        $this->assertNotNull($renewal->processed_at);
+        $this->assertSame(['pending', 'permit_renewal', $operation->id, 1], [$renewal->approvalRequest->status, $renewal->approvalRequest->flow_type, $renewal->approvalRequest->requested_by, $renewal->approvalRequest->round]);
+        $this->assertSame("PLKS renewal {$renewal->workorder_no} needs your approval", $finance->notifications()->sole()->data['title']);
+        $this->assertSame('Processed by Operation. Sent for approval.', $renewal->logs()->value('remarks'));
+
+        // Ticked by someone else meanwhile: told so, and not sent twice
+        $this->assertStringContainsString('is “Pending Finance” now', $renewal->markProcessed($operation));
+        $this->assertSame(1, ApprovalRequest::count());
     }
 
-    public function test_finance_verify_before_hou_operation_and_the_ceo_approves_through_management(): void
+    public function test_mark_as_processed_on_a_draft_not_ready_opens_and_points_out_the_tab_where_it_is_put_right(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 2]);
+        $staff = $this->holding('operation', 'Aida Kamaruddin');
+        $button = fn (PermitRenewal $renewal) => Str::before(Str::after(
+            $this->actingAs($staff)->get(route('renewals.show', $renewal))->assertOk()->getContent(), '<div class="detail-actions">'), 'aria-label="More actions"');
+        $opens = fn (string $tab) => "x-on:click=\"\$wire.\$set('tab', '{$tab}').then(() => \$pointOut('{$tab}'))\"";
+
+        // Documents or the receipt no. missing: Documents & Payment, pointed out
+        $noDocuments = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)], attributes: ['documents_received' => null]);
+        $this->assertStringContainsString($opens('documents'), $button($noDocuments));
+        $this->get(route('renewals.show', $noDocuments))->assertSeeHtml('data-point-out="documents"');
+        $noReceipt = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin', -3)], attributes: ['receipt_no' => null]);
+        $this->assertStringContainsString($opens('documents'), $button($noReceipt));
+
+        // Every worker taken out: Workers
+        $noWorkers = $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo', -3)]);
+        $noWorkers->workers()->delete();
+        $this->assertStringContainsString($opens('workers'), $button($noWorkers));
+
+        // The contractor's membership, put right outside the renewal: still a disabled button saying why
+        $lapsed = $this->renewal($contractor, [$this->worker($contractor, 'Min Thu', -3)]);
+        $contractor->update(['membership_expires_at' => today()->subDay()]);
+        $html = $button($lapsed);
+        $this->assertStringNotContainsString('$pointOut', $html);
+        $this->assertStringContainsString('disabled', $html);
+        $this->assertStringContainsString('CLAB membership expired on', $html);
+
+        // Ready: it asks
+        $contractor->update(['membership_expires_at' => today()->addYear()]);
+        $this->assertStringContainsString('wire:click="startProcess"', $button($lapsed));
+    }
+
+    public function test_the_approvers_decide_a_processed_renewal_in_order_in_their_notifications_and_the_last_approves_it(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $operation = $this->holding('operation', 'Aida Kamaruddin');
         $finance = $this->holding('finance', 'Chong Mei Ling');
         $hou = $this->holding('hou_operation', 'Lim Siew Peng');
         $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
-        $page = fn (User $user) => Livewire::actingAs($user)->test(Show::class, ['renewal' => $renewal]);
+        $renewal = $this->processed($this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]), $operation);
+        $request = $renewal->approvalRequest;
+        $decide = fn (User $user) => Livewire::actingAs($user)->test(Notifications::class)->call('showRequest', $request->id)->call('approve');
 
-        // An earlier round went through Received by Operation, a step no longer in the chain: its history keeps the name
-        $renewal->approvalSteps()->create(['round' => 1, 'step' => 'received', 'outcome' => 'returned', 'user_id' => $operation->id,
-            'by_name' => 'Aida Kamaruddin', 'comment' => 'Wrong contractor.', 'acted_at' => now()->subWeek()]);
-        Livewire::actingAs($operation)->withQueryParams(['tab' => 'approval'])->test(Show::class, ['renewal' => $renewal])
-            ->assertSeeInOrder(['Round 1: returned by Aida Kamaruddin at “Received by Operation”', 'Wrong contractor.'])
-            ->assertDontSee('1. Received by Operation');
+        // Only the approver of the step it waits at, one after the other
+        $this->assertSame([[$renewal->id], []], array_map(fn (User $user) => PermitRenewal::waitingForDecisionBy($user)->pluck('id')->all(), [$finance, $hou]));
+        $this->assertFalse($request->canBeDecidedBy($hou));
+        Livewire::actingAs($finance)->test(Show::class, ['renewal' => $renewal])->assertSee('Your step: Verified by Finance')->assertSeeHtml(route('notifications', ['request' => $request->id]));
+        $decide($finance)->assertHasNoErrors();
+        $decide($hou)->assertHasNoErrors();
+        $this->assertSame('Pending CEO', $renewal->fresh()->stageLabel());
 
-        $page($operation)->call('completeStep');
-        // Whoever marks it processed is its person in charge
-        $this->assertSame(['finance_verified', 'Aida Kamaruddin'], [$renewal->fresh()->approval_step, $renewal->fresh()->person_in_charge]);
-        $page($hou)->call('completeStep')->assertForbidden();
-        $page($finance)->call('completeStep');
-        $page($hou)->call('completeStep');
-
-        $request = $renewal->fresh()->approvalRequest;
-        $this->assertSame(['ceo_approved', 'pending'], [$renewal->fresh()->approval_step, $request->status]);
         // The list's details leave out the workorder number: it is the reference
-        $this->assertSame(['who' => 'Mega Bina Sdn. Bhd.', 'what' => '1 permit'], $request->brief());
+        $this->assertSame(['who' => 'Mega Bina Sdn. Bhd.', 'what' => '1 permit'], $request->fresh()->brief());
         $renewal->update(['workorder_type' => 'special_pass']);
         $this->assertSame('1 permit · Special Pass', $request->fresh()->brief()['what']);
         $renewal->update(['workorder_type' => 'plks']);
         $this->assertSame(1, $ceo->notifications()->where('type', ApprovalRequested::class)->count());
         Livewire::actingAs($operation)->withQueryParams(['tab' => 'approval'])->test(Show::class, ['renewal' => $renewal->fresh()])->assertSet('tab', 'approval')
-            ->assertSeeInOrder(['3. Verified by HOU Operation', 'Done', 'Lim Siew Peng', '4. Approved by CEO', 'Waiting', 'The CEO']);
+            ->assertSeeInOrder(['1. Processed by Operation', 'Done', 'Aida Kamaruddin', '1. Verified by Finance', 'Chong Mei Ling', '2. Verified by HOU Operation', 'Lim Siew Peng', '3. Approved by CEO', 'Datuk Hamid', 'After Approval', '1. Submitted to JIM', 'Not yet']);
 
         Livewire::actingAs($ceo)->test(Notifications::class)
-            ->call('showRequest', $request->id)->assertSee('Mega Bina Sdn. Bhd.')->assertSee('Verified by HOU Operation')
+            ->call('showRequest', $request->id)->assertSee('Mega Bina Sdn. Bhd.')
+            ->assertSeeInOrder(['Approval chain', 'Aida Kamaruddin', 'Requester', 'Chong Mei Ling', 'Lim Siew Peng', 'Datuk Hamid', 'waiting'])
             ->call('approve')->assertHasNoErrors();
 
+        // From now each worker goes on alone, first to JIM: each worker's move is in the Activity Logs, by the CEO
+        $this->assertSame(['approved', ['approved']], [$renewal->fresh()->status, $renewal->workers()->pluck('stage')->all()]);
+        $worker = $renewal->workers()->sole();
+        $log = ActivityLog::where('subject_type', $worker->getMorphClass())->where('subject_id', $worker->id)->where('action', 'updated')->latest('id')->first();
+        $this->assertSame([$ceo->id, [null, 'approved']], [$log->user_id, $log->fields['stage']]);
+        $this->assertSame(['Approved by CEO.', 'Verified by HOU Operation.', 'Verified by Finance.', 'Processed by Operation. Sent for approval.'],
+            $renewal->logs()->reorder()->orderByDesc('id')->limit(4)->pluck('remarks')->all());
+        // Who processed it hears it once, from the request
+        $this->assertSame(1, $operation->unreadNotifications()->count());
+    }
+
+    public function test_a_renewal_returned_for_correction_or_taken_back_is_a_draft_until_it_is_processed_again_from_the_first_step(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $finance = $this->holding('finance', 'Chong Mei Ling');
+        $hou = $this->holding('hou_operation', 'Lim Siew Peng');
+        $other = $this->staff();
+        $renewal = $this->processed($this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]), $operation, steps: 1);
+
+        // HOU Operation return it, with the reason: neither they nor Finance reject a renewal yet
+        Livewire::actingAs($hou)->test(Notifications::class)->call('showRequest', $renewal->approvalRequest->id)
+            ->assertSeeHtml('Return for correction')->assertDontSeeHtml('startReject');
+        $this->assertNull($renewal->approvalRequest->returnForCorrection($hou, 'The FOMEMA slip is not clear.'));
         $renewal->refresh();
-        $this->assertSame(['approved', null], [$renewal->status, $renewal->approval_step]);
-        // From now each worker goes on alone, first to JIM
-        $this->assertSame(['approved'], $renewal->workers()->pluck('stage')->all());
-        $this->assertSame(['processed', 'finance_verified', 'hou_verified', 'ceo_approved'], $renewal->roundSteps()->keys()->all());
-        $this->assertSame("PLKS renewal {$renewal->workorder_no} approved by the CEO", $operation->unreadNotifications()->sole()->data['title']);
+        $this->assertSame(['draft', null, null, null, 'Aida Kamaruddin'], [$renewal->status, $renewal->processed_at, $renewal->processed_by_id, $renewal->processed_by, $renewal->person_in_charge]);
+        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->assertSee('Returned for correction by Lim Siew Peng')->assertSee('The FOMEMA slip is not clear.')
+            ->call('startProcess')->call('markProcessed')->assertHasNoErrors();
+        $renewal->refresh();
+        $this->assertSame(['in_approval', 2, 'Pending Finance'], [$renewal->status, $renewal->approvalRequest->round, $renewal->stageLabel()]);
+        $this->assertSame('Processed by Operation. Sent for approval again (round 2).', $renewal->logs()->reorder()->orderByDesc('id')->value('remarks'));
+
+        // Whoever ticked it takes it back before the last step is decided: no one else but a Super Admin
+        Livewire::actingAs($other)->test(Show::class, ['renewal' => $renewal])->assertDontSeeHtml('wire:click="startTakeBack"')->call('takeBack')->assertForbidden();
+        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->assertSeeHtml('wire:click="startTakeBack"')
+            ->call('startTakeBack')->call('takeBack')->assertHasNoErrors()->assertSee('Taken back by Aida Kamaruddin');
+        $renewal->refresh();
+        $this->assertSame(['draft', null, 'taken_back'], [$renewal->status, $renewal->processed_at, $renewal->approvalRequest->status]);
+        $this->assertSame(0, $finance->unreadNotifications()->count(), 'What waited for them is gone.');
+
+        // Both rounds stay on its Approval tab, the latest first
+        Livewire::actingAs($operation)->withQueryParams(['tab' => 'approval'])->test(Show::class, ['renewal' => $renewal])
+            ->assertSeeInOrder(['1. Processed by Operation', 'Waiting', 'Approval, round 2', 'Taken back', 'Approval, round 1', 'Chong Mei Ling', 'Lim Siew Peng', 'The FOMEMA slip is not clear.']);
+    }
+
+    /**
+     * Two rounds: the first with Chong Mei Ling at Finance, returned by the CEO; the second with Nurul Huda there
+     * instead, waiting for the CEO.
+     *
+     * @return array{users: array<string, User>, requests: list<ApprovalRequest>}
+     */
+    private function twoRounds(): array
+    {
+        $users = [
+            'sender' => $this->holding('operation', 'Aida Kamaruddin'), 'chong' => $this->holding('finance', 'Chong Mei Ling'),
+            'lim' => $this->holding('hou_operation', 'Lim Siew Peng'), 'ceo' => User::factory()->ceo()->create(['name' => 'Datuk Hamid']), 'idle' => $this->staff(),
+        ];
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $renewal = $this->processed($this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]), $users['sender'], steps: 2);
+        $first = $renewal->approvalRequest;
+        $first->returnForCorrection($users['ceo'], 'Wrong quota.');
+        $users['nurul'] = $this->holding('finance', 'Nurul Huda');
+
+        return ['users' => $users, 'requests' => [$first->fresh(), $this->processed($renewal, $users['sender'], steps: 2)->approvalRequest->fresh()]];
+    }
+
+    public function test_a_requests_approval_chain_names_who_did_each_step_in_the_round_it_was_made_in(): void
+    {
+        ['users' => $users, 'requests' => [$first, $second]] = $this->twoRounds();
+
+        Livewire::actingAs($users['ceo'])->test(Notifications::class)
+            ->call('showRequest', $first->id)->assertDontSee('Nurul Huda')
+            ->assertSeeInOrder(['Approval chain', 'Aida Kamaruddin', 'Requester', 'Chong Mei Ling', 'Finance', 'Lim Siew Peng', 'Datuk Hamid', 'CEO', 'returned'])
+            ->call('showRequest', $second->id)->assertDontSee('Chong Mei Ling')
+            ->assertSeeInOrder(['Approval chain', 'Aida Kamaruddin', 'Requester', 'Nurul Huda', 'Finance', 'Lim Siew Peng', 'Datuk Hamid', 'CEO', 'waiting']);
+    }
+
+    public function test_anyone_sees_only_the_requests_whose_steps_they_decide_or_did_with_their_own_part_as_status(): void
+    {
+        ['users' => $users, 'requests' => [$first, $second]] = $this->twoRounds();
+
+        // Each step's person sees the requests of the rounds they did it in; its approver now, the earlier ones at it too;
+        // someone who did none, nothing
+        $sees = fn (string $who): array => ApprovalRequest::visibleTo($users[$who])->orderBy('id')->pluck('id')->all();
+        $this->assertSame([[$first->id, $second->id], [$first->id, $second->id], [$first->id, $second->id], [$first->id], [$first->id, $second->id], []],
+            array_map($sees, ['ceo', 'lim', 'sender', 'chong', 'nurul', 'idle']));
+        $this->assertSame([true, false], [$first->isVisibleTo($users['chong']), $second->isVisibleTo($users['chong'])]);
+
+        // While the CEO decides, Pending is theirs; the sender sees where it waits, anyone else their own part
+        $this->assertSame([['Pending', 'amber'], ['Pending CEO', 'amber'], ['Verified by you', 'sky']],
+            array_map(fn (string $who) => $second->statusFor($users[$who]), ['ceo', 'sender', 'nurul']));
+        $this->assertSame(['Returned', 'orange'], $first->statusFor($users['chong']));
+
+        // Lim's list: both, by their part in each, and filtered by it
+        $list = Livewire::actingAs($users['lim'])->test(Notifications::class)->set('tab', 'approvals')
+            ->assertSet('statusOptions.verified-by-you', 'Verified by you (1)')->assertSet('statusOptions.returned', 'Returned (1)')->assertSet('statusOptions.waiting', 'Waiting for me (0)');
+        $shown = fn (string $status): array => $list->set('requestStatus', $status)->instance()->requests->pluck('id')->all();
+        $this->assertEqualsCanonicalizing([$first->id, $second->id], $shown(''));
+        $this->assertSame([[$second->id], [$first->id]], [$shown('verified-by-you'), $shown('returned')]);
     }
 
     public function test_workers_are_renewal_in_progress_from_processing_until_they_get_the_new_permit(): void
@@ -426,33 +595,32 @@ class PermitRenewalTest extends TestCase
         $refused = $this->worker($contractor, 'Kyaw Zin', -10, ['substatus' => 'Permit Expired']);
         $takenOut = $this->worker($contractor, 'Thura Oo', 20);
         $changed = $this->worker($contractor, 'Min Thu', 15);
-        $renewal = $this->renewal($contractor, [$hired, $runaway, $refused, $takenOut, $changed], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 1]);
+        $renewal = $this->renewal($contractor, [$hired, $runaway, $refused, $takenOut, $changed]);
         $operation = $this->holding('operation', 'Aida Kamaruddin');
         $finance = $this->holding('finance', 'Chong Mei Ling');
         $state = fn (Worker $worker) => [$worker->fresh()->status, $worker->fresh()->substatus];
 
         // Processed by Operation: Renewal In-Progress, Active or Inactive as they were
-        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->call('completeStep');
+        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->call('markProcessed');
         $this->assertSame(['active', 'Renewal In-Progress'], $state($hired));
         $this->assertSame(['inactive', 'Renewal In-Progress'], $state($runaway));
         $this->assertSame(["In PLKS renewal {$renewal->workorder_no}, processed by Operation.", 'Aida Kamaruddin'],
             [$runaway->statusChanges()->sole()->reason, $runaway->statusChanges()->sole()->changed_by]);
 
-        // Sent back: one taken out of the draft gets back what they had unless staff choose otherwise; processed again,
+        // Returned: one taken out of the draft gets back what they had unless staff choose otherwise; processed again,
         // the others don't change twice
-        $renewal->fresh()->returnToOperation($finance, 'Wrong receipt.');
+        $renewal->fresh()->approvalRequest->returnForCorrection($finance, 'Wrong receipt.');
         Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal->fresh()])
             ->call('confirmRemove', $renewal->workers->firstWhere('worker_id', $takenOut->id)->id)->call('removeWorker')->assertHasNoErrors();
         $this->assertSame(['active', 'Hired'], $state($takenOut));
-        $renewal->fresh()->sendForApproval($operation);
-        $renewal->fresh()->completeStep($operation);
+        $this->processed($renewal, $operation);
         $this->assertSame(1, $hired->statusChanges()->count());
 
         // Staff change one by hand while it's in the renewal
         $changed->fresh()->changeSubstatus('Runaway', 'Left the site.', 'Aida Kamaruddin');
 
         // A new permit makes them Hired, whatever they were; not renewed, back to what they had
-        $renewal->update(['status' => 'submitted', 'approval_step' => null]);
+        $renewal->update(['status' => 'submitted']);
         $renewal->workers()->update(['stage' => 'submitted']);
         $lines = $renewal->fresh()->workers->keyBy('worker_id');
         $renewed = ['renewed' => true, 'expires_at' => today()->addYear()->toDateString(), 'note' => null];
@@ -467,10 +635,9 @@ class PermitRenewalTest extends TestCase
         $this->assertSame(['inactive', 'Runaway'], $state($changed), 'Changed by hand since: left as it is.');
 
         // Closed before JIM: their status stays as it is
-        $closing = $this->renewal($contractor, [$takenOut], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 1]);
-        $closing->completeStep($operation);
+        $closing = $this->processed($this->renewal($contractor, [$takenOut]), $operation);
         $this->assertSame(['active', 'Renewal In-Progress'], $state($takenOut));
-        $closing->fresh()->returnToOperation($finance, 'The contractor withdrew it.');
+        $closing->approvalRequest->returnForCorrection($finance, 'The contractor withdrew it.');
         $closing->fresh()->close($operation, 'The contractor will renew online.', today());
         $this->assertSame(['active', 'Renewal In-Progress'], $state($takenOut));
     }
@@ -480,11 +647,11 @@ class PermitRenewalTest extends TestCase
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $takenOut = $this->worker($contractor, 'Thura Oo', -20, ['passport_expires_at' => today()->addMonths(2)]);
         $refused = $this->worker($contractor, 'Kyaw Zin', -10, ['status' => 'inactive', 'substatus' => 'Runaway', 'passport_expires_at' => today()->subDay()]);
-        $renewal = $this->renewal($contractor, [$takenOut, $refused], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 1]);
+        $renewal = $this->renewal($contractor, [$takenOut, $refused]);
         [$first, $second] = $renewal->workers->modelKeys();
         $operation = $this->holding('operation', 'Aida Kamaruddin');
-        $renewal->completeStep($operation);
-        $renewal->fresh()->returnToOperation($this->holding('finance', 'Chong Mei Ling'), 'Wrong receipt.');
+        $finance = $this->holding('finance', 'Chong Mei Ling');
+        $this->processed($renewal, $operation)->approvalRequest->returnForCorrection($finance, 'Wrong receipt.');
         $state = fn (Worker $worker) => [$worker->fresh()->status, $worker->fresh()->substatus];
 
         // Taken out: at first what they had before; the status follows the substatus chosen, and staff can change it
@@ -500,9 +667,8 @@ class PermitRenewalTest extends TestCase
         $this->assertSame("Taken out of PLKS renewal {$renewal->workorder_no}.", $takenOut->statusChanges()->reorder()->latest('id')->value('reason'));
 
         // Not renewed by JIM: the same choice for each worker, on the JIM result page
-        $renewal->fresh()->sendForApproval($operation);
-        $renewal->fresh()->completeStep($operation);
-        $renewal->update(['status' => 'submitted', 'approval_step' => null]);
+        $this->processed($renewal, $operation);
+        $renewal->update(['status' => 'submitted']);
         $renewal->workers()->update(['stage' => 'submitted']);
         Livewire::actingAs($operation)->test(RecordJimResult::class, ['renewal' => $renewal->fresh()])
             ->assertSet('substatusAfter', [$second => 'Runaway'])->assertSet('statusAfter', [$second => 'inactive'])
@@ -515,23 +681,18 @@ class PermitRenewalTest extends TestCase
         $this->assertSame("Not renewed by JIM in PLKS renewal {$renewal->workorder_no}.", $refused->statusChanges()->reorder()->latest('id')->value('reason'));
     }
 
-    public function test_a_step_waits_only_for_holders_who_open_renewal(): void
+    public function test_a_passport_changed_in_labour_during_the_renewal_becomes_its_new_passport(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 1]);
-        $operation = $this->holding('operation', 'Aida Kamaruddin');
-        $finance = $this->holding('finance', 'Chong Mei Ling');
-        $vdrFinance = $this->holding('finance', 'Siti Hajar');
-        $vdrFinance->update(['modules' => ['vdr']]);
+        $worker = $this->worker($contractor, 'Aung Min', 30);
+        $renewal = $this->renewal($contractor, [$worker]);
+        $this->actingAs($this->staff());
 
-        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal])->call('completeStep');
-
-        $this->assertSame('finance_verified', $renewal->fresh()->approval_step);
-        $this->assertSame(1, $finance->notifications()->count());
-        $this->assertSame(0, $vdrFinance->notifications()->count());
-        $this->assertSame(0, PermitRenewal::waitingFor($vdrFinance)->count());
-        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal->fresh()])
-            ->assertSee('Chong Mei Ling can do this step.')->assertDontSee('Siti Hajar');
+        $worker->update(['passport_no' => 'MP900002', 'passport_expires_at' => '2036-03-01']);
+        $line = $renewal->workers()->sole();
+        $this->assertSame(['MP900002', '2036-03-01'], [$line->new_passport_no, $line->new_passport_expires_at->toDateString()]);
+        $this->assertSame(['New passport MP900002 (expires 01 Mar 2036) for Aung Min, from their record in Labour.', 'Nurul Nadia'],
+            [$renewal->logs()->value('remarks'), $renewal->logs()->value('attend_by')]);
     }
 
     public function test_jims_result_renews_the_permit_on_the_workers_record_and_at_the_counter_the_contractor_is_told_before_the_passports_go_back(): void
@@ -580,9 +741,15 @@ class PermitRenewalTest extends TestCase
         $this->assertSame([$newPermit, 'MP900001', $oldPassport, 'Hired'],
             [$renewed->permit_expires_at->toDateString(), $renewed->passport_no, $renewed->old_passport_no, $renewed->substatus]);
         $this->assertSame(today()->addDays(4)->toDateString(), $refused->fresh()->permit_expires_at->toDateString());
+        // The passport and permit replaced are kept on the worker's record, with the renewal that replaced them
+        [$passport, $permit] = [$renewed->pastPassports->sole(), $renewed->pastPermits->sole()];
+        $this->assertSame([$oldPassport, today()->addMonths(3)->toDateString(), today()->toDateString(), $staff->name, "PLKS renewal {$renewal->workorder_no}"],
+            [$passport->passport_no, $passport->expires_at->toDateString(), $passport->replaced_on->toDateString(), $passport->replaced_by, $passport->note]);
+        $this->assertSame([today()->subDays(15)->toDateString(), "PLKS renewal {$renewal->workorder_no}"], [$permit->expires_at->toDateString(), $permit->note]);
+        $this->assertSame(0, $refused->pastPermits()->count());
 
         $page->call('startProgress', 'jim_received')->assertSet('progressIds', [(string) $first])
-            ->call('recordTp')->assertHasNoErrors()->assertSee('Next: Tell the contractor');
+            ->call('recordTp')->assertHasNoErrors()->assertSee('Next: Notify contractor');
         foreach (['handOver', 'uploadToEclab'] as $notYet) {
             Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call($notYet)->assertStatus(400);
         }
@@ -591,7 +758,7 @@ class PermitRenewalTest extends TestCase
             ->set('toldVia', 'phone')->call('tellContractor')->assertHasNoErrors();
         $this->assertSame('contractor_told', $renewal->fresh()->status);
         $this->assertSame([['phone', $staff->name], ['phone', $staff->name]], $renewal->workers()->get()->map(fn ($w) => [$w->contractor_told_via, $w->contractor_told_by])->all());
-        $this->assertSame('Contractor told by phone the ePass is ready. Passports ready to collect.', $renewal->logs()->value('remarks'));
+        $this->assertSame('Contractor notified by phone that the ePass is ready. Passports ready to collect.', $renewal->logs()->value('remarks'));
         $this->assertFalse($renewal->fresh()->isDone());
 
         $page->call('startProgress', 'contractor_told')->set('handoverType', 'courier')->set('actionNote', 'EX123')->call('handOver')->assertHasNoErrors();
@@ -614,14 +781,13 @@ class PermitRenewalTest extends TestCase
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
             ->call('startProgress', 'approved')
             ->set("jimChoices.{$thura}", 'stuck')->call('submitToJim')->assertHasErrors("jimChoices.{$thura}")
-            ->set("jimChoices.{$thura}", 'special_pass')->set('specialPassReason', 'FOMEMA appeal')->call('submitToJim')->assertHasNoErrors();
+            ->set("jimChoices.{$thura}", 'special_pass')->call('submitToJim')->assertHasNoErrors();
 
         $renewal->refresh();
         $this->assertSame([['submitted', null], ['submitted', null], ['approved', 'special_pass']], $stages());
         $this->assertSame([today()->toDateString(), $staff->name], [$renewal->workers[2]->held_at->toDateString(), $renewal->workers[2]->held_by]);
         $this->assertSame('submitted', $renewal->status, "At its least advanced worker's stage, the one on hold left out.");
-        // Then the Special Pass applied for (see test_a_worker_put_on_hold_for_a_special_pass_…)
-        $this->assertSame('Submitted to JIM for Aung Min and Kyaw Zin. On hold: Thura Oo (Special Pass).', $renewal->logs()->pluck('remarks')[1]);
+        $this->assertSame('Submitted to JIM for Aung Min and Kyaw Zin. On hold: Thura Oo (Special Pass).', $renewal->logs()->value('remarks'));
         $page->assertSee('Next: Record JIM result · Aung Min and Kyaw Zin')->assertSee('1 on hold')
             ->assertSee('On hold · Thura Oo')->assertSee('Special Pass since '.today()->format('d M Y').'.');
 
@@ -672,78 +838,28 @@ class PermitRenewalTest extends TestCase
             ->assertSeeHtml(route('contractors.show', [$contractor, 'application' => $pendingPass->application_id]));
     }
 
-    public function test_staff_apply_for_a_special_pass_for_a_worker_until_they_go_to_jim_and_it_goes_to_the_ceo(): void
+    public function test_a_worker_put_on_hold_for_a_special_pass_is_only_noted_with_nothing_applied_for_or_sent_to_the_ceo(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 5)], 'in_approval', ['approval_step' => 'processed']);
-        $aung = $renewal->workers->sole();
-        $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
-        $staff = $this->staff();
-
-        $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
-            ->assertSeeHtml("Apply for a Special Pass for {$aung->name}")
-            ->call('startSpecialPass', $aung->id)
-            ->call('applyForSpecialPass')->assertHasErrors(['specialPassReason' => 'required'])
-            ->set('specialPassReason', 'Passport renewal at the embassy or lost passport')->call('applyForSpecialPass')->assertHasNoErrors();
-
-        // Saved in the contractor's Special Pass tab as if made there, linked to the worker, and sent to the CEO
-        $application = SpecialPassApplication::sole();
-        $pass = $application->passes->sole();
-        $this->assertSame([$contractor->id, 'Passport renewal at the embassy or lost passport', $staff->name, 'pending'],
-            [$application->contractor_id, $application->reason, $application->applied_by, $application->status()]);
-        $this->assertSame([$contractor->id, $aung->worker_id, $aung->passport_no], [$pass->contractor_id, $pass->worker_id, $pass->passport_no]);
-        $this->assertSame($pass->id, $aung->fresh()->special_pass_id);
-        $this->assertSame('pending', $application->approvalRequest->status);
-        $this->assertSame(1, $ceo->notifications()->where('type', ApprovalRequested::class)->count());
-        $this->assertSame("Applied for a Special Pass for Aung Min ({$application->reference_no}): Passport renewal at the embassy or lost passport. Sent to the CEO for approval.",
-            $renewal->logs()->value('remarks'));
-
-        // Not twice while it is pending, nor once the worker has gone to JIM
-        $page->assertSee('1 with a Special Pass')->assertDontSeeHtml("Apply for a Special Pass for {$aung->name}")
-            ->call('startSpecialPass', $aung->id)->assertStatus(400);
-        $submitted = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin', 5)], 'submitted');
-        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $submitted])
-            ->call('startSpecialPass', $submitted->workers->sole()->id)->assertStatus(400);
-    }
-
-    public function test_a_worker_put_on_hold_for_a_special_pass_gets_one_applied_for_unless_one_is_pending_or_in_force(): void
-    {
-        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $workers = [$this->worker($contractor, 'Aung Min', 5), $this->worker($contractor, 'Kyaw Zin', 5), $this->worker($contractor, 'Thura Oo', 5), $this->worker($contractor, 'Soe Naing', 5)];
+        $workers = [$this->worker($contractor, 'Aung Min', 5), $this->worker($contractor, 'Kyaw Zin', 5), $this->worker($contractor, 'Thura Oo', 5)];
         $renewal = $this->renewal($contractor, $workers, 'approved');
-        [$aung, $kyaw, $thura, $soe] = $renewal->workers->modelKeys();
-        // Applied for in the Special Pass tab after the renewal was keyed in, so not linked yet
+        [$aung, $kyaw] = $renewal->workers->modelKeys();
+        // Applied for in the Special Pass tab after the renewal was keyed in, so not linked
         $kyawPass = $this->specialPass($contractor, $workers[1], today()->subDays(5));
-        User::factory()->ceo()->create();
+        $ceo = User::factory()->ceo()->create();
         $staff = $this->staff();
 
-        $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
             ->call('startProgress', 'approved')
             ->assertSee("Special Pass {$kyawPass->application->reference_no} · Active")
-            ->set("jimChoices.{$aung}", 'special_pass')->set("jimChoices.{$kyaw}", 'special_pass')->set("jimChoices.{$thura}", 'senarai_syak')
-            // Asked only for whoever has none pending or in force
-            ->assertSee('Special Pass reason')->assertSee('Aung Min has no Special Pass.')
-            ->call('submitToJim')->assertHasErrors(['specialPassReason' => 'required']);
-        $this->assertSame(1, SpecialPassApplication::count());
-
-        $page->set('specialPassReason', 'FOMEMA appeal')->call('submitToJim')->assertHasNoErrors();
-
-        $application = SpecialPassApplication::latest('id')->first();
-        $lines = $renewal->workers()->get()->keyBy('id');
-        $this->assertSame([2, 'FOMEMA appeal', [$workers[0]->id]], [SpecialPassApplication::count(), $application->reason, $application->passes->pluck('worker_id')->all()]);
-        $this->assertSame([$application->passes->sole()->id, $kyawPass->id, null, null], $lines->pluck('special_pass_id')->values()->all());
-        $this->assertSame(['submitted', 'approved', 'approved', 'approved'], [$lines[$soe]->stage, $lines[$aung]->stage, $lines[$kyaw]->stage, $lines[$thura]->stage]);
-        $this->assertSame('pending', ApprovalRequest::where('subject_type', $application->getMorphClass())->where('subject_id', $application->id)->value('status'));
-        $this->assertSame([
-            "Applied for a Special Pass for Aung Min ({$application->reference_no}): FOMEMA appeal. Sent to the CEO for approval.",
-            "Linked Kyaw Zin to their Special Pass {$kyawPass->application->reference_no}.",
-        ], $renewal->logs()->limit(2)->pluck('remarks')->all());
-
-        // Kept on hold later: nothing applied for again
-        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
-            ->call('startProgress', 'approved')->assertDontSee('Special Pass reason')
+            ->set("jimChoices.{$aung}", 'special_pass')->set("jimChoices.{$kyaw}", 'special_pass')
             ->call('submitToJim')->assertHasNoErrors();
-        $this->assertSame(2, SpecialPassApplication::count());
+
+        $lines = $renewal->workers()->get();
+        $this->assertSame([['approved', 'special_pass', null], ['approved', 'special_pass', null], ['submitted', null, null]],
+            $lines->map(fn ($line) => [$line->stage, $line->hold_reason, $line->special_pass_id])->all());
+        $this->assertSame([1, 0], [SpecialPassApplication::count(), $ceo->notifications()->count()]);
+        $this->assertSame('Submitted to JIM for Thura Oo. On hold: Aung Min (Special Pass), Kyaw Zin (Special Pass).', $renewal->logs()->value('remarks'));
     }
 
     public function test_an_application_made_in_the_special_pass_tab_is_linked_to_a_renewal_not_yet_at_jim_and_shows_it(): void
@@ -831,11 +947,10 @@ class PermitRenewalTest extends TestCase
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $leaving = $this->worker($contractor, 'Thura Oo', -10, ['substatus' => 'Permit Expired']);
-        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 5), $leaving], 'in_approval', ['approval_step' => 'processed', 'approval_round' => 1]);
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 5), $leaving]);
         [$aung, $thura] = $renewal->workers->modelKeys();
         $staff = $this->holding('operation', 'Aida Kamaruddin');
-        $renewal->completeStep($staff);
-        $renewal->update(['status' => 'approved', 'approval_step' => null]);
+        $this->processed($renewal, $staff)->update(['status' => 'approved']);
         $renewal->workers()->update(['stage' => 'approved']);
         $renewal->workers()->whereKey($thura)->update(['hold_reason' => 'senarai_syak', 'held_at' => today()->subDays(20)]);
         $this->assertSame('Renewal In-Progress', $leaving->fresh()->substatus);
@@ -864,12 +979,12 @@ class PermitRenewalTest extends TestCase
         $workers = [$this->worker($contractor, 'Aung Min', 20)];
         $draft = $this->renewal($contractor, $workers, attributes: ['eclab_no' => 'eCLAB-2921', 'documents_received' => null, 'receipt_no' => null]);
 
-        // No counter documents: only the payment's ref. no. is needed before it is sent for approval
-        $this->assertSame('Key in the e-CLAB payment ref. no. first.', $draft->sendProblem());
+        // No counter documents: only the payment's ref. no. is needed before it is processed
+        $this->assertSame('Key in the e-CLAB payment ref. no. first.', $draft->processProblem());
         Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $draft])->set('tab', 'documents')
             ->assertSee('Paid in e-CLAB')->assertSee('Not needed')->assertDontSee('Original passport')->assertDontSee('Jabatan Imigresen')
             ->set('receiptNo', 'OR-L-123456-1234')->assertHasNoErrors();
-        $this->assertNull($draft->fresh()->sendProblem());
+        $this->assertNull($draft->fresh()->processProblem());
         foreach (['received.passport' => today()->toDateString(), 'fees' => ['clab']] as $field => $value) {
             Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $draft->fresh()])->set($field, $value)->assertStatus(400);
         }
@@ -888,6 +1003,257 @@ class PermitRenewalTest extends TestCase
         $this->assertSame(['completed', null], [$renewal->workers[0]->stage, $renewal->workers[0]->handover_type]);
         $this->assertSame('ePass and CIDB temporary pass uploaded to e-CLAB (eCLAB-2922). Renewal completed.', $renewal->logs()->value('remarks'));
         $this->assertSame([$staff->name, 'ePass and CIDB temporary pass uploaded to e-CLAB (eCLAB-2922). Renewal completed.'], [$renewal->done_by, $renewal->done_note]);
+    }
+
+    public function test_the_contractor_is_asked_about_its_runaway_workers_with_the_epass_and_each_answer_is_recorded(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $runaway = ['status' => 'inactive', 'substatus' => 'Runaway'];
+        $budi = $this->worker($contractor, 'Budi Santoso', -90, $runaway + ['nationality' => 'Indonesia']);
+        $aung = $this->worker($contractor, 'Aung Ko', -90, $runaway);
+        $sone = $this->worker($contractor, 'Sone Vilay', -90, $runaway + ['nationality' => 'Laos']);
+        $this->worker($this->contractor('Lain Bina Sdn. Bhd.'), 'Other Runaway', -90, $runaway);
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin', 5)], 'tp_received', ['tp_received_at' => today()->subDay()]);
+        $staff = $this->staff();
+        $asked = fn () => RunawayCheck::where('permit_renewal_id', $renewal->id)->orderBy('worker_id')->pluck('answer', 'worker_id')->all();
+
+        // Told the ePass is ready, the contractor is asked about its runaway workers, each with its Cancel Permit fee
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
+            ->call('startProgress', 'tp_received')
+            ->assertSet('runawayAnswers', [$aung->id => '', $budi->id => '', $sone->id => ''])
+            ->assertSeeInOrder(['Runaway workers', 'Aung Ko', 'RM 750.00', 'Budi Santoso', 'RM 250.00', 'Sone Vilay', 'fee not set'])
+            ->assertDontSee('Other Runaway')
+            ->set("runawayAnswers.{$budi->id}", 'with_contractor')->set("runawayAnswers.{$aung->id}", 'left_contractor')
+            ->set("runawayAnswers.{$sone->id}", 'gone')->call('tellContractor')->assertHasErrors("runawayAnswers.{$sone->id}")
+            ->set("runawayAnswers.{$sone->id}", '')->call('tellContractor')->assertHasNoErrors();
+
+        // Still with it: Hired again. No longer with it: still Runaway, its Cancel Permit due. No answer yet: awaited.
+        $this->assertSame([$budi->id => 'with_contractor', $aung->id => 'left_contractor', $sone->id => null], $asked());
+        $this->assertSame(['active', 'Hired', "Mega Bina Sdn. Bhd. said the worker is still with them (PLKS renewal {$renewal->workorder_no})."],
+            [$budi->fresh()->status, $budi->fresh()->substatus, $budi->statusChanges()->value('reason')]);
+        $this->assertSame(['inactive', 'Runaway'], [$aung->fresh()->status, $aung->fresh()->substatus]);
+        $this->assertSame(['ePass emailed to the contractor. Passports ready to collect.',
+            "Asked Mega Bina Sdn. Bhd. about its runaway workers: Aung Ko ({$aung->passport_no}), Budi Santoso ({$budi->passport_no}) and Sone Vilay ({$sone->passport_no}). "
+            ."Still with their contractor, set back to Hired: Budi Santoso ({$budi->passport_no}). "
+            ."No longer with their contractor: Aung Ko ({$aung->passport_no}). Cancel Permit due once the police report and fee are in."],
+            $renewal->logs()->take(2)->pluck('remarks')->all());
+        $logged = ActivityLog::where('subject_type', $aung->getMorphClass())->where('subject_id', $aung->id)->get()->first(fn (ActivityLog $log) => isset($log->fields['runaway_check']));
+        $this->assertSame([null, 'Mega Bina Sdn. Bhd.: No longer with them ('.today()->format('d M Y').')'], $logged->fields['runaway_check']);
+
+        // Its Cancel Permit is due in Labour > Change Status
+        $due = fn () => Livewire::actingAs($staff)->test(ChangeStatus::class)->set('reportDue', true)->set('cancelPermitDue', true)->assertSet('reportDue', false)
+            ->instance()->workers->pluck('name')->all();
+        $this->assertSame(['Aung Ko'], $due());
+
+        // The answer still awaited comes later, on the renewal page
+        $page = Livewire::actingAs($staff)->withQueryParams(['tab' => 'workers'])->test(Show::class, ['renewal' => $renewal->fresh()])
+            ->assertSee('Awaiting Mega Bina Sdn. Bhd.')
+            ->assertSeeInOrder(['Runaway workers', 'Aung Ko', 'No longer with them', 'Cancel Permit due', 'Sone Vilay', 'Awaiting answer', 'Budi Santoso', 'Still with them', 'Set back to Hired'])
+            ->call('startRunawayAnswers')->assertSet('runawayAnswers', [$sone->id => ''])
+            ->call('saveRunawayAnswers')->assertHasErrors(['runawayAnswers' => 'Choose at least one answer. The others wait for theirs.'])
+            ->set("runawayAnswers.{$sone->id}", 'with_contractor')->call('saveRunawayAnswers')->assertHasNoErrors()
+            ->assertDontSee('Awaiting Mega Bina Sdn. Bhd.');
+        $this->assertSame(['active', 'Hired'], [$sone->fresh()->status, $sone->fresh()->substatus]);
+        $this->assertSame([$budi->id => 'with_contractor', $aung->id => 'left_contractor', $sone->id => 'with_contractor'], $asked());
+        $this->assertSame("Still with their contractor, set back to Hired: Sone Vilay ({$sone->passport_no}).", $renewal->logs()->value('remarks'));
+        $page->call('startRunawayAnswers')->assertStatus(400);
+
+        // Its next renewal names the one no longer with it, but doesn't ask again
+        $next = $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo', 5)], 'tp_received', ['tp_received_at' => today()]);
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $next])->call('startProgress', 'tp_received')
+            ->assertSet('runawayAnswers', [])->assertSee('Aung Ko: no longer with them, the police report and Cancel Permit fee still to come.')
+            ->call('tellContractor')->assertHasNoErrors();
+        $this->assertSame(1, $aung->runawayChecks()->count());
+
+        // Once its permit is cancelled, it is no longer due
+        Livewire::actingAs($staff)->test(ChangeStatus::class)->call('toggle', $aung->id)->set('newSubstatus', Worker::CANCEL_PERMIT_SUBSTATUS)->set('reason', 'OR110721-KL')
+            ->call('reviewSelection')->assertHasNoErrors()->call('applyChanges');
+        $this->assertSame([], $due());
+    }
+
+    public function test_from_eclab_the_contractor_is_asked_about_its_runaway_workers_when_the_epass_goes_to_eclab(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $aung = $this->worker($contractor, 'Aung Ko', -90, ['status' => 'inactive', 'substatus' => 'Runaway']);
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin', 20)], 'tp_received', ['eclab_no' => 'eCLAB-2922', 'tp_received_at' => today()->subDay()]);
+
+        Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $renewal])
+            ->call('startProgress', 'tp_received')->assertSet('runawayAnswers', [$aung->id => ''])
+            ->set("runawayAnswers.{$aung->id}", 'left_contractor')->call('uploadToEclab')->assertHasNoErrors();
+
+        $this->assertSame(['left_contractor', 'completed'], [$aung->runawayChecks()->sole()->answer, $renewal->fresh()->status]);
+        $this->assertSame('ePass and CIDB temporary pass uploaded to e-CLAB (eCLAB-2922). Renewal completed.', $renewal->logs()->value('remarks'));
+    }
+
+    public function test_notify_contractor_opens_the_email_on_hold_while_the_contractor_has_runaway_workers_else_ready(): void
+    {
+        ListOption::inList('nationalities')->update(['cancel_permit_fee' => null]);
+        ListOption::inList('nationalities')->whereIn('value', ['Indonesia', 'Thailand'])->update(['cancel_permit_fee' => 250]);
+        ListOption::inList('nationalities')->where('value', 'Vietnam')->update(['cancel_permit_fee' => 1500]);
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $runaway = ['status' => 'inactive', 'substatus' => 'Runaway'];
+        $budi = $this->worker($contractor, 'Budi Santoso', -90, $runaway + ['nationality' => 'Indonesia']);
+        $aung = $this->worker($contractor, 'Aung Ko', -90, $runaway);
+        $aung->runawayChecks()->create(['contractor_id' => $contractor->id, 'asked_on' => today()->subMonth(), 'asked_by' => 'Nurul Nadia',
+            'answer' => 'left_contractor', 'answered_on' => today()->subMonth(), 'answered_by' => 'Nurul Nadia']);
+        $kyaw = $this->worker($contractor, 'Kyaw Zin', 5);
+        $thura = $this->worker($contractor, 'Thura Oo', 5);
+        $renewal = $this->renewal($contractor, [$kyaw, $thura], 'tp_received', ['tp_received_at' => today()->subDay()]);
+        $renewal->workers()->where('worker_id', $kyaw->id)->update(['outcome' => 'renewed', 'new_passport_no' => 'A04103260']);
+        $renewal->workers()->where('worker_id', $thura->id)->update(['outcome' => 'not_renewed']);
+        $runningNo = Str::before($renewal->workorder_no, '/');
+        $staff = $this->staff();
+        $url = route('renewals.notify-email', $renewal);
+
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])->call('startProgress', 'tp_received')->assertSee($url, false);
+
+        // On hold while the contractor has Runaway workers, those asked about before too; the ePass and TP only for the worker renewed
+        $hold = strtr(NotifyContractorEmail::HOLD_BODY, [
+            '{ready_passports}' => 'two (2) ready passports',
+            '{ready_workers}' => "Kyaw Zin\tA04103260\nThura Oo\t{$thura->passport_no}",
+            '{runaway_count}' => '2 workers',
+            '{runaway_workers}' => "{$aung->passport_no}\tAung Ko\n{$budi->passport_no}\tBudi Santoso",
+            '{cancel_permit_fees}' => "RM250.00 – Indonesia / Thailand\nRM1,500.00 – Vietnam",
+        ]);
+        $page = Livewire::actingAs($staff)->test(NotifyEmail::class, ['renewal' => $renewal])
+            ->assertSet('kind', 'hold')
+            ->assertSet('to', 'office@example.com')
+            ->assertSet('subject', "PASSPORT READY HOLD - {$runningNo} Mega Bina Sdn. Bhd.")
+            ->assertSet('message', $hold)
+            ->assertSee('ePass and TP CIDB · A04103260')->assertDontSee("ePass and TP CIDB · {$thura->passport_no}")
+            ->assertSee('Borang Bayaran Atas Talian')
+            // Staff change it as they like; Start again writes it from the template again
+            ->set('message', 'Dear Sir/Madam, your passports are ready.')->call('startAgain')->assertSet('message', $hold);
+        $page->call('downloadPaymentForm')->assertFileDownloaded('Borang Bayaran Atas Talian.pdf');
+
+        // Ready, for a contractor with no Runaway workers: no payment form
+        $plainContractor = $this->contractor('Jaya Teknik Sdn. Bhd.', ['pic_name' => '']);
+        $minThu = $this->worker($plainContractor, 'Min Thu', 5);
+        $plain = $this->renewal($plainContractor, [$minThu], 'tp_received', ['tp_received_at' => today()->subDay()]);
+        $plainRunningNo = Str::before($plain->workorder_no, '/');
+        Livewire::actingAs($staff)->test(NotifyEmail::class, ['renewal' => $plain])
+            ->assertSet('kind', 'ready')
+            ->assertSet('subject', "PASSPORT READY - {$plainRunningNo} Jaya Teknik Sdn. Bhd.")
+            ->assertSet('message', strtr(NotifyContractorEmail::READY_BODY, ['{ready_passports}' => 'one (1) ready passport', '{ready_workers}' => "Min Thu\t{$minThu->passport_no}"]))
+            ->assertSee("ePass and TP CIDB · {$minThu->passport_no}")->assertDontSee('Borang Bayaran Atas Talian');
+
+        // The PIC changes either email's template on the same page, for every renewal and everyone: only variables SKIM knows, no list in the subject
+        $page = Livewire::actingAs($staff)->test(NotifyEmail::class, ['renewal' => $renewal])->set('tab', 'template')
+            ->assertSet('editingKind', 'hold')->assertSet('templateBody', NotifyContractorEmail::HOLD_BODY)->assertSee('SKIM\'s own, not changed yet.')
+            ->set('editingKind', 'ready')->assertSet('templateBody', NotifyContractorEmail::READY_BODY)
+            ->set('templateSubject', 'Passports for {ready_workers}')->set('templateBody', "Dear {pic},\n\n{ready_workers}")->call('saveTemplate')
+            ->assertHasErrors(['templateSubject', 'templateBody']);
+        $this->assertSame(['{ready_workers}: a list goes in the message only.', '{pic}: not a variable SKIM knows. Pick from Variables.'],
+            [$page->errors()->first('templateSubject'), $page->errors()->first('templateBody')]);
+        // Not this renewal's email: it isn't written again
+        $page->set('templateSubject', 'Passports ready: {workorder_no}')
+            ->set('templateBody', "Dear {pic_name},\r\n\r\nReady:\r\n{ready_workers}\r\n\r\nNot renewed:\r\n{not_renewed_workers}\r\n\r\nFrom {sender}")
+            ->call('saveTemplate')->assertHasNoErrors()->assertSet('message', $hold);
+        $this->assertSame(['Passports ready: {workorder_no}', NotifyContractorEmail::HOLD_SUBJECT],
+            [NotifyContractorEmail::shared('ready')['subject'], NotifyContractorEmail::shared('hold')['subject']]);
+        // A paragraph with a variable that has nothing for the renewal is left out
+        $other = User::factory()->create(['name' => 'Aida Kamaruddin', 'role' => User::ROLE_STAFF]);
+        Livewire::actingAs($other)->test(NotifyEmail::class, ['renewal' => $plain])
+            ->assertSet('templateSubject', 'Passports ready: {workorder_no}')->assertSee('Last changed by Nurul Nadia on '.today()->format('d M Y').'.')
+            ->assertSet('message', "Dear Sir/Madam,\n\nReady:\nMin Thu\t{$minThu->passport_no}\n\nFrom Aida Kamaruddin");
+        // SKIM's own template comes back in the form, saved only with Save template
+        $page->call('restoreTemplate')->assertSet('templateBody', NotifyContractorEmail::READY_BODY);
+        $this->assertSame('Passports ready: {workorder_no}', NotifyContractorEmail::shared('ready')['subject']);
+
+        // Each one can make their own version from everyone's, used by them only
+        Livewire::actingAs($other)->test(NotifyEmail::class, ['renewal' => $plain])->set('tab', 'template')
+            ->set('editing', 'mine')->assertSet('templateSubject', 'Passports ready: {workorder_no}')->assertSee('You have no version of your own yet.')
+            ->set('templateSubject', 'Your passports: {workorder_no}')->set('templateBody', "Hi {pic_name},\n\n{ready_workers}\n\n{sender}")
+            ->call('saveTemplate')->assertHasNoErrors()
+            ->assertSet('source', 'mine')->assertSet('message', "Hi Sir/Madam,\n\nMin Thu\t{$minThu->passport_no}\n\nAida Kamaruddin");
+        $this->assertSame('Passports ready: {workorder_no}', NotifyContractorEmail::shared('ready')['subject']);
+        Livewire::actingAs($staff)->test(NotifyEmail::class, ['renewal' => $plain])
+            ->assertSet('subject', "Passports ready: {$plain->workorder_no}")
+            // One without a version of their own has only everyone's
+            ->set('source', 'mine')->assertSet('source', 'everyone');
+        // Opened again, theirs is used for that email only, or everyone's if they choose; deleted, everyone's again
+        Livewire::actingAs($other->fresh())->test(NotifyEmail::class, ['renewal' => $renewal])->assertSet('source', 'everyone');
+        Livewire::actingAs($other->fresh())->test(NotifyEmail::class, ['renewal' => $plain])
+            ->assertSet('source', 'mine')->assertSet('subject', "Your passports: {$plain->workorder_no}")
+            ->set('source', 'everyone')->assertSet('subject', "Passports ready: {$plain->workorder_no}")
+            ->set('source', 'mine')->set('tab', 'template')->assertSet('editing', 'mine')->assertSet('templateSubject', 'Your passports: {workorder_no}')
+            ->call('deleteOwnTemplate')->assertSet('source', 'everyone')->assertSet('subject', "Passports ready: {$plain->workorder_no}");
+        $this->assertNull(NotifyContractorEmail::own($other->fresh(), 'ready'));
+
+        // Only for a counter renewal with workers whose ePass is ready, and for those who can change renewals
+        $this->actingAs($staff)->get($url)->assertOk()->assertSee('Notify Contractor by Email');
+        $this->actingAs(User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]))->get($url)->assertForbidden();
+        $eclab = $this->renewal($contractor, [$this->worker($contractor, 'Min Thu', 5)], 'tp_received', ['eclab_no' => 'eCLAB-2923']);
+        $notReady = $this->renewal($contractor, [$this->worker($contractor, 'Zaw Win', 5)], 'jim_received');
+        $this->actingAs($staff)->get(route('renewals.notify-email', $eclab))->assertNotFound();
+        $this->actingAs($staff)->get(route('renewals.notify-email', $notReady))->assertNotFound();
+    }
+
+    public function test_documents_uploaded_to_the_application_are_for_it_only_or_go_on_the_workers_records_too(): void
+    {
+        Storage::fake();
+        $pdf = fn (string $name) => UploadedFile::fake()->create($name, 200, 'application/pdf');
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $aung = $this->worker($contractor, 'Aung Min', 20);
+        $kyaw = $this->worker($contractor, 'Kyaw Zin', 20);
+        $renewal = $this->renewal($contractor, [$aung, $kyaw]);
+        [$aungLine, $kyawLine] = $renewal->workers;
+        $staff = $this->staff();
+
+        // Each file is for the application only at first; the worker whose passport no. is in its name is picked for it
+        $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
+            ->set('incoming', [$pdf("PLKS {$aung->passport_no}.pdf"), $pdf('FOMEMA results.pdf'), UploadedFile::fake()->create('Letter.docx', 50, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')])
+            ->assertSet('fileFor', ['renewal', 'renewal', 'renewal'])
+            ->assertSet('fileWorkers', [[(string) $aungLine->id], [], []])
+            ->assertSet('fileTypes', ['permit', 'medical', 'other'])
+            // For workers: a PDF or an image only, the workers named, and what an Other is
+            ->set('fileFor.0', 'workers')->set('fileFor.1', 'workers')->set('fileFor.2', 'workers')->set('fileTypes.1', 'other')
+            ->call('uploadDocuments')->assertHasErrors(['fileFor.2', 'fileWorkers.1', 'fileNotes.1'])
+            ->set('fileFor.2', 'renewal')->set('fileTypes.1', 'medical')->set('fileWorkers.1', [(string) $aungLine->id, (string) $kyawLine->id])
+            ->call('uploadDocuments')->assertHasNoErrors();
+
+        [$permit, $medical, $letter] = [
+            $renewal->documents()->where('file_name', "PLKS {$aung->passport_no}.pdf")->sole(),
+            $renewal->documents()->where('file_name', 'FOMEMA results.pdf')->sole(),
+            $renewal->documents()->where('file_name', 'Letter.docx')->sole(),
+        ];
+        Storage::assertExists([$permit->path, $medical->path, $letter->path]);
+        $this->assertSame("3 documents uploaded: PLKS {$aung->passport_no}.pdf (on the record of Aung Min, as Work permit (PLKS)), "
+            .'FOMEMA results.pdf (on the record of Aung Min and Kyaw Zin, as Medical (FOMEMA)), Letter.docx.', $renewal->logs()->value('remarks'));
+
+        // On each worker's record, sharing the file rather than a copy, named as theirs are
+        $onRecord = $aung->documents()->where('type', 'permit')->sole();
+        $this->assertSame(["{$aung->passport_no}-PLKS-1.pdf", $permit->path, $permit->id, "From PLKS renewal {$renewal->workorder_no}", $staff->id],
+            [$onRecord->file_name, $onRecord->path, $onRecord->renewal_document_id, $onRecord->description, $onRecord->uploaded_by_id]);
+        $this->assertSame([$medical->path, $medical->path], [$aung->documents()->where('type', 'medical')->value('path'), $kyaw->documents()->where('type', 'medical')->value('path')]);
+        $this->assertSame(0, $kyaw->documents()->where('type', 'permit')->count());
+        $this->actingAs($staff)->get(route('renewals.show', ['renewal' => $renewal, 'tab' => 'documents']))
+            ->assertSeeInOrder(['Application documents', 'Letter.docx', 'This application', 'FOMEMA results.pdf', 'Aung Min and Kyaw Zin', 'On their records as Medical (FOMEMA)']);
+        $page->call('downloadDocument', $letter->id)->assertFileDownloaded('Letter.docx');
+
+        // Deleted from the application, it stays on the workers' records, and so does its file
+        $page->call('confirmDeleteDocument', $permit->id)->call('deleteDocument');
+        $this->assertModelMissing($permit);
+        Storage::assertExists($onRecord->path);
+        $this->assertNull($onRecord->fresh()->renewal_document_id);
+        $this->assertSame('Document deleted: PLKS '.$aung->passport_no.'.pdf. It stays on the record of Aung Min.', $renewal->logs()->value('remarks'));
+        $page->call('confirmDeleteDocument', $letter->id)->call('deleteDocument');
+        Storage::assertMissing($letter->path);
+        // A worker's copy deleted keeps the file the application still uses
+        $this->assertTrue($aung->documents()->where('type', 'medical')->sole()->fileIsShared());
+
+        // Staff delete only what they uploaded; with Renewal view only, documents are downloaded only
+        $other = User::factory()->create(['name' => 'Aida Kamaruddin', 'role' => User::ROLE_STAFF]);
+        Livewire::actingAs($other)->test(Show::class, ['renewal' => $renewal->fresh()])->call('confirmDeleteDocument', $medical->id)->assertForbidden();
+        $viewOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
+        Livewire::actingAs($viewOnly)->test(Show::class, ['renewal' => $renewal->fresh()])->call('downloadDocument', $medical->id)->assertFileDownloaded('FOMEMA results.pdf');
+        Livewire::actingAs($viewOnly)->test(Show::class, ['renewal' => $renewal->fresh()])->call('uploadDocuments')->assertForbidden();
+        // Not another renewal's to give out
+        $another = $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo', 20)]);
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $another])->call('downloadDocument', $medical->id)->assertNotFound();
+        // Marked as done, it takes no more
+        $renewal->update(['done_at' => now(), 'done_by' => $staff->name]);
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->set('incoming', [$pdf('Late.pdf')])->call('uploadDocuments')->assertForbidden();
     }
 
     public function test_in_the_draft_a_worker_is_changed_or_taken_out_and_closing_frees_the_workers_for_another_renewal(): void
@@ -927,22 +1293,66 @@ class PermitRenewalTest extends TestCase
         Livewire::actingAs($this->staff())->test(Show::class, ['renewal' => $submitted])->call('startClose')->assertStatus(400);
     }
 
-    public function test_the_list_shows_the_eclab_no_finds_renewals_by_worker_or_eclab_no_and_shows_those_waiting_for_your_step(): void
+    public function test_the_list_shows_the_eclab_no_finds_renewals_by_worker_or_eclab_no_and_shows_those_waiting_for_you(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $mine = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)], 'in_approval', ['approval_step' => 'finance_verified', 'approval_round' => 1]);
+        $operation = $this->holding('operation', 'Aida Kamaruddin');
+        $finance = $this->holding('finance', 'Chong Mei Ling');
+        $ready = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]);
+        $sent = $this->processed($this->renewal($contractor, [$this->worker($contractor, 'Thura Oo', -3)]), $operation);
         $otherContractor = $this->contractor('Tiang Utama Bhd.');
-        $other = $this->renewal($otherContractor, [$this->worker($otherContractor, 'Kyaw Zin', 2)], attributes: ['eclab_no' => 'eCLAB-2921']);
+        $other = $this->renewal($otherContractor, [$this->worker($otherContractor, 'Kyaw Zin', 2)], attributes: ['eclab_no' => 'eCLAB-2921', 'receipt_no' => null]);
 
-        Livewire::actingAs($this->holding('finance', 'Chong Mei Ling'))->test(Index::class)
-            ->assertSee('1 renewal waiting for you')
-            ->call('showWaiting')->assertSee($mine->workorder_no)->assertDontSee($other->workorder_no);
+        // To process: complete drafts only, for those on the list. To decide: in Notifications, for the step's approver
+        Livewire::actingAs($operation)->test(Index::class)
+            ->assertSee('1 renewal waiting for you')->assertDontSee('waiting for your decision')
+            ->call('showWaiting')->assertSee($ready->workorder_no)->assertDontSee($sent->workorder_no)->assertDontSee($other->workorder_no);
+        Livewire::actingAs($finance)->test(Index::class)
+            ->assertSee('1 renewal waiting for your decision')->assertSeeHtml(route('notifications', ['tab' => 'approvals']))->assertDontSee('1 renewal waiting for you</');
 
         Livewire::actingAs($this->staff())->test(Index::class)
             ->assertDontSee('waiting for you')
             ->assertSee('eCLAB-2921')
-            ->set('search', 'Kyaw Zin')->assertSee($other->workorder_no)->assertDontSee($mine->workorder_no)
-            ->set('search', 'eCLAB-2921')->assertSee($other->workorder_no)->assertDontSee($mine->workorder_no);
+            ->set('search', 'Kyaw Zin')->assertSee($other->workorder_no)->assertDontSee($ready->workorder_no)
+            ->set('search', 'eCLAB-2921')->assertSee($other->workorder_no)->assertDontSee($ready->workorder_no);
+    }
+
+    public function test_the_list_gear_menu_picks_columns_and_exports_the_filtered_list(): void
+    {
+        Queue::fake();
+        Storage::fake();
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $withJim = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 5), $this->worker($contractor, 'Kyaw Zin', 5)], 'submitted', ['eclab_no' => 'eCLAB-2921']);
+        $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo', 5)]);
+        $staff = $this->staff();
+        $headings = fn () => preg_split('/\s*\n\s*/', trim(strip_tags(Str::after(Str::between(
+            $this->actingAs($staff)->get(route('renewals.index'))->getContent(), '<thead', '</thead>'), '>'))));
+
+        Livewire::actingAs($staff)->test(Index::class)
+            ->call('startArrange')->set('picked', [...PermitRenewalList::DEFAULT_COLUMNS, 'clab_id', 'workorder_type'])->call('saveColumns');
+        $this->assertSame(['Workorder no.', 'eCLAB no.', 'Contractor', 'Nationality', 'Workers', 'Renewed', 'Stage', 'Submitted', 'CLAB ID', 'Workorder type', 'Export', 'Edit columns'], $headings());
+
+        // Only those with JIM: the bell says which
+        Livewire::actingAs($staff)->test(Index::class)->set('stage', 'submitted')->call('export');
+        Queue::pushed(ExportList::class)->sole()->handle();
+
+        $notice = $staff->notifications()->sole();
+        $this->assertSame('1 renewal (Stage: Submitted to JIM). The file is kept for 7 days.', $notice->data['text']);
+        $csv = $this->get($notice->data['url'])->assertOk()->streamedContent();
+        $this->assertSame([
+            ['Workorder no.', 'eCLAB no.', 'Contractor', 'Nationality', 'Workers', 'Renewed', 'Stage', 'Submitted', 'CLAB ID', 'Workorder type'],
+            [$withJim->workorder_no, 'eCLAB-2921', 'Mega Bina Sdn. Bhd.', 'Myanmar', '2', '', 'Submitted to JIM', today()->subDays(10)->toDateString(), $contractor->clab_id, 'Normal/PLKS'],
+        ], array_map(fn (string $line) => str_getcsv($line, escape: ''), explode("\n", trim(Str::after($csv, "\xEF\xBB\xBF")))));
+    }
+
+    public function test_the_list_shows_each_applications_nationality(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $myanmar = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 5), $this->worker($contractor, 'Kyaw Zin', 5)], attributes: ['submitted_at' => today()->subDay()]);
+        $bangladesh = $this->renewal($contractor, [$this->worker($contractor, 'Rahim Uddin', 5, ['nationality' => 'Bangladesh'])], attributes: ['submitted_at' => today()]);
+
+        Livewire::actingAs($this->staff())->test(Index::class)
+            ->assertSeeInOrder(['Nationality', $bangladesh->workorder_no, 'Bangladesh', $myanmar->workorder_no, 'Myanmar']);
     }
 
     public function test_the_dashboard_counts_workers_due_for_counter_renewal_outside_a_renewal(): void
@@ -968,7 +1378,7 @@ class PermitRenewalTest extends TestCase
             collect(range(1, $workers))->map(fn (int $i) => $this->worker($contractor, "{$name} {$i}", 60))->all(), $status, $attributes);
 
         $draft = $renewal('Aung Min', 'draft', ['submitted_at' => '2026-12-13']);
-        $renewal('Kyaw Zin', 'in_approval', ['submitted_at' => '2026-12-05', 'approval_step' => 'finance_verified', 'approval_round' => 1, 'eclab_no' => 'eCLAB-2921']);
+        $renewal('Kyaw Zin', 'in_approval', ['submitted_at' => '2026-12-05', 'eclab_no' => 'eCLAB-2921']);
         $withJim = $renewal('Thura Oo', 'submitted', ['submitted_at' => '2026-10-24', 'jim_submitted_at' => '2026-11-10']);
         $renewal('Soe Naing', 'completed', ['submitted_at' => '2026-11-23', 'completed_at' => '2026-12-03', 'workorder_type' => 'special_pass'], workers: 2);
         $renewal('Ko Ko', 'completed', ['submitted_at' => '2026-10-14', 'completed_at' => '2026-11-23', 'eclab_no' => 'eCLAB-2922']);
@@ -994,24 +1404,92 @@ class PermitRenewalTest extends TestCase
         $this->assertSame(2, $list->set('waiting', true)->instance()->advancedFilterCount());
     }
 
+    public function test_the_workers_tab_is_searched_sorted_and_exported_even_view_only_and_opens_in_a_page_of_its_own(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $bravo = $this->worker($contractor, 'Bravo Min', 20, ['passport_no' => 'A1000000', 'nationality' => 'Myanmar']);
+        $renewal = $this->renewal($contractor, [
+            $bravo,
+            $this->worker($contractor, 'Charlie Zin', 20, ['passport_no' => 'C3000000', 'nationality' => 'Indonesia']),
+            $this->worker($contractor, 'Alpha Aung', 20, ['passport_no' => 'B2000000', 'nationality' => 'Myanmar']),
+        ]);
+        $this->specialPass($contractor, $bravo);
+        $viewOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
+        $page = Livewire::actingAs($viewOnly)->test(Show::class, ['renewal' => $renewal])
+            ->assertSee('Export')
+            ->assertSee(route('renewals.workers', $renewal));
+        $shown = fn () => $page->instance()->shownWorkers()->pluck('name')->all();
+
+        $this->assertSame(['Alpha Aung', 'Bravo Min', 'Charlie Zin'], $shown());
+        $page->call('sortWorkers', 'passport_no');
+        $this->assertSame(['Bravo Min', 'Alpha Aung', 'Charlie Zin'], $shown());
+        $page->call('sortWorkers', 'passport_no');
+        $this->assertSame(['Charlie Zin', 'Alpha Aung', 'Bravo Min'], $shown());
+        // Indonesia first, then the Myanmar workers by name.
+        $page->call('sortWorkers', 'nationality');
+        $this->assertSame(['Charlie Zin', 'Alpha Aung', 'Bravo Min'], $shown());
+
+        $page->set('workerSearch', 'myanmar');
+        $this->assertSame(['Alpha Aung', 'Bravo Min'], $shown());
+        $page->set('workerSearch', 'C3000');
+        $this->assertSame(['Charlie Zin'], $shown());
+        $page->set('workerSearch', 'nobody')->assertSee('No workers match');
+
+        $page->set('workerSearch', 'myanmar')->call('sortWorkers', 'name')->call('sortWorkers', 'name')
+            ->call('exportWorkers')
+            ->assertFileDownloaded('plks-renewal-'.str_replace('/', '-', $renewal->workorder_no).'-workers-'.today()->format('Y-m-d').'.csv');
+        ob_start();
+        $page->instance()->exportWorkers()->sendContent();
+        $lines = array_values(array_filter(explode("\n", ob_get_clean())));
+        $this->assertStringStartsWith('No.,Worker,"Special Pass",Progress', $lines[0]);
+        $this->assertCount(3, $lines);
+        $this->assertStringStartsWith('1,"Bravo Min","Pending approval"', $lines[1]);
+        $this->assertStringStartsWith('2,"Alpha Aung",,', $lines[2]);
+
+        // The page of its own lists them all, Special Pass too, with nothing to change there: no row actions even for staff on a draft.
+        $this->actingAs($this->staff())->get(route('renewals.workers', $renewal))->assertOk()
+            ->assertSee(['Alpha Aung', 'Bravo Min', 'Charlie Zin', 'Special Pass · Pending approval', 'Export'])
+            ->assertDontSee('Open in new tab')
+            ->assertDontSee('Actions for Alpha Aung');
+        $this->actingAs($viewOnly)->get(route('renewals.workers', $renewal))->assertOk();
+    }
+
+    public function test_each_workers_row_actions_are_in_one_menu_holding_only_what_can_be_done_to_them(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $draft = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', 20)]);
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $draft])
+            ->assertSee(['Actions for Aung Min', 'Change details', 'Take out of the renewal'])
+            ->assertDontSee('Leave out: not submitted to JIM');
+
+        $approved = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin', 20), $submitted = $this->worker($contractor, 'Zaw Win', 20)], 'approved');
+        $approved->workers()->where('worker_id', $submitted->id)->update(['stage' => 'submitted', 'jim_submitted_at' => today()]);
+
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $approved->fresh()])
+            ->assertSee(['Actions for Kyaw Zin', 'Leave out: not submitted to JIM'])
+            ->assertDontSee(['Actions for Zaw Win', 'Change details', 'Take out of the renewal']);
+    }
+
     public function test_management_cannot_open_the_renewal_pages(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]);
         $management = User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
 
-        foreach ([route('renewals.dashboard'), route('renewals.index'), route('renewals.create'), route('renewals.show', $renewal)] as $url) {
+        foreach ([route('renewals.dashboard'), route('renewals.index'), route('renewals.create'), route('renewals.show', $renewal), route('renewals.workers', $renewal)] as $url) {
             $this->actingAs($management)->get($url)->assertForbidden();
         }
         $this->actingAs($this->staff())->get(route('renewals.show', $renewal))->assertOk()->assertSee($renewal->workorder_no);
     }
 
-    public function test_a_renewal_done_when_it_ends_is_marked_done_again_only_by_staff_who_open_renewal_once_a_super_admin_undoes_it(): void
+    public function test_a_renewal_done_when_it_ends_is_marked_done_again_only_by_its_mark_as_done_list_once_a_super_admin_undoes_it(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min', -3)]);
-        $staff = $this->staff();
-        $vdrOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['vdr']]);
+        $staff = $this->onStatusList($this->staff(), 'renewal.mark_done');
+        $vdrOnly = $this->onStatusList(User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['vdr']]), 'renewal.mark_done');
+        $offTheList = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['renewal']]);
         $renewal->close($staff, 'The contractor withdrew.', today());
 
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
@@ -1021,7 +1499,8 @@ class PermitRenewalTest extends TestCase
         $this->actingAs($staff)->get(route('renewals.index'))->assertSeeInOrder([$renewal->workorder_no, 'Closed', 'Done']);
 
         $renewal->fresh()->undoDone(User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]), 'Closed on the wrong date.');
-        $this->assertSame([false, true], [$renewal->fresh()->canMarkDone($vdrOnly), $renewal->fresh()->canMarkDone($staff)]);
+        $this->assertSame([false, false, true], [$renewal->fresh()->canMarkDone($vdrOnly), $renewal->fresh()->canMarkDone($offTheList), $renewal->fresh()->canMarkDone($staff)]);
+        Livewire::actingAs($offTheList)->test(Show::class, ['renewal' => $renewal->fresh()])->call('startMarkDone')->assertForbidden();
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
             ->call('startMarkDone')->set('doneRemark', 'Date checked.')->call('markDone')->assertHasNoErrors()
             ->assertSee('Remark: Date checked.');

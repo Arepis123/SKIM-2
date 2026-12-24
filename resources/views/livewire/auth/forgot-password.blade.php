@@ -2,7 +2,7 @@
 <div>
     <div class="auth-title">
         <img src="{{ asset('images/clab-icon.png') }}" alt="CLAB" class="auth-icon">
-        <flux:heading size="xl" level="1">Forgot password</flux:heading>
+        <flux:heading size="xl" level="1">Forgot Password</flux:heading>
         <flux:text>We'll email you a link to set a new one.</flux:text>
     </div>
 

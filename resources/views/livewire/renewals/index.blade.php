@@ -1,13 +1,14 @@
-{{-- Renewal > PLKS renewal: every application, from the counter or from e-CLAB, same layout as the other list pages --}}
+{{-- Renewal > PLKS renewal: every application, from the counter or from e-CLAB, same layout as the other list pages.
+     After Workorder no., the columns each user picked, in their order (Edit columns, in the gear menu). --}}
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Renewal'],
-        ['label' => 'PLKS renewal', 'href' => route('renewals.index')],
+        ['label' => 'PLKS Renewal', 'href' => route('renewals.index')],
     ]" />
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">PLKS renewal</flux:heading>
+            <flux:heading size="xl" level="1">PLKS Renewal</flux:heading>
             <flux:subheading>Applications to renew Normal workers' work permits: from e-CLAB through its API (with an eCLAB no.), or at the counter when e-CLAB won't take them, usually because the permit has expired or has fewer than {{ \App\Models\PermitRenewal::COUNTER_WITHIN_DAYS }} days left.</flux:subheading>
         </div>
 
@@ -16,19 +17,38 @@
         @endcan
     </div>
 
-    {{-- Steps of the approval chain that are yours to do --}}
-    @php $mine = $this->waitingForMe; @endphp
-    @if ($mine->isNotEmpty() && ! $waiting)
-        <flux:callout color="amber" icon="user-check" inline>
-            <flux:callout.heading>{{ $mine->count() }} {{ str('renewal')->plural($mine->count()) }} waiting for you</flux:callout.heading>
-            <flux:callout.text>
-                {{ $mine->take(4)->map(fn ($renewal) => $renewal->workorder_no.' ('.\App\Models\PermitRenewal::APPROVAL_STEPS[$renewal->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
-            </flux:callout.text>
-            <x-slot name="actions">
-                <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
-            </x-slot>
-        </flux:callout>
-    @endif
+    <x-callout-stack>
+        {{-- Ready to process, for those on the Processed list --}}
+        @php
+            $mine = $this->waitingForMe;
+            $names = fn ($renewals): string => $renewals->take(4)->pluck('workorder_no')->join(', ').($renewals->count() > 4 ? ' and '.($renewals->count() - 4).' more' : '');
+        @endphp
+        @if ($mine->isNotEmpty() && ! $waiting)
+            <div class="approval-callout">
+                <flux:callout color="amber" icon="user-check" inline>
+                    <flux:callout.heading>{{ $mine->count() }} {{ str('renewal')->plural($mine->count()) }} waiting for you</flux:callout.heading>
+                    <flux:callout.text>To be processed: {{ $names($mine) }}.</flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+
+        {{-- In approval, at a step of yours: decided in Notifications --}}
+        @php $toDecide = $this->waitingForDecision; @endphp
+        @if ($toDecide->isNotEmpty())
+            <div class="approval-callout">
+                <flux:callout color="sky" icon="user-check" inline>
+                    <flux:callout.heading>{{ $toDecide->count() }} {{ str('renewal')->plural($toDecide->count()) }} waiting for your decision</flux:callout.heading>
+                    <flux:callout.text>{{ $names($toDecide) }}. You decide {{ $toDecide->count() === 1 ? 'it' : 'them' }} in your notifications.</flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" :href="route('notifications', ['tab' => 'approvals'])" wire:navigate>Open approval requests</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+    </x-callout-stack>
 
     <div class="filter-area">
         <div class="list-filters">
@@ -66,7 +86,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals at an approval step that is yours." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Drafts ready for you to process." />
                     </div>
                 </flux:popover>
             </flux:dropdown>
@@ -104,13 +124,7 @@
         <flux:table :paginate="$this->renewals" bleed>
             <flux:table.columns>
                 <flux:table.column sticky class="sticky-col" :sortable="true" :sorted="$sortBy === 'workorder_no'" :direction="$sortDirection" wire:click="sort('workorder_no')">Workorder no.</flux:table.column>
-                <flux:table.column>eCLAB no.</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'contractor'" :direction="$sortDirection" wire:click="sort('contractor')">Contractor</flux:table.column>
-                <flux:table.column align="end">Workers</flux:table.column>
-                <flux:table.column align="end">Renewed</flux:table.column>
-                <flux:table.column>Stage</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'submitted_at'" :direction="$sortDirection" wire:click="sort('submitted_at')">Submitted</flux:table.column>
-                <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
+                <x-list-headings :list="\App\Support\Lists\PermitRenewalList::class" :columns="$this->shownColumns" :$sortBy :$sortDirection />
             </flux:table.columns>
 
             <flux:table.rows>
@@ -120,20 +134,26 @@
                             <flux:link :href="route('renewals.show', $renewal)" variant="ghost" wire:navigate>{{ $renewal->workorder_no }}</flux:link>
                             <x-tag-dots :tags="$this->myTags[$renewal->id] ?? null" />
                         </flux:table.cell>
-                        <flux:table.cell>{{ $renewal->eclab_no ?? '—' }}</flux:table.cell>
-                        <flux:table.cell variant="strong" class="cell-name">
-                            <flux:link :href="route('contractors.show', $renewal->contractor)" variant="ghost" wire:navigate>{{ $renewal->contractor->name }}</flux:link>
-                        </flux:table.cell>
-                        <flux:table.cell align="end" class="tabular">{{ $renewal->workers_count }}</flux:table.cell>
-                        <flux:table.cell align="end" class="tabular">{{ $renewal->renewed_count ?? '—' }}</flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" :color="$renewal->stageColor()" inset="top bottom">{{ $renewal->stageLabel() }}</flux:badge>
-                            @if ($renewal->held_count)
-                                <flux:badge size="sm" color="amber" icon="clock" inset="top bottom">{{ $renewal->held_count }} on hold</flux:badge>
-                            @endif
-                            <x-done-badge :record="$renewal" inset="top bottom" />
-                        </flux:table.cell>
-                        <flux:table.cell>{{ $renewal->submitted_at->format('d M Y') }}</flux:table.cell>
+                        @foreach ($this->shownColumns as $column)
+                            @switch ($column)
+                                @case ('contractor')
+                                    <flux:table.cell wire:key="{{ $renewal->id }}-{{ $column }}" variant="strong" class="cell-name">
+                                        <flux:link :href="route('contractors.show', $renewal->contractor)" variant="ghost" wire:navigate>{{ $renewal->contractor->name }}</flux:link>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('stage')
+                                    <flux:table.cell wire:key="{{ $renewal->id }}-{{ $column }}">
+                                        <flux:badge size="sm" :color="$renewal->stageColor()" inset="top bottom">{{ $renewal->stageLabel() }}</flux:badge>
+                                        @if ($renewal->held_count)
+                                            <flux:badge size="sm" color="amber" icon="clock" inset="top bottom">{{ $renewal->held_count }} on hold</flux:badge>
+                                        @endif
+                                        <x-done-badge :record="$renewal" inset="top bottom" />
+                                    </flux:table.cell>
+                                    @break
+                                @default
+                                    <x-list-cell :list="\App\Support\Lists\PermitRenewalList::class" :record="$renewal" :$column />
+                            @endswitch
+                        @endforeach
                         <flux:table.cell sticky align="end" class="sticky-col">
                             <flux:dropdown position="bottom" align="end">
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $renewal->workorder_no }}" />
@@ -146,7 +166,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="8">
+                        <flux:table.cell :colspan="count($this->shownColumns) + 2">
                             <div class="table-empty">
                                 <flux:heading>No renewals found</flux:heading>
                                 @if ($this->hasFilters())
@@ -164,6 +184,8 @@
     </flux:card>
 
     <x-save-view-modal example="e-CLAB, with JIM" />
+
+    <x-arrange-columns-modal :list="\App\Support\Lists\PermitRenewalList::class" :order="$arranging" />
 
     <x-remove-tag-modal type="renewal" :$tag :total="$this->renewals->total()" />
 </div>

@@ -7,7 +7,10 @@ use App\Livewire\Concerns\SuperAdminOnly;
 use App\Models\ActivityLog;
 use App\Models\SignIn;
 use App\Models\User;
+use Closure;
+use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
@@ -18,12 +21,13 @@ use Throwable;
 
 /**
  * Super Admin > Users > Add user, or Edit: who they are (name, email, rank in CLAB) and what they can do (their role,
- * and for Staff and Management the modules they open, those they may only view, and their step in the approval chains
- * of the modules they may change; all four can be copied from a colleague), until when (for auditors, interns or
+ * and for Staff and Management the modules they open and those they may only view; all three can be copied from a
+ * colleague), until when (for auditors, interns or
  * contract staff), and for one already added their sign-ins, with "Sign out everywhere". A new user is emailed a
  * link to set their password. Super Admin can't change their own role: there is always one Super Admin. A save that
- * leaves no one whose position is CEO, or an approval step with no one holding it, is told to Super Admins in their
- * notifications.
+ * would stop them approving a step, ticking a status they are listed for, or standing in for someone, asks first
+ * (losing); one that leaves an approval step with no one to decide it is told to Super Admins in their notifications.
+ * Who approves each step is in Configuration > Approval Steps.
  */
 #[Layout('layouts.app')]
 class Form extends Component
@@ -51,9 +55,6 @@ class Form extends Component
     /** @var list<string> Of the modules ticked, those they may only view: they can't add, change or delete there. */
     public array $viewOnly = [];
 
-    /** A User::POSITIONS key, or '' for none: staff with VDR or Renewal only. */
-    public string $position = '';
-
     /**
      * The last day they may sign in (Y-m-d), or null for no end, as the date picker's clear button sends: the day
      * after, the account deactivates itself.
@@ -62,6 +63,10 @@ class Form extends Component
 
     /** A colleague's id, picked to copy their access (updatedCopyFrom): emptied again once copied. */
     public string $copyFrom = '';
+
+    /** Whether the save asks about what they would lose (losing), so the modal is filled only then. */
+    #[Locked]
+    public bool $asking = false;
 
     /** Whose access was copied last, for the note under the picker. */
     #[Locked]
@@ -80,7 +85,6 @@ class Form extends Component
         $this->role = $user->role;
         $this->modules = $user->modules ?? [];
         $this->viewOnly = $user->view_only_modules ?? [];
-        $this->position = (string) $user->position;
         $this->accessUntil = $user->access_until?->toDateString();
     }
 
@@ -94,10 +98,10 @@ class Form extends Component
     {
         return User::active()->whereIn('role', [User::ROLE_STAFF, User::ROLE_MANAGEMENT])
             ->when($this->userId, fn ($query) => $query->whereKeyNot($this->userId))
-            ->orderBy('name')->get(['id', 'name', 'role', 'modules', 'view_only_modules', 'position']);
+            ->orderBy('name')->get(['id', 'name', 'role', 'modules', 'view_only_modules']);
     }
 
-    /** A colleague picked: their role, modules, view only and approval step fill the form, to check, then save. Not their rank. */
+    /** A colleague picked: their role, modules and view only fill the form, to check, then save. Not their rank. */
     public function updatedCopyFrom(): void
     {
         abort_if($this->isSelf(), 403);
@@ -112,9 +116,8 @@ class Form extends Component
         $this->role = $from->role;
         $this->modules = $from->modules ?? [];
         $this->viewOnly = $from->view_only_modules ?? [];
-        $this->position = (string) $from->position;
         $this->copiedFrom = $from->name;
-        $this->resetErrorBag(['role', 'modules', 'viewOnly.*', 'position']);
+        $this->resetErrorBag(['role', 'modules', 'viewOnly.*']);
     }
 
     /** A module unticked is no longer view only either. */
@@ -141,7 +144,7 @@ class Form extends Component
     }
 
     /**
-     * The latest of what they added, changed, deleted, exported or downloaded (Activity Logs has the rest).
+     * The latest of what they added, changed, deleted, exported, opened, downloaded or emailed (Activity Logs has the rest).
      *
      * @return Collection<int, ActivityLog>
      */
@@ -171,57 +174,75 @@ class Form extends Component
     }
 
     /**
-     * The modules ticked that they may change, not only view.
+     * What the user being edited has in Configuration > Approvals (User::dutyNotes), by label. A Super Admin, who can
+     * decide and tick everything, only has what they are named for.
      *
-     * @return list<string>
+     * @return array<string, list<string>>
      */
-    public function editableModules(): array
+    public function duties(): array
     {
-        return array_values(array_diff($this->modules, $this->viewOnly));
-    }
-
-    /**
-     * Whether the approval step applies: Staff or Management who may change a module with an approval chain (Local
-     * Transfer, VDR, Renewal). Viewing one only gives no step in it.
-     */
-    public function hasApprovalModule(): bool
-    {
-        return $this->picksModules() && array_intersect($this->editableModules(), array_keys(User::APPROVAL_MODULES)) !== [];
-    }
-
-    /**
-     * What their approval step is in each chain of the modules they may change, as the chains differ: "VDR: step 1 of 5, Receive",
-     * or that a chain has no step for it (Operation Assistant in Renewal).
-     *
-     * @return list<string>
-     */
-    public function stepsInChains(): array
-    {
-        if (! $this->hasApprovalModule() || ! isset(User::POSITIONS[$this->position])) {
+        if (! $this->editing) {
             return [];
         }
 
-        $lines = [];
+        ['approves' => $approves, 'statusLists' => $lists, 'standIns' => $standIns] = $this->editing->dutyNotes();
+        $none = $this->picksModules() ? ['None'] : [];
 
-        foreach (User::APPROVAL_MODULES as $module => $application) {
-            if (! in_array($module, $this->editableModules(), true)) {
-                continue;
-            }
-
-            $chain = array_values($application::APPROVAL_STEPS);
-            $mine = array_keys(array_filter($chain, fn (array $step) => $step['position'] === $this->position));
-            $name = User::MODULES[$module];
-
-            $lines[] = $mine === []
-                ? "{$name}: no step for ".User::POSITIONS[$this->position]
-                : "{$name}: ".Str::plural('step', count($mine)).' '.collect($mine)->map(fn (int $index) => $index + 1)->join(', ', ' and ')
-                    .' of '.count($chain).', '.collect($mine)->map(fn (int $index) => $chain[$index]['action'])->join(', ', ' and ');
-        }
-
-        return $lines;
+        return array_filter(['Approves' => $approves ?: $none, 'Status lists' => $lists ?: $none, 'Stand-ins' => $standIns]);
     }
 
-    public function submit()
+    /**
+     * What the user could no longer do once the form is saved (User::duties): now, and after the last day set in Access
+     * until, when that is new. A period they stand in for someone is lost now when their access ends before its last day.
+     *
+     * @return array{now: array<string, list<string>>, later: array<string, list<string>>} by User::duties' keys
+     */
+    #[Computed]
+    public function losing(): array
+    {
+        $none = ['approves' => [], 'ticks' => [], 'standsIn' => []];
+        // Read again: another Computed may have filled the one kept
+        $user = $this->userId ? User::find($this->userId) : null;
+
+        if (! $user) {
+            return ['now' => $none, 'later' => $none];
+        }
+
+        $has = $user->duties();
+        $ends = $this->accessUntil && $this->accessUntil !== $user->access_until?->toDateString();
+        $keeps = $user->fill($this->access())->duties();
+
+        return [
+            'now' => collect($has)->map(fn (array $had, string $kind) => array_values(array_diff($had, $keeps[$kind])))->all(),
+            'later' => $ends ? ['standsIn' => []] + $keeps : $none,
+        ];
+    }
+
+    /** The question closed without saving. */
+    public function stopAsking(): void
+    {
+        $this->reset('asking');
+    }
+
+    /**
+     * What the form gives them, as saved.
+     *
+     * @return array<string, mixed>
+     */
+    private function access(): array
+    {
+        return [
+            'rank' => $this->rank ?: null,
+            'role' => $this->role,
+            // In menu order, whatever order they were ticked in
+            'modules' => $this->picksModules() ? array_values(array_intersect(array_keys(User::MODULES), $this->modules)) : null,
+            'view_only_modules' => $this->picksModules() ? array_values(array_intersect(array_keys(User::MODULES), $this->modules, $this->viewOnly)) ?: null : null,
+            'access_until' => $this->accessUntil ?: null,
+        ];
+    }
+
+    /** Saves. One that takes away a step they approve or a status they tick asks first, unless $confirmed there. */
+    public function submit(bool $confirmed = false)
     {
         $user = $this->editing ?? new User;
 
@@ -244,33 +265,34 @@ class Form extends Component
         $this->validate([
             'name' => ['required', 'string', 'max:100'],
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            'rank' => ['nullable', Rule::in(array_keys(User::RANKS))],
+            'rank' => ['nullable', Rule::in(array_keys(User::RANKS)), function (string $attribute, mixed $value, Closure $fail) use ($user): void {
+                // One CEO: the last step of every approval is theirs
+                if ($value === 'ceo' && ($problem = User::secondCeoProblem($user))) {
+                    $fail($problem);
+                }
+            }],
             'role' => ['required', Rule::in(array_keys(User::ROLES))],
             'modules' => $staff ? ['required', 'array', 'min:1'] : ['array'],
             'modules.*' => [Rule::in(array_keys(User::MODULES))],
             'viewOnly' => ['array'],
             'viewOnly.*' => [Rule::in($this->modules)],
-            'position' => ['nullable', Rule::in(array_keys(User::POSITIONS))],
             'accessUntil' => ['nullable', 'date_format:Y-m-d', ...($newEnd ? ['after_or_equal:today'] : [])],
         ], [
             'modules.required' => 'Tick at least one module.',
             'modules.min' => 'Tick at least one module.',
             'accessUntil.after_or_equal' => 'Pick today or a later day.',
-        ], ['rank' => 'position', 'position' => 'approval step', 'accessUntil' => 'access until']);
+        ], ['rank' => 'position', 'accessUntil' => 'access until']);
+
+        if (! $confirmed && Arr::flatten($this->losing) !== []) {
+            $this->asking = true;
+            Flux::modal('losing-steps')->show();
+
+            return;
+        }
 
         $isNew = ! $user->exists;
 
-        $user->fill([
-            'name' => $this->name,
-            'email' => $this->email,
-            'rank' => $this->rank ?: null,
-            'role' => $this->role,
-            // In menu order, whatever order they were ticked in
-            'modules' => $this->picksModules() ? array_values(array_intersect(array_keys(User::MODULES), $this->modules)) : null,
-            'view_only_modules' => $this->picksModules() ? array_values(array_intersect(array_keys(User::MODULES), $this->modules, $this->viewOnly)) ?: null : null,
-            'position' => $this->hasApprovalModule() && $this->position !== '' ? $this->position : null,
-            'access_until' => $this->accessUntil ?: null,
-        ]);
+        $user->fill(['name' => $this->name, 'email' => $this->email] + $this->access());
 
         if ($isNew) {
             // Unknown to anyone until they set their own from the emailed link
@@ -300,6 +322,6 @@ class Form extends Component
 
     public function render()
     {
-        return view('livewire.users.form')->title($this->editing ? 'Edit '.$this->editing->name : 'Add user');
+        return view('livewire.users.form')->title($this->editing ? 'Edit '.$this->editing->name : 'Add User');
     }
 }

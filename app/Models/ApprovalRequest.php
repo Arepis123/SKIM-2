@@ -4,21 +4,34 @@ namespace App\Models;
 
 use App\Notifications\ApprovalDecided;
 use App\Notifications\ApprovalRequested;
+use App\Notifications\StepDecidedForYou;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Notification;
 
 /**
- * A request from staff for the CEO's approval. Only users ranked CEO (User::isCeo) decide it, and each of them is
- * notified; the first to approve or reject decides. Management and Super Admin see every request too. The staff
- * member who asked is then notified and carries
- * on with the next step, if any: print the Immigration letter, or hand over the transferred workers. A special pass
- * needs none: the CEO's approval issues the passes.
+ * A request for approval of an application (GoesForApproval), one per round.
+ *
+ * It is sent with send(): its kind's steps (ApprovalFlow, Configuration > Approval Steps) are copied into the round
+ * (steps(), ApprovalRequestStep) and decided one after the other in Notifications, each by its approver (read live), by
+ * whoever stands in for them while they are away (ApprovalDelegation), or by any Super Admin for them, the first
+ * decision counting. Pending while open; approved once its last step is, or rejected at any step (canBeRejected). One
+ * with a draft to go back to (all but leave and Special Pass) may also be returned for correction at any step, or taken
+ * back by whoever sent it (takeBack, but for payment requests): sending it again is a new request, for a new round from
+ * the first step. Who decided each step, for whom and as what is kept on the step.
+ *
+ * Its approvers are notified as it reaches them, and see it from then; whoever asked sees where it waits ("Pending HOU
+ * Operation"), and anyone who decided a step their own part ("Verified by you"), until it is decided (statusFor). The
+ * staff member who asked is then notified and carries on with the next step, if any: print the Immigration letter, or
+ * hand over the transferred workers. A special pass needs none: its approval issues the passes.
+ *
+ * Who asked and who decided are kept by name as they were then (requested_by_name, decided_by_name), so renaming them
+ * later changes no past request; the ids stay for what each of them may see and do.
  */
 class ApprovalRequest extends Model
 {
@@ -32,15 +45,27 @@ class ApprovalRequest extends Model
         'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'module' => 'vdr', 'next' => 'Submit the batch to FWCMS.'],
         'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to JIM.'],
         'outsource_renewal' => ['label' => 'Outsource renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal on FWCMS.'],
-        'payment_request' => ['label' => 'Payment request', 'icon' => 'banknote', 'module' => 'renewal', 'next' => 'Finance pay it by FPX on FWCMS.'],
+        'payment_request' => ['label' => 'Payment request', 'icon' => 'banknote', 'module' => 'renewal', 'next' => 'Finance pay it.'],
     ];
 
+    /** Anyone but whoever decides it sees, in place of pending, where it waits or their own part (statusFor). */
     public const STATUSES = [
         'pending' => ['label' => 'Pending', 'color' => 'amber'],
         'approved' => ['label' => 'Approved', 'color' => 'green'],
         'rejected' => ['label' => 'Rejected', 'color' => 'red'],
+        'returned' => ['label' => 'Returned', 'color' => 'orange'],
         'withdrawn' => ['label' => 'Withdrawn', 'color' => 'zinc'],
+        'taken_back' => ['label' => 'Taken back', 'color' => 'zinc'],
     ];
+
+    /** Ended by whoever asked, not by a decision: cancelled, or taken back to put it right. */
+    public const NOT_DECIDED = ['withdrawn', 'taken_back'];
+
+    /** Not decided yet. */
+    public const OPEN = ['pending'];
+
+    /** Its steps, with who may decide each now: its approver, and whoever stands in for them. */
+    public const WITH_APPROVERS = ['steps.flowStep.flow', 'steps.flowStep.approver.awayNow.standIn'];
 
     protected function casts(): array
     {
@@ -62,28 +87,116 @@ class ApprovalRequest extends Model
         return $this->belongsTo(User::class, 'decided_by');
     }
 
+    /** @return HasMany<ApprovalRequestStep, $this> its round's steps, in order */
+    public function steps(): HasMany
+    {
+        return $this->hasMany(ApprovalRequestStep::class)->orderBy('sort')->orderBy('id');
+    }
+
+    /** The step it waits at, while it is open: reached and not decided. */
+    public function currentStep(): ?ApprovalRequestStep
+    {
+        return in_array($this->status, self::OPEN, true) ? $this->steps->first(fn (ApprovalRequestStep $step) => $step->isWaiting()) : null;
+    }
+
     /** The subject with what its summary and details need. */
     public static function withDetails(): array
     {
-        return ['requester', 'decider', 'subject' => fn (MorphTo $morph) => $morph->morphWith([
+        return ['requester', ...self::WITH_APPROVERS, 'subject' => fn (MorphTo $morph) => $morph->morphWith([
             LeaveApplication::class => ['worker', 'contractor'],
             SpecialPassApplication::class => ['contractor', 'passes'],
             LocalTransfer::class => ['fromContractor', 'toContractor', 'workers'],
-            VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers', 'approvalSteps'],
-            PermitRenewal::class => ['contractor', 'workers', 'approvalSteps'],
-            OutsourceRenewal::class => ['workers.contractor', 'approvalSteps'],
-            PaymentRequest::class => ['renewal', 'workers.contractor', 'approvalSteps'],
+            VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
+            PermitRenewal::class => ['contractor', 'workers'],
+            OutsourceRenewal::class => ['workers.contractor'],
+            PaymentRequest::class => ['renewal', 'contractor', 'workers.contractor'],
         ])];
     }
 
-    /** By reference no., worker, contractor or the staff member who asked. */
+    /** Open requests waiting at a step (reached, not decided). */
+    public function scopeAtAStep(Builder $query): Builder
+    {
+        return $query->whereIn($query->qualifyColumn('status'), self::OPEN)
+            ->whereHas('steps', fn (Builder $step) => $step->whereNotNull('reached_at')->whereNull('outcome'));
+    }
+
+    /**
+     * What waits for $user's decision: a request waiting at a step they approve (in a kind they may approve now:
+     * User::approvalProblem), or at one of an approver they stand in for today. A Super Admin may decide any step, but
+     * only their own steps wait for them.
+     */
+    public function scopeWaitingForDecisionBy(Builder $query, User $user): Builder
+    {
+        $own = array_filter(array_keys(ApprovalFlow::TYPES), fn (string $type) => $user->approvalProblem($user->isCeo() ? null : ApprovalFlow::TYPES[$type]['module']) === null);
+
+        return $query->where(fn (Builder $q) => $q
+            ->where(fn (Builder $q) => $q->atAStepOf($user->id, $own))
+            ->orWhere(fn (Builder $q) => $q->waitingForStandIn($user)));
+    }
+
+    /** What $user may decide today as someone's stand-in: what waits at the steps of each approver they stand in for. */
+    public function scopeWaitingForStandIn(Builder $query, User $user): Builder
+    {
+        $periods = ApprovalDelegation::current()->with('approver')->where('stand_in_id', $user->id)->get()->each->setRelation('standIn', $user);
+
+        return $query->where(function (Builder $q) use ($periods) {
+            $q->whereRaw('1 = 0');
+            foreach ($periods as $period) {
+                $types = array_filter(array_keys(ApprovalFlow::TYPES), fn (string $type) => $period->coversType($type));
+                $q->orWhere(fn (Builder $q) => $q->atAStepOf($period->approver_id, $types));
+            }
+        });
+    }
+
+    /**
+     * Open requests of $types waiting at a step whose approver is the user $approverId.
+     *
+     * @param  array<int, string>  $types  ApprovalFlow::TYPES keys
+     */
+    public function scopeAtAStepOf(Builder $query, int $approverId, array $types): Builder
+    {
+        return $query->whereIn('flow_type', array_values($types))->whereIn('status', self::OPEN)
+            ->whereHas('steps', fn (Builder $step) => $step->whereNotNull('reached_at')->whereNull('outcome')
+                ->whereHas('flowStep', fn (Builder $setup) => $setup->where('approver_id', $approverId)));
+    }
+
+    /** What $user may decide (canBeDecidedBy): what waits for them, and for a Super Admin any request waiting at a step. */
+    public function scopeDecidableBy(Builder $query, User $user): Builder
+    {
+        return $user->isSuperAdmin() ? $query->atAStep() : $query->waitingForDecisionBy($user);
+    }
+
+    /**
+     * The requests $user has a hand in: those they asked for, those at a step they approve once it is reached, those
+     * waiting for them as someone's stand-in today, and those they decided a step of or had one decided for them; every
+     * one for a Super Admin, who may decide any step.
+     */
+    public function scopeVisibleTo(Builder $query, User $user): Builder
+    {
+        return $query->when(! $user->isSuperAdmin(), fn (Builder $q) => $q->where(fn (Builder $q) => $q
+            ->where('requested_by', $user->id)
+            ->orWhere(fn (Builder $q) => $q->waitingForStandIn($user))
+            ->orWhereHas('steps', fn (Builder $step) => $step->where(fn (Builder $step) => $step
+                ->where(fn (Builder $step) => $step->whereNotNull('reached_at')->whereHas('flowStep', fn (Builder $setup) => $setup->where('approver_id', $user->id)))
+                ->orWhere('decided_by_id', $user->id)
+                ->orWhere('on_behalf_of_id', $user->id)))));
+    }
+
+    /** Who asked, by their name then; their present name only for a request kept before names were stored. */
+    public function requesterName(): string
+    {
+        return $this->requested_by_name ?? $this->requester?->name ?? '—';
+    }
+
+    /** By reference no., worker, contractor, or who asked or decided it (by their names then). */
     public function scopeSearch(Builder $query, string $term): Builder
     {
         $like = '%'.trim($term).'%';
         $named = fn ($q) => $q->where('name', 'like', $like);
 
         return $query->where(fn ($q) => $q
-            ->whereHas('requester', $named)
+            ->where('requested_by_name', 'like', $like)
+            ->orWhere('decided_by_name', 'like', $like)
             ->orWhereHasMorph('subject', [LeaveApplication::class], fn ($s) => $s->where('reference_no', 'like', $like)
                 ->orWhereHas('worker', fn ($w) => $w->where('name', 'like', $like)->orWhere('passport_no', 'like', $like))
                 ->orWhereHas('contractor', $named))
@@ -131,6 +244,9 @@ class ApprovalRequest extends Model
         if ($this->subject_type === 'local_transfer' && $this->subject?->isOutsource() && ! $this->subject->hasContract()) {
             return 'Generate the contract, then hand over the workers.';
         }
+        if ($this->subject_type === 'payment_request' && $this->subject?->purpose === 'lanjutan') {
+            return 'Finance pay it by FPX on FWCMS.';
+        }
 
         return self::TYPES[$this->subject_type]['next'] ?? '';
     }
@@ -143,6 +259,58 @@ class ApprovalRequest extends Model
     public function statusColor(): string
     {
         return self::STATUSES[$this->status]['color'];
+    }
+
+    /**
+     * The status as $user sees it, [label, color]: Pending when it waits for them. Until it is decided, whoever asked
+     * sees where it waits ("Pending HOU Operation", "Pending CEO"), anyone who decided a step their own part ("Verified
+     * by you"); then the decision, or that it was returned, taken back or withdrawn.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function statusFor(User $user): array
+    {
+        $step = $this->currentStep();
+
+        return match (true) {
+            ! $step => [$this->statusLabel(), $this->statusColor()],
+            $step->flowStep?->isDecidableBy($user) => ['Pending', 'amber'],
+            // "Verified by you": not "Approved", which is the whole request's
+            $this->requested_by !== $user->id && ($part = $this->partOf($user)) !== null => [$part === 'Decided for you' ? $part : "{$part} by you", 'sky'],
+            default => [$step->waitingLabel(), 'amber'],
+        };
+    }
+
+    /**
+     * Where one of its steps stands, [label, color], on the application's Approval tab: how it was decided, that it
+     * waits, or for one never decided, that the request ended there or before it.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function standingOf(ApprovalRequestStep $step): array
+    {
+        return match (true) {
+            $step->isDecided() => [self::STATUSES[$step->outcome]['label'], self::STATUSES[$step->outcome]['color']],
+            $step->isWaiting() && in_array($this->status, self::OPEN, true) => ['Waiting', 'amber'],
+            $step->isWaiting() => [$this->statusLabel(), $this->statusColor()],
+            default => ['Not reached', 'zinc'],
+        };
+    }
+
+    /**
+     * $user's own part in the request: Requested, if it is theirs; otherwise the last step they decided, said short
+     * ("Verified" for "Verified by HOU Operation"), or that one was decided for them. Null: they had no hand in it.
+     */
+    public function partOf(User $user): ?string
+    {
+        if ($this->requested_by === $user->id) {
+            return 'Requested';
+        }
+
+        $decided = $this->steps->filter(fn (ApprovalRequestStep $step) => $step->isDecided() && $step->decided_by_id === $user->id)->last();
+        $forThem = $this->steps->first(fn (ApprovalRequestStep $step) => $step->on_behalf_of_id === $user->id);
+
+        return $decided?->outcomeWord() ?? ($forThem ? 'Decided for you' : null);
     }
 
     public function reference(): string
@@ -199,12 +367,27 @@ class ApprovalRequest extends Model
         return ['who' => $who, 'what' => implode(' · ', array_filter($facts))];
     }
 
+    /**
+     * The request before it for the same application, which it sends again: returned for correction, or taken back.
+     * Null for the first round.
+     */
+    public function previousRound(): ?self
+    {
+        return $this->round > 1
+            ? static::with('steps')->where('subject_type', $this->subject_type)->where('subject_id', $this->subject_id)->where('round', '<', $this->round)->orderByDesc('round')->orderByDesc('id')->first()
+            : null;
+    }
+
     /** Where staff carry on once it is decided. */
     public function recordUrl(): ?string
     {
-        $s = $this->subject;
+        return $this->subject ? self::pageOf($this->subject) : null;
+    }
 
-        return match ($this->subject_type) {
+    /** The page of an application sent for approval (a TYPES kind), or null for any other record. */
+    public static function pageOf(Model $s): ?string
+    {
+        return match ($s->getMorphClass()) {
             'leave' => route('labour.leave', ['view' => $s->id]),
             'special_pass' => route('contractors.show', ['contractor' => $s->contractor_id, 'tab' => 'special-pass', 'application' => $s->id]),
             'local_transfer' => route('local-transfers.show', $s),
@@ -217,113 +400,382 @@ class ApprovalRequest extends Model
     }
 
     /**
-     * Why it can't be approved as it stands, or null. Leave is checked again (the permit or passport may have
-     * changed), and so is a transfer's receiving contractor (it may no longer be active).
+     * Everyone with a hand in the request, in order: whoever asked, then each step of its round by who did it, or who
+     * approves it now while it is still to be done. role: who the step is done by ("CEO" for "Approved by CEO"). state:
+     * done, returned, waiting, upcoming, rejected, withdrawn, taken_back or unreached (a step of one that ended before
+     * it). mark: a decision made for the step's approver ("for Datuk Hamid · Stand-in"), one by whoever sent it ("also
+     * sent it") or by someone who did an earlier step too ("also did Verified by Finance"), and a step waiting whose
+     * approver changed ("approver changed from Lim Siew Peng on 24 Dec 2026") or is away ("or Nor Azman, standing in").
+     *
+     * @return list<array{name: string, role: string, state: string, at: ?CarbonInterface, note: ?string, mark: ?string}>
+     */
+    public function chain(): array
+    {
+        $link = fn (string $name, string $role, string $state, ?CarbonInterface $at = null, ?string $note = null, ?string $mark = null): array => compact('name', 'role', 'state', 'at', 'note', 'mark');
+        $open = in_array($this->status, self::OPEN, true);
+        $chain = [$link($this->requesterName(), 'Requester', 'done', $this->requested_at)];
+        $decided = collect();
+
+        foreach ($this->steps as $step) {
+            if ($step->isDecided()) {
+                $marks = array_filter([
+                    $step->on_behalf_of_name ? 'for '.$step->on_behalf_of_name.' · '.(ApprovalRequestStep::CAPACITIES[$step->capacity] ?? '') : null,
+                    $step->decided_by_id && $step->decided_by_id === $this->requested_by ? 'also sent it' : null,
+                    ($earlier = $decided->firstWhere('decided_by_id', $step->decided_by_id)) && $step->decided_by_id ? 'also did '.$earlier->name : null,
+                ]);
+                $chain[] = $link($step->decided_by_name ?? '—', $step->holder(), match ($step->outcome) {
+                    'approved' => 'done', default => $step->outcome
+                },
+                    $step->decided_at, $step->note, implode(' · ', $marks) ?: null);
+                $decided->push($step);
+
+                continue;
+            }
+
+            $approver = $step->approver();
+            $chain[] = match (true) {
+                $open && $step->isWaiting() => $link($approver?->name ?? 'No approver yet', $step->holder(), 'waiting', null, null, implode(' · ', array_filter([
+                    ($standIn = $step->standIn()) ? "or {$standIn->name}, standing in" : null, $this->approverChangedSince($step),
+                ])) ?: null),
+                $open => $link($approver?->name ?? 'No approver yet', $step->holder(), 'upcoming'),
+                $step->isWaiting() && in_array($this->status, self::NOT_DECIDED, true) => $link('Not decided', $step->holder(), $this->status, $this->decided_at),
+                default => $link('Not reached', $step->holder(), 'unreached'),
+            };
+        }
+
+        return $chain;
+    }
+
+    /** "approver changed from Lim Siew Peng on 24 Dec 2026": the step's approver changed while it waited (the last change), or null. */
+    private function approverChangedSince(ApprovalRequestStep $step): ?string
+    {
+        $change = $step->flowStep?->changes()->where('changed_at', '>', $step->reached_at)->reorder()->latest('changed_at')->latest('id')->first();
+
+        return $change?->from_name ? 'approver changed from '.$change->from_name.' on '.$change->changed_at->format('d M Y') : null;
+    }
+
+    /**
+     * Why it can't be approved as it stands, or null: it is checked again before each approval, as things may have
+     * changed since it was sent (a worker's permit, the receiving contractor of a transfer).
      */
     public function problem(): ?string
     {
-        $s = $this->subject;
+        return $this->subject->approvalCheck();
+    }
 
-        return match ($this->subject_type) {
-            'leave' => $s->status !== 'pending'
-                ? 'The application is no longer pending.'
-                : LeaveApplication::problemFor($s->worker, $s->leave_from, $s->return_by, $s->id),
-            'special_pass' => $s->cancelled ? 'The application was withdrawn.' : null,
-            'local_transfer' => $s->status !== 'requested' || $s->approval_step !== 'ceo_approved'
-                ? "The transfer is no longer waiting for the CEO's approval."
-                : LocalTransfer::contractorProblem($s->fromContractor, $s->toContractor),
-            'vdr_batch' => match (true) {
-                ! $s->isInApproval() || $s->approval_step !== 'ceo_approved' => "The batch is no longer waiting for the CEO's approval.",
-                (bool) $s->workorder->quota?->isExpired() => 'The quota approval expired on '.$s->workorder->quota->expires_at->format('d M Y').'.',
-                default => null,
-            },
-            'permit_renewal', 'outsource_renewal' => ! $s->isInApproval() || $s->approval_step !== 'ceo_approved'
-                ? "The renewal is no longer waiting for the CEO's approval."
-                : null,
-            'payment_request' => match (true) {
-                ! $s->isInApproval() || $s->approval_step !== 'ceo_approved' => "The payment request is no longer waiting for the CEO's approval.",
-                (float) $s->total_amount > PaymentRequest::LIMIT => 'One payment request is at most RM '.number_format(PaymentRequest::LIMIT).'.',
-                default => null,
-            },
-            default => null,
+    /**
+     * The step it waits at is decided by its approver while they may, by their stand-in while they are away, or by any
+     * Super Admin for them (capacityOf); their own application, or a second step of it, too.
+     */
+    public function canBeDecidedBy(User $user): bool
+    {
+        return $this->capacityOf($user) !== null;
+    }
+
+    /** As what $user may decide the step it waits at (ApprovalFlowStep::capacityOf), or null: it waits at none, or they may not. */
+    public function capacityOf(User $user): ?string
+    {
+        $step = $this->currentStep();
+
+        return match (true) {
+            $step === null => null,
+            $step->flowStep !== null => $step->flowStep->capacityOf($user),
+            default => $user->isSuperAdmin() ? 'super_admin' : null,
         };
     }
 
-    /** Users ranked CEO decide pending requests, never their own. */
-    public function canBeDecidedBy(User $user): bool
+    /** Whether whoever decides it may reject it for good: where its kind's setup allows it (can_reject). */
+    public function canBeRejected(): bool
     {
-        return $this->status === 'pending' && $user->isCeo() && $this->requested_by !== $user->id;
+        return (bool) ($this->currentStep()?->flowStep?->flow ?? ApprovalFlow::ofType((string) $this->flow_type))?->can_reject;
     }
 
-    /** Whoever asked, the CEO, Management and Super Admin can see the request. */
+    /** Whether whoever decides it may return it for correction: one with a draft to go back to. */
+    public function canBeReturned(): bool
+    {
+        return (bool) $this->subject?->hasDraft();
+    }
+
+    /** Whether $user may take it back to its draft, to change it: it still waits, and they sent it, or they are a Super Admin. */
+    public function canBeTakenBackBy(User $user): bool
+    {
+        return (bool) $this->subject?->canBeTakenBack() && $this->currentStep() !== null && ($this->requested_by === $user->id || $user->isSuperAdmin());
+    }
+
+    /** Whether $user decides the step it waits at as someone else's: its approver's stand-in, or a Super Admin for them. */
+    public function decidesForSomeoneElse(User $user): bool
+    {
+        return in_array($this->capacityOf($user), ['stand_in', 'super_admin'], true);
+    }
+
+    /** Anyone with a part in it (scopeVisibleTo). */
     public function isVisibleTo(User $user): bool
     {
-        return $this->requested_by === $user->id || self::seesEveryRequest($user);
+        return $user->isSuperAdmin() || $this->requested_by === $user->id || $this->canBeDecidedBy($user)
+            || $this->steps->contains(fn (ApprovalRequestStep $step) => ($step->reached_at && $step->flowStep?->approver_id === $user->id)
+                || $step->decided_by_id === $user->id || $step->on_behalf_of_id === $user->id);
     }
 
-    /** The CEO decides them; Management and Super Admin follow them. Staff see only their own. */
-    public static function seesEveryRequest(User $user): bool
+    /** Who decided a step of it for $user, its approver ("Redzuan Rahman (Super Admin)"), or null: marked in their list. */
+    public function decidedForBy(User $user): ?string
     {
-        return $user->isCeo() || Gate::forUser($user)->allows('management');
+        $step = $this->steps->last(fn (ApprovalRequestStep $step) => $step->on_behalf_of_id === $user->id);
+
+        return $step ? $step->decided_by_name.' ('.(ApprovalRequestStep::CAPACITIES[$step->capacity] ?? '').')' : null;
     }
 
-    /** Send $subject to the CEO. */
-    public static function submit(Model $subject, User $by): self
+    /** Who decided it (or took it back), as the decision notice and callout say: "Datuk Hamid", "Redzuan for Datuk Hamid". */
+    public function deciderLabel(): string
     {
-        $request = static::create([
-            'subject_type' => $subject->getMorphClass(),
-            'subject_id' => $subject->getKey(),
-            'requested_by' => $by->id,
-            'requested_at' => now(),
-            'status' => 'pending',
-        ]);
+        $last = $this->status !== 'taken_back' ? $this->steps->filter->isDecided()->last() : null;
 
-        Notification::send(User::approvers()->whereKeyNot($by->id)->get(), new ApprovalRequested($request));
+        return $last?->deciderLabel() ?? $this->decided_by_name ?? '—';
+    }
+
+    /** $subject was cancelled: its request still open is withdrawn. */
+    public static function withdrawFor(Model $subject): void
+    {
+        static::openFor($subject)->get()->each->withdraw();
+    }
+
+    /**
+     * $subject (GoesForApproval) is sent for approval by $by: a request for a new round, with its
+     * kind's steps as they are now copied into it, the first reached. Its approver is told, even when they sent it.
+     */
+    public static function send(Model $subject, User $by): self
+    {
+        $type = $subject->approvalFlowType();
+        $flow = ApprovalFlow::with('steps')->where('type', $type)->firstOrFail();
+
+        $request = DB::transaction(function () use ($subject, $by, $type, $flow) {
+            $round = (int) ApprovalRequestStep::where('subject_type', $subject->getMorphClass())->where('subject_id', $subject->getKey())->max('round') + 1;
+            $request = static::create([
+                'subject_type' => $subject->getMorphClass(), 'subject_id' => $subject->getKey(), 'flow_type' => $type, 'round' => $round,
+                'requested_by' => $by->id, 'requested_by_name' => $by->name, 'requested_at' => now(), 'status' => 'pending',
+            ]);
+
+            $request->copySteps($flow);
+
+            return $request;
+        });
+
+        $request->load(self::WITH_APPROVERS);
+        $request->notifyApproverOf($request->currentStep());
 
         return $request;
     }
 
-    public function approve(User $by, ?string $note = null): void
+    /**
+     * Its round's steps, copied from its kind's setup as it is now, the first reached. Not in the Activity Logs: the
+     * request itself is, and each step once it is decided.
+     */
+    private function copySteps(ApprovalFlow $flow): void
     {
-        $this->decide($by, 'approved', $note);
+        ActivityLog::withoutRecording(fn () => $flow->steps->values()->each(fn (ApprovalFlowStep $step, int $i) => $this->steps()->create([
+            'subject_type' => $this->subject_type, 'subject_id' => $this->subject_id, 'round' => $this->round,
+            'approval_flow_step_id' => $step->id, 'sort' => $i + 1, 'name' => $step->name, 'reached_at' => $i === 0 ? $this->requested_at : null,
+        ])));
     }
 
-    public function reject(User $by, string $note): void
+    /**
+     * Runs $work in one transaction with $subject, then its open requests, locked for update, in that order wherever
+     * either changes (deciding, withdrawing, cancelling), so two people acting at once can't both succeed nor wait on
+     * each other. $work gets $subject read again under the lock, to check it still stands.
+     */
+    public static function locking(Model $subject, callable $work): mixed
     {
-        $this->decide($by, 'rejected', $note);
+        return DB::transaction(function () use ($subject, $work) {
+            $locked = $subject->newQuery()->lockForUpdate()->findOrFail($subject->getKey());
+            static::openFor($subject)->lockForUpdate()->pluck('id');
+
+            return $work($locked);
+        });
     }
 
-    /** Staff cancelled what they asked for before it was decided. */
+    /** $subject's requests not yet decided. */
+    private static function openFor(Model $subject): Builder
+    {
+        return static::where('subject_type', $subject->getMorphClass())->where('subject_id', $subject->getKey())->whereIn('status', self::OPEN);
+    }
+
+    /** @return ?string Why it wasn't approved (decided meanwhile, or it can't be as it stands), or null once it is. */
+    public function approve(User $by, ?string $note = null): ?string
+    {
+        return $this->decide($by, 'approved', $note);
+    }
+
+    /** @return ?string Why it wasn't rejected (decided meanwhile), or null once it is. */
+    public function reject(User $by, string $note): ?string
+    {
+        return $this->decide($by, 'rejected', $note);
+    }
+
+    /**
+     * Returned for correction by $by, with their reason: the application is a draft again, and whoever sent it is told.
+     *
+     * @return ?string Why it wasn't returned (decided meanwhile), or null once it is.
+     */
+    public function returnForCorrection(User $by, string $reason): ?string
+    {
+        return $this->decide($by, 'returned', $reason);
+    }
+
+    /**
+     * Taken back by $by before it is decided, to change it: the round ends with nothing more decided, and the
+     * application is a draft again. Its sender is told when a Super Admin took it back for them.
+     *
+     * @return ?string Why it wasn't taken back (decided meanwhile), or null once it is.
+     */
+    public function takeBack(User $by): ?string
+    {
+        $problem = self::locking($this->subject, function (Model $subject) use ($by) {
+            $request = static::with(self::WITH_APPROVERS)->lockForUpdate()->findOrFail($this->id);
+            if (! $request->currentStep()) {
+                return $request->alreadyDecidedMessage();
+            }
+            abort_unless($request->canBeTakenBackBy($by), 403);
+
+            $request->update(['status' => 'taken_back', 'decided_by' => $by->id, 'decided_by_name' => $by->name, 'decided_at' => now()]);
+            $subject->backToDraft();
+            $subject->takenBack($by);
+
+            return null;
+        });
+
+        if ($problem === null) {
+            $this->closeRequestNotifications();
+            $this->refresh()->load(self::withDetails());
+            if (! $this->requester?->is($by)) {
+                $this->requester?->notify(new ApprovalDecided($this));
+            }
+        }
+
+        return $problem;
+    }
+
+    /**
+     * Where it waits, as said when it is sent: "Approved by CEO (Datuk Hamid)", with their stand-in while they are away
+     * ("(Datuk Hamid, or Nor Azman standing in)"), or that the step has no approver yet.
+     */
+    public function sentToLabel(): string
+    {
+        $step = $this->currentStep();
+
+        return match (true) {
+            $step === null => 'nothing to decide',
+            ($approver = $step->approver()) !== null => "{$step->name} ({$approver->name}".(($standIn = $step->standIn()) ? ", or {$standIn->name} standing in" : '').')',
+            default => "{$step->name}, which has no approver yet: a Super Admin can decide it",
+        };
+    }
+
+    /** "Already decided by Datuk Hamid on 24 Dec 2026, 3:10 pm.": what someone deciding after the first decision is told. */
+    public function alreadyDecidedMessage(): string
+    {
+        $last = $this->steps->filter->isDecided()->last();
+        $by = $last?->decided_by_name ?? $this->decided_by_name;
+        $at = $last?->decided_at ?? $this->decided_at;
+
+        return match (true) {
+            $this->status === 'withdrawn' => 'It was withdrawn on '.$this->decided_at?->format('d M Y').'.',
+            $this->status === 'taken_back' => "It was taken back by {$this->decided_by_name} on {$this->decided_at?->format('d M Y, g:i a')}, to change it.",
+            $by !== null && $at !== null => "Already decided by {$by} on {$at->format('d M Y, g:i a')}.",
+            default => 'It is no longer waiting for a decision.',
+        };
+    }
+
+    /** Staff cancelled what they asked for before it was decided (call it within locking, with the application). */
     public function withdraw(): void
     {
-        if ($this->status === 'pending') {
+        if (in_array($this->status, self::OPEN, true)) {
             $this->update(['status' => 'withdrawn', 'decided_at' => now()]);
             $this->closeRequestNotifications();
         }
     }
 
-    private function decide(User $by, string $status, ?string $note): void
+    /**
+     * The step it waits at is decided by $by, under the lock (locking): checked again there, so the first decision
+     * counts and a later one changes nothing (its message is returned). Approved, it goes on to the next step, whose
+     * approver is told, or after the last the application is approved (GoesForApproval::approvedByAll) and whoever
+     * asked is told; rejected, it ends there; returned, it goes back to its draft, and they are told why. A decision for
+     * someone else (by the approver's stand-in, or a Super Admin) is marked so and logged as done for them, and they are
+     * told. Notices go out once it is saved.
+     */
+    private function decide(User $by, string $outcome, ?string $note): ?string
     {
-        abort_unless($this->canBeDecidedBy($by), 403);
         $note = trim((string) $note) ?: null;
+        $notices = self::locking($this->subject, function (Model $subject) use ($by, $outcome, $note) {
+            $request = static::with(self::WITH_APPROVERS)->lockForUpdate()->findOrFail($this->id);
+            $step = $request->currentStep();
 
-        DB::transaction(function () use ($by, $status, $note) {
-            match ($this->subject_type) {
-                'leave' => $this->subject->update(['status' => $status, 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]),
-                // Approved in SKIM: the passes are issued at once, valid from today
-                'special_pass' => $status === 'approved' ? $this->subject->approve() : $this->subject->update(['approval_status' => $status]),
-                'local_transfer', 'vdr_batch', 'permit_renewal', 'outsource_renewal', 'payment_request' => $this->subject->ceoDecided($by, $status, $note),
-            };
-            $this->update(['status' => $status, 'decided_by' => $by->id, 'decided_at' => now(), 'decision_note' => $note]);
-
-            // Leave approved once it has already started: the worker is away from now, not from tonight
-            if ($this->subject_type === 'leave' && $status === 'approved') {
-                $this->subject->markAway();
+            if (! $step) {
+                return $request->alreadyDecidedMessage();
             }
+            $capacity = $request->capacityOf($by);
+            abort_unless($capacity !== null && ($outcome !== 'returned' || $request->canBeReturned()) && ($outcome !== 'rejected' || $request->canBeRejected()), 403);
+            if ($outcome === 'approved' && ($problem = $subject->approvalCheck())) {
+                return "Can't approve: {$problem}";
+            }
+
+            $approver = $step->approver();
+            $forSomeoneElse = $capacity !== 'approver';
+            $record = fn () => $step->update([
+                'outcome' => $outcome, 'decided_by_id' => $by->id, 'decided_by_name' => $by->name,
+                'on_behalf_of_id' => $forSomeoneElse ? $approver?->id : null, 'on_behalf_of_name' => $forSomeoneElse ? $approver?->name : null,
+                'capacity' => $capacity, 'note' => $note, 'decided_at' => now(),
+            ]);
+            $forSomeoneElse && $approver ? ActivityLog::actingFor($approver, $record) : $record();
+            $subject->stepDecided($step);
+
+            $next = $outcome === 'approved' ? $request->steps->first(fn (ApprovalRequestStep $later) => $later->sort > $step->sort && ! $later->isDecided()) : null;
+            $notices = [];
+
+            if ($next) {
+                ActivityLog::withoutRecording(fn () => $next->update(['reached_at' => now()]));
+                $notices[] = fn () => $request->notifyApproverOf($next);
+            } else {
+                $request->update(['status' => $outcome, 'decided_by' => $by->id, 'decided_by_name' => $by->name, 'decided_at' => now(), 'decision_note' => $note]);
+                match ($outcome) {
+                    'approved' => $subject->approvedByAll($by, $note),
+                    'rejected' => $subject->rejectedInApproval($by, (string) $note),
+                    'returned' => $subject->backToDraft(),
+                };
+                if (! $request->requester?->is($by)) {
+                    $notices[] = fn () => $request->requester?->notify(new ApprovalDecided($request->fresh(self::withDetails())));
+                }
+            }
+
+            if ($forSomeoneElse && $approver) {
+                $notices[] = fn () => $approver->notify(new StepDecidedForYou($request, $step->fresh()));
+            }
+
+            return $notices;
         });
 
+        if (is_string($notices)) {
+            return $notices;
+        }
+
         $this->closeRequestNotifications();
-        $this->requester->notify(new ApprovalDecided($this->fresh(self::withDetails())));
+        array_map(fn (callable $notice) => $notice(), $notices);
+        $this->refresh()->load(self::withDetails());
+
+        return null;
+    }
+
+    /** The step it waits at has a new approver: they are told it waits for them, and it leaves the last one's unread list (and their stand-in's). */
+    public function handOver(): void
+    {
+        $this->closeRequestNotifications();
+        $this->notifyApproverOf($this->currentStep());
+    }
+
+    /** Tell the approver of $step, now reached, that it waits for them, and whoever stands in for them today. */
+    private function notifyApproverOf(?ApprovalRequestStep $step): void
+    {
+        if ($approver = $step?->approver()) {
+            $approver->notify(new ApprovalRequested($this, $step));
+            $step->standIn()?->notify(new ApprovalRequested($this, $step, $approver));
+        }
     }
 
     /** Once decided or withdrawn, the request no longer waits in anyone's unread list. */

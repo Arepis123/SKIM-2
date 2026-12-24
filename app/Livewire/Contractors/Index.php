@@ -2,8 +2,12 @@
 
 namespace App\Livewire\Contractors;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
 use App\Models\Contractor;
+use App\Support\Lists\ContractorList;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -11,15 +15,15 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
+/**
+ * Contractor > All contractors. The gear menu exports the list in the queue, or lets each user pick and arrange its
+ * columns (ContractorList has the list's rules and columns).
+ */
 #[Layout('layouts.app')]
 #[Title('Contractors')]
 class Index extends Component
 {
-    use SavesViews;
-    use WithPagination;
-
-    /** Columns users may sort by (guards against arbitrary column names). */
-    private const SORTABLE = ['clab_id', 'name', 'state', 'pic_name', 'workers', 'status', 'registered_at', 'cidb_grade', 'cidb_expires_at', 'membership_status', 'membership_expires_at'];
+    use ArrangesColumns, ExportsList, SavesViews, WithPagination;
 
     /** Filters in the "Filters" popover (counted on its badge). */
     private const ADVANCED_FILTERS = ['membership', 'cidb', 'state', 'grade', 'expiring'];
@@ -64,7 +68,7 @@ class Index extends Component
 
     public function sort(string $column): void
     {
-        if (! in_array($column, self::SORTABLE, true)) {
+        if (! array_key_exists($column, ContractorList::SORTABLE)) {
             return;
         }
 
@@ -116,36 +120,9 @@ class Index extends Component
     }
 
     #[Computed]
-    public function contractors()
+    public function contractors(): LengthAwarePaginator
     {
-        $sortBy = in_array($this->sortBy, self::SORTABLE, true) ? $this->sortBy : 'registered_at';
-        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
-
-        return Contractor::query()
-            ->when($this->search !== '', function ($query) {
-                $term = '%'.trim($this->search).'%';
-                $query->where(fn ($q) => $q
-                    ->where('clab_id', 'like', $term)
-                    ->orWhere('name', 'like', $term)
-                    ->orWhere('registration_no', 'like', $term)
-                    ->orWhere('ssm_no', 'like', $term)
-                    ->orWhere('pic_name', 'like', $term)
-                    ->orWhere('hq_city', 'like', $term)
-                    ->orWhere('address_line_1', 'like', $term)
-                    ->orWhere('address_line_2', 'like', $term)
-                    ->orWhere('postcode', 'like', $term)
-                    ->orWhere('email', 'like', $term)
-                    ->orWhere('state', 'like', $term));
-            })
-            ->when(array_key_exists($this->status, Contractor::STATUSES), fn ($q) => $q->where('status', $this->status))
-            ->when(array_key_exists($this->membership, Contractor::MEMBERSHIP_STATUSES), fn ($q) => $q->where('membership_status', $this->membership))
-            ->when(array_key_exists($this->cidb, Contractor::CIDB_STATUSES), fn ($q) => $q->cidbStatus($this->cidb))
-            ->when($this->state !== '', fn ($q) => $q->where('state', $this->state))
-            ->when($this->grade !== '', fn ($q) => $q->where('cidb_grade', $this->grade))
-            ->when($this->expiring, fn ($q) => $q->expiringSoon())
-            ->orderBy($sortBy, $direction)
-            ->orderBy('id')
-            ->paginate(10);
+        return ContractorList::query($this->listFilters(), auth()->user())->with(ContractorList::relations($this->shownColumns))->paginate(10);
     }
 
     #[Computed]
@@ -188,6 +165,19 @@ class Index extends Component
     private function defaultFilters(): array
     {
         return ['search' => '', 'status' => '', 'membership' => '', 'cidb' => '', 'state' => '', 'grade' => '', 'expiring' => false];
+    }
+
+    // ----- Gear menu: Export and Edit columns -----
+
+    protected function listDefinition(): string
+    {
+        return ContractorList::class;
+    }
+
+    /** @return array{search: string, status: string, membership: string, cidb: string, state: string, grade: string, expiring: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [...$this->only(self::VIEW_FIELDS), 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection];
     }
 
     public function render()

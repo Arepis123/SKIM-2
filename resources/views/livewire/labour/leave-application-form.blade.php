@@ -8,15 +8,15 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'Leave application', 'href' => $backUrl],
-        ['label' => $editing ? 'Edit '.$editing->reference_no : 'New application'],
+        ['label' => 'Leave Application', 'href' => $backUrl],
+        ['label' => $editing ? 'Edit '.$editing->reference_no : 'New Application'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">{{ $editing ? 'Edit leave application '.$editing->reference_no : 'New leave application' }}</flux:heading>
+        <flux:heading size="xl" level="1">{{ $editing ? 'Edit Leave Application '.$editing->reference_no : 'New Leave Application' }}</flux:heading>
         <flux:subheading>
             For a worker returning to their home country. Leave is up to {{ \App\Models\LeaveApplication::MAX_DAYS }} days, and the work permit and passport must stay valid until the return date.
-            {{ $editing ? 'It is still waiting for the CEO.' : 'The CEO approves it; staff then print CLAB\'s letter for Immigration.' }}
+            {{ $editing ? 'It is still waiting for approval.' : 'Once it is approved, staff print CLAB\'s letter for Immigration.' }}
         </flux:subheading>
     </div>
 

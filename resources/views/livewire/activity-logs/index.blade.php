@@ -1,4 +1,4 @@
-{{-- Super Admin > Activity Logs: who added, changed, deleted, exported or downloaded what, newest first --}}
+{{-- Super Admin > Activity Logs: who added, changed, deleted, exported, opened, downloaded or emailed what, newest first --}}
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Super Admin'],
@@ -8,7 +8,7 @@
     <div class="list-header">
         <div>
             <flux:heading size="xl" level="1">Activity Logs</flux:heading>
-            <flux:subheading>Who added, changed or deleted what in SKIM, with each change before and after, and every export and document download. Kept for {{ \App\Models\ActivityLog::KEEP_YEARS }} years. Sign-ins are on each user's page.</flux:subheading>
+            <flux:subheading>Who added, changed or deleted what in SKIM, with each change before and after, and every export, document opened or downloaded and email sent. Kept for {{ \App\Models\ActivityLog::KEEP_YEARS }} years, and a Super Admin's or a server command's for good. Sign-ins are on each user's page.</flux:subheading>
         </div>
     </div>
 
@@ -17,7 +17,9 @@
             <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search records..." clearable class="list-search" />
 
             <flux:select wire:model.live="user" variant="listbox" searchable placeholder="Anyone" class="list-status" clearable>
+                <flux:select.option :value="\App\Livewire\ActivityLogs\Index::BY_SUPER_ADMINS">Super Admins</flux:select.option>
                 <flux:select.option :value="\App\Livewire\ActivityLogs\Index::BY_SKIM">{{ \App\Models\ActivityLog::SKIM }}</flux:select.option>
+                <flux:select.option :value="\App\Livewire\ActivityLogs\Index::BY_SERVER">Server commands</flux:select.option>
                 @foreach ($this->users as $person)
                     <flux:select.option :value="(string) $person->id" wire:key="who-{{ $person->id }}">{{ $person->name }}</flux:select.option>
                 @endforeach
@@ -48,6 +50,9 @@
                 <flux:button variant="filled" wire:click="clearFilters">Clear filters</flux:button>
             @endif
         </div>
+        @if ($this->aboutLabel)
+            <flux:text class="activity-about">All entries on {{ $this->aboutLabel }}, and on its approval request, steps, done marks and tracking log.</flux:text>
+        @endif
     </div>
 
     @php $pages = $this->pages; @endphp
@@ -72,6 +77,12 @@
                                 <flux:link :href="route('users.edit', $log->user_id)" variant="ghost" wire:navigate>{{ $log->user_name }}</flux:link>
                             @else
                                 <span class="activity-system">{{ $log->user_name }}</span>
+                            @endif
+                            @if ($log->by_super_admin)
+                                <flux:badge size="sm" color="amber" inset="top bottom" class="activity-mark">Super Admin</flux:badge>
+                            @endif
+                            @if ($log->on_behalf_of_name)
+                                <flux:text size="sm">for {{ $log->on_behalf_of_name }}</flux:text>
                             @endif
                             @if ($log->ip_address)
                                 <flux:text size="sm" class="tabular">{{ $log->ip_address }}</flux:text>
@@ -104,7 +115,7 @@
                         <flux:table.cell colspan="6">
                             <div class="table-empty">
                                 <flux:heading>Nothing recorded</flux:heading>
-                                <flux:text>{{ $this->hasFilters() ? 'Try other filters, or clear them.' : 'What staff add, change, delete, export and download shows here.' }}</flux:text>
+                                <flux:text>{{ $this->hasFilters() ? 'Try other filters, or clear them.' : 'What staff add, change, delete, export, open, download and email shows here.' }}</flux:text>
                             </div>
                         </flux:table.cell>
                     </flux:table.row>
@@ -125,8 +136,11 @@
                     @endif
                 </div>
                 <flux:text class="card-header-text">
-                    By {{ $viewing->user_name }} on {{ $viewing->occurred_at->format('d M Y, h:i A') }}{{ $viewing->ip_address ? ', from '.$viewing->ip_address : '' }}.
+                    By {{ $viewing->user_name }}{{ $viewing->by_super_admin ? ' (Super Admin)' : '' }}{{ $viewing->on_behalf_of_name ? ' for '.$viewing->on_behalf_of_name : '' }} on {{ $viewing->occurred_at->format('d M Y, h:i A') }}{{ $viewing->ip_address ? ', from '.$viewing->ip_address : '' }}.
                 </flux:text>
+                @if ($viewing->aboutKey() && $viewing->aboutKey() !== $this->about)
+                    <flux:link :href="route('activity-logs', ['about' => $viewing->aboutKey()])" wire:navigate class="activity-about-link">All entries on {{ $viewing->aboutLabel() }}</flux:link>
+                @endif
             </div>
 
             <flux:table class="table-compact activity-fields">

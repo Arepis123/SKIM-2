@@ -2,17 +2,19 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\AsksAboutRunaways;
 use App\Models\Concerns\CanBeMarkedDone;
-use App\Models\Concerns\HasApprovalChain;
+use App\Models\Concerns\HasPaymentAdvices;
 use App\Models\Concerns\HasTags;
+use App\Models\Concerns\ProcessedThenApproved;
 use App\Notifications\PermitRenewalNotice;
+use App\Support\AdvisedWork;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Collection;
@@ -29,9 +31,9 @@ use Illuminate\Support\Facades\DB;
  * are renewed another way, not here. Renewing workers skip the SICW course.
  *
  * The application starts as a draft: staff tick off the required documents (at the counter only) and key in the payment
- * (from e-CLAB, only the payment's ref. no.), and can take workers out. It then goes through CLAB's approval chain (APPROVAL_STEPS, see
- * HasApprovalChain). Once Operation process it, its workers are Renewal In-Progress (IN_PROGRESS_SUBSTATUS), Active or
- * Inactive as they were. Once the CEO approves, each worker goes on alone (PermitRenewalWorker::stage): staff submit them
+ * (from e-CLAB, only the payment's ref. no.), and can take workers out. Operation then tick Processed, which sends it for
+ * approval (ProcessedThenApproved): its workers are Renewal In-Progress from then (IN_PROGRESS_SUBSTATUS), Active or
+ * Inactive as they were. Once approved, each worker goes on alone (PermitRenewalWorker::stage): staff submit them
  * to Immigration (JIM), putting on hold one Immigration hold up (HOLD_REASONS) to submit later; record JIM's result for
  * each as it comes back (a renewed permit is saved on the worker's record and makes them Hired) and the CIDB temporary
  * pass. How a worker finishes depends on where the application came from (nextActionFor()): from e-CLAB, staff upload
@@ -43,7 +45,7 @@ use Illuminate\Support\Facades\DB;
  */
 class PermitRenewal extends Model
 {
-    use CanBeMarkedDone, HasApprovalChain, HasTags;
+    use AsksAboutRunaways, CanBeMarkedDone, HasPaymentAdvices, HasTags, ProcessedThenApproved;
 
     protected $guarded = [];
 
@@ -64,9 +66,9 @@ class PermitRenewal extends Model
 
     /**
      * Why Immigration hold a worker up, so they are put on hold while the others go to JIM (the user, 18 Dec 2026), or,
-     * with the outsource renewal, details to correct first, such as a wrong date of birth (the user, 19 Dec 2026).
+     * with the outsource renewal, details to amend first, such as a wrong date of birth (the user, 19 Dec 2026).
      */
-    public const HOLD_REASONS = ['special_pass' => 'Special Pass', 'senarai_syak' => 'Senarai Syak', 'details_to_correct' => 'Details to correct'];
+    public const HOLD_REASONS = ['special_pass' => 'Special Pass', 'senarai_syak' => 'Senarai Syak', 'details_to_correct' => 'Details to amend'];
 
     /** Renewals to follow up, as the legacy renewal dashboard counted them (scopeFollowUp()). */
     public const FOLLOW_UPS = [
@@ -79,33 +81,17 @@ class PermitRenewal extends Model
     public const STAGES = [
         'draft' => ['label' => 'Draft', 'color' => 'zinc'],
         'in_approval' => ['label' => 'In approval', 'color' => 'amber'],
-        'approved' => ['label' => 'Approved, to submit to JIM', 'color' => 'teal'],
+        'approved' => ['label' => 'Approved', 'color' => 'teal'],
         'submitted' => ['label' => 'Submitted to JIM', 'color' => 'blue'],
         'jim_received' => ['label' => 'Received from JIM', 'color' => 'sky'],
-        'tp_received' => ['label' => 'CIDB temporary pass received', 'color' => 'violet'],
-        'contractor_told' => ['label' => 'Contractor told, passports to collect', 'color' => 'purple'],
+        'tp_received' => ['label' => 'TP CIDB received', 'color' => 'violet'],
+        'contractor_told' => ['label' => 'Contractor notified', 'color' => 'purple'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
-    /** The module (User::MODULES) whose staff do the approval chain's steps. */
+    /** The module (User::MODULES) its staff open. */
     public const MODULE = 'renewal';
-
-    /**
-     * CLAB's approval chain for a renewal, in the legacy renewal workorder's order: Finance verify before HOU Operation.
-     * Operation have one step, Mark as processed: the step before it, Received by Operation, was removed at the user's
-     * request (17 Dec 2026; FORMER_STEPS). position: the staff position whose step it is (User::POSITIONS); the CEO's
-     * step is Management's.
-     */
-    public const APPROVAL_STEPS = [
-        'processed' => ['label' => 'Processed by Operation', 'holder' => 'Operation', 'position' => 'operation', 'action' => 'Mark as processed'],
-        'finance_verified' => ['label' => 'Verified by Finance', 'holder' => 'Finance', 'position' => 'finance', 'action' => 'Verify'],
-        'hou_verified' => ['label' => 'Verified by HOU Operation', 'holder' => 'HOU Operation', 'position' => 'hou_operation', 'action' => 'Verify'],
-        'ceo_approved' => ['label' => 'Approved by CEO', 'holder' => 'the CEO', 'position' => null, 'action' => 'Approve'],
-    ];
-
-    /** Steps no longer in APPROVAL_STEPS, by key: their labels, for the approval history of renewals that went through them. */
-    public const FORMER_STEPS = ['received' => 'Received by Operation'];
 
     /**
      * The workorder type, as on the legacy renewal workorder. A Special Pass is needed when a worker's permit had already
@@ -122,11 +108,11 @@ class PermitRenewal extends Model
     /** Stages a renewal ends in. */
     public const ENDED_STAGES = ['completed', 'closed'];
 
-    /** A worker's stages after the CEO's approval, in order (PermitRenewalWorker::stage): the renewal's is its least advanced worker's (syncStage()). */
+    /** A worker's stages after the approval, in order (PermitRenewalWorker::stage): the renewal's is its least advanced worker's (syncStage()). */
     public const WORKER_STAGES = ['approved', 'submitted', 'jim_received', 'tp_received', 'contractor_told', 'completed'];
 
     /**
-     * After the CEO's approval: what staff record next for the workers at each stage (for e-CLAB, see ECLAB_NEXT_ACTIONS),
+     * After the approval: what staff record next for the workers at each stage (for e-CLAB, see ECLAB_NEXT_ACTIONS),
      * in a modal on the renewal page, or on a page of its own (the route named by 'page'). Each is for the workers ticked:
      * the others wait at the stage, so no one waits for a worker held up. 'text' is the one line shown; 'info' the
      * points behind it, in an Info tooltip.
@@ -134,15 +120,15 @@ class PermitRenewal extends Model
     public const NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Take the application and the passports to JIM, then record the date.',
-            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to correct), put them on hold to submit later. The others don\'t wait.']],
+            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to amend), put them on hold to submit later. The others don\'t wait.']],
         'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as their passport comes back.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
         'jim_received' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.',
             'info' => ['The CIDB temporary pass (TP CIDB, Perakuan Pendaftaran Personel Binaan) is the slip CIDB CIMS gives once the green card renewal is paid.']],
-        'tp_received' => ['action' => 'Tell the contractor', 'icon' => 'mail', 'modal' => 'renewal-tell',
-            'text' => 'Tell the contractor the ePass and the passports are ready.',
+        'tp_received' => ['action' => 'Notify contractor', 'icon' => 'mail', 'modal' => 'renewal-tell',
+            'text' => 'Notify the contractor that the ePass and the passports are ready.',
             'info' => ['Email them the ePass (work permit) to download, or call them.', 'The passports are collected at the counter or sent back by reverse courier.']],
         'contractor_told' => ['action' => 'Hand over', 'icon' => 'handshake', 'modal' => 'renewal-handover',
             'text' => 'Hand the passports back to the contractor at the counter, or send them by reverse courier.'],
@@ -152,7 +138,7 @@ class PermitRenewal extends Model
     public const ECLAB_NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
             'text' => 'Submit the application to JIM, then record the date.',
-            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to correct), put them on hold to submit later. The others don\'t wait.']],
+            'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to amend), put them on hold to submit later. The others don\'t wait.']],
         'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as it comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
@@ -190,6 +176,7 @@ class PermitRenewal extends Model
     {
         return [
             'submitted_at' => 'date', 'completed_at' => 'date', 'closed_at' => 'date', 'documents_received' => 'array', 'fees' => 'array',
+            'processed_at' => 'datetime',
         ];
     }
 
@@ -203,22 +190,16 @@ class PermitRenewal extends Model
         return $this->hasMany(PermitRenewalWorker::class)->orderBy('id')->chaperone('renewal');
     }
 
-    /** Every step done or returned, in every round, oldest first. */
-    public function approvalSteps(): HasMany
+    /** The documents uploaded on its Documents tab, newest first. */
+    public function documents(): HasMany
     {
-        return $this->hasMany(PermitRenewalApprovalStep::class)->orderBy('acted_at')->orderBy('id');
+        return $this->hasMany(RenewalDocument::class)->latest('uploaded_at')->latest('id');
     }
 
     /** The tracking log, newest first. */
     public function logs(): HasMany
     {
         return $this->hasMany(PermitRenewalLog::class)->latest('logged_at')->latest('id');
-    }
-
-    /** The CEO's step: the latest request to Management. */
-    public function approvalRequest(): MorphOne
-    {
-        return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
     }
 
     /** The workorder no., as an approval request's reference. */
@@ -244,16 +225,32 @@ class PermitRenewal extends Model
         return $query->inProgress();
     }
 
+    /** Drafts with all they need to be processed (processProblem()), only waiting for someone to tick it. */
+    public function scopeReadyToProcess(Builder $query): Builder
+    {
+        $query->where('permit_renewals.status', 'draft')->whereHas('workers')
+            ->whereNotNull('permit_renewals.receipt_no')->where('permit_renewals.receipt_no', '!=', '')
+            ->whereHas('contractor', fn (Builder $q) => $q->where(fn (Builder $q) => $q->whereNull('membership_status')->orWhere('membership_status', '!=', 'expired'))
+                ->where(fn (Builder $q) => $q->whereNull('membership_expires_at')->orWhereDate('membership_expires_at', '>=', today()->toDateString())));
+
+        return $query->where(function (Builder $q) {
+            $q->whereNotNull('permit_renewals.eclab_no')->orWhere(function (Builder $q) {
+                foreach (array_keys(self::REQUIRED_DOCUMENTS) as $key) {
+                    $q->whereNotNull("permit_renewals.documents_received->{$key}");
+                }
+            });
+        });
+    }
+
     /**
-     * A FOLLOW_UPS key: unprocessed, a draft or waiting for Operation to process it; processing, received more than
+     * A FOLLOW_UPS key: unprocessed, a draft Operation have not processed; processing, received more than
      * PROCESSING_DAYS days ago with a worker not submitted to JIM yet (one on hold is held, not this); held, a worker on
      * hold more than HOLD_DAYS days; jim, a worker submitted to JIM more than JIM_DAYS days ago with no result yet.
      */
     public function scopeFollowUp(Builder $query, string $kind): Builder
     {
         return match ($kind) {
-            'unprocessed' => $query->where(fn (Builder $q) => $q->where('permit_renewals.status', 'draft')
-                ->orWhere(fn (Builder $q) => $q->where('permit_renewals.status', 'in_approval')->where('permit_renewals.approval_step', 'processed'))),
+            'unprocessed' => $query->where('permit_renewals.status', 'draft'),
             'processing' => $query->whereDate('permit_renewals.submitted_at', '<', today()->subDays(self::PROCESSING_DAYS)->toDateString())
                 ->where(fn (Builder $q) => $q->whereIn('permit_renewals.status', ['draft', 'in_approval'])
                     ->orWhere(fn (Builder $q) => $q->inProgress()->whereHas('workers', fn (Builder $w) => $w->where('stage', 'approved')->whereNull('hold_reason')))),
@@ -266,7 +263,7 @@ class PermitRenewal extends Model
     }
 
     /**
-     * Renewals at $stage (a STAGES key): before the CEO's approval, and once ended, the renewal's own; after it, any
+     * Renewals at $stage (a STAGES key): before the approval, and once ended, the renewal's own; after it, any
      * worker's, so one held up doesn't hide the others.
      */
     public function scopeAtStage(Builder $query, string $stage): Builder
@@ -289,7 +286,7 @@ class PermitRenewal extends Model
         return $own->merge($workers)->map(fn ($total) => (int) $total)->all();
     }
 
-    /** @return list<string> a worker's stages after the CEO's approval, before they are done */
+    /** @return list<string> a worker's stages after the approval, before they are done */
     public static function openWorkerStages(): array
     {
         return array_values(array_diff(self::WORKER_STAGES, self::ENDED_STAGES));
@@ -543,9 +540,9 @@ class PermitRenewal extends Model
         });
     }
 
-    // ----- After the CEO's approval: each worker goes on alone -----
+    // ----- After the approval: each worker goes on alone -----
 
-    /** Whether it is past the CEO's approval and not finished: its workers are going through JIM. */
+    /** Whether it is past the approval and not finished: its workers are going through JIM. */
     public function isAfterApproval(): bool
     {
         return in_array($this->status, self::openWorkerStages(), true);
@@ -582,13 +579,13 @@ class PermitRenewal extends Model
     /**
      * To Immigration (JIM): the workers in $submitIds go (with their passports from the counter); every other worker
      * still to submit stays, on hold for the reason in $holds, to submit once Immigration let them. A worker submitted
-     * keeps the hold they had, as history. A worker newly on hold for a Special Pass gets one (applyForSpecialPass()):
-     * the pass they have, or else an application for $specialPassReason.
+     * keeps the hold they had, as history. A hold for a Special Pass is only noted: nothing is applied for or approved
+     * here (the user, 23 Dec 2026); Special Pass applications are made, and approved, in the contractor's Special Pass tab.
      *
      * @param  list<int|string>  $submitIds  renewal worker IDs
      * @param  array<int, string>  $holds  renewal worker ID => HOLD_REASONS key, for each of the others
      */
-    public function submitToJim(User $by, CarbonInterface $on, ?string $note, array $submitIds, array $holds, ?string $specialPassReason = null): void
+    public function submitToJim(User $by, CarbonInterface $on, ?string $note, array $submitIds, array $holds): void
     {
         $this->load('workers');
         $waiting = $this->workers->where('stage', 'approved')->keyBy('id');
@@ -598,9 +595,8 @@ class PermitRenewal extends Model
             && $held->every(fn (PermitRenewalWorker $worker) => isset(self::HOLD_REASONS[$holds[$worker->id] ?? ''])), 400);
         $note = trim((string) $note) ?: null;
         $submitted = $waiting->only($submitIds);
-        $forSpecialPass = self::newlyHeldForSpecialPass($held, $holds);
 
-        DB::transaction(function () use ($by, $on, $note, $holds, $submitted, $held, $forSpecialPass, $specialPassReason) {
+        DB::transaction(function () use ($by, $on, $note, $holds, $submitted, $held) {
             foreach ($submitted as $worker) {
                 $worker->update(['stage' => 'submitted', 'jim_submitted_at' => $on, 'jim_submitted_by' => $by->name, 'jim_submission_note' => $note]);
             }
@@ -615,85 +611,6 @@ class PermitRenewal extends Model
                 $held->isNotEmpty() ? 'On hold: '.$held->map(fn (PermitRenewalWorker $w) => "{$w->name} (".self::HOLD_REASONS[$holds[$w->id]].')')->join(', ').'.' : null,
                 $note,
             ])));
-
-            if ($forSpecialPass->isNotEmpty()) {
-                $this->applyForSpecialPass($forSpecialPass, $specialPassReason, $on, $by);
-            }
-        });
-    }
-
-    /**
-     * Those of the $held workers put on hold for a Special Pass now (not already on hold for one).
-     *
-     * @param  Collection<int, PermitRenewalWorker>  $held
-     * @param  array<int, string>  $holds  renewal worker ID => HOLD_REASONS key
-     * @return Collection<int, PermitRenewalWorker>
-     */
-    public static function newlyHeldForSpecialPass(Collection $held, array $holds): Collection
-    {
-        return $held->filter(fn (PermitRenewalWorker $worker) => ($holds[$worker->id] ?? null) === 'special_pass' && $worker->hold_reason !== 'special_pass')->values();
-    }
-
-    /**
-     * Those of these workers with no Special Pass pending or in force, linked or not: one is to be applied for.
-     *
-     * @param  Collection<int, PermitRenewalWorker>  $workers
-     * @return Collection<int, PermitRenewalWorker>
-     */
-    public static function withoutSpecialPass(Collection $workers): Collection
-    {
-        $open = SpecialPass::openFor($workers->pluck('worker_id'));
-
-        return $workers->reject(fn (PermitRenewalWorker $worker) => $worker->hasOpenSpecialPass() || $open->has($worker->worker_id))->values();
-    }
-
-    /**
-     * A Special Pass for these workers (the user, 19 Dec 2026), when staff learn a worker needs one, before or after the
-     * CEO's approval. A worker already with one pending or in force is linked to it. The others go on one application
-     * for the contractor, for $reason, which is sent to the CEO like one made in the contractor's Special Pass tab, and
-     * each is linked to their pass. Returns the new application, if one was made.
-     *
-     * @param  Collection<int, PermitRenewalWorker>  $workers
-     */
-    public function applyForSpecialPass(Collection $workers, ?string $reason, CarbonInterface $on, User $by): ?SpecialPassApplication
-    {
-        $workers = $workers->reject(fn (PermitRenewalWorker $worker) => $worker->hasOpenSpecialPass())->values();
-        $open = SpecialPass::openFor($workers->pluck('worker_id'));
-        [$linking, $applying] = $workers->partition(fn (PermitRenewalWorker $worker) => $open->has($worker->worker_id));
-        $reason = trim((string) $reason);
-        abort_if($applying->isNotEmpty() && $reason === '', 400);
-
-        return DB::transaction(function () use ($linking, $applying, $open, $reason, $on, $by) {
-            foreach ($linking as $worker) {
-                $worker->update(['special_pass_id' => $open[$worker->worker_id]->id]);
-                PermitRenewalLog::event($this, "Linked {$worker->name} to their Special Pass {$open[$worker->worker_id]->application->reference_no}.", $by->name);
-            }
-
-            if ($applying->isEmpty()) {
-                return null;
-            }
-
-            $application = $this->contractor->specialPassApplications()->create([
-                'reason' => $reason,
-                'applied_at' => $on->copy()->startOfDay(),
-                'applied_by' => $by->name,
-            ]);
-            foreach ($applying as $worker) {
-                $pass = $application->passes()->create([
-                    'contractor_id' => $this->contractor_id,
-                    'worker_id' => $worker->worker_id,
-                    'worker_name' => $worker->name,
-                    'passport_no' => $worker->passport_no,
-                    'nationality' => $worker->nationality,
-                ]);
-                $worker->update(['special_pass_id' => $pass->id]);
-            }
-
-            ApprovalRequest::submit($application, $by);
-            $application->refresh();
-            PermitRenewalLog::event($this, "Applied for a Special Pass for {$applying->pluck('name')->join(', ', ' and ')} ({$application->reference_no}): {$reason}. Sent to the CEO for approval.", $by->name);
-
-            return $application;
         });
     }
 
@@ -726,11 +643,12 @@ class PermitRenewal extends Model
 
                 $worker->update($received + ['stage' => 'jim_received', 'outcome' => 'renewed', 'new_permit_expires_at' => $result['expires_at'], 'outcome_note' => null]);
                 if ($labour = $worker->labourWorker) {
-                    $labour->update(['permit_expires_at' => $result['expires_at']] + ($worker->new_passport_no ? [
+                    $newPassport = $worker->new_passport_no !== null && $worker->new_passport_no !== $labour->passport_no;
+                    Worker::replacing("PLKS renewal {$this->workorder_no}", fn () => $labour->update(['permit_expires_at' => $result['expires_at']] + ($newPassport ? [
                         'old_passport_no' => $labour->passport_no,
                         'passport_no' => $worker->new_passport_no,
                         'passport_expires_at' => $worker->new_passport_expires_at ?? $labour->passport_expires_at,
-                    ] : []));
+                    ] : [])));
                     if ($labour->substatus !== 'Hired' || $labour->status !== 'active') {
                         $labour->changeSubstatus('Hired', "Work permit renewed by PLKS renewal {$this->workorder_no}.", $by->name);
                     }
@@ -786,9 +704,27 @@ class PermitRenewal extends Model
 
         DB::transaction(function () use ($by, $on, $via, $workers) {
             $workers->each->update(['stage' => 'contractor_told', 'contractor_told_at' => $on, 'contractor_told_by' => $by->name, 'contractor_told_via' => $via]);
-            $this->syncStage($by, $on, ($via === 'email' ? 'ePass emailed to the contractor' : 'Contractor told by phone the ePass is ready')
+            $this->syncStage($by, $on, ($via === 'email' ? 'ePass emailed to the contractor' : 'Contractor notified by phone that the ePass is ready')
                 .$this->forWhom($workers).'. Passports ready to collect.');
         });
+    }
+
+    /**
+     * Its contractor, from the first worker whose ePass is ready (or whose passport goes back): it is then asked about
+     * its runaway workers (AsksAboutRunaways).
+     *
+     * @return list<int>
+     */
+    public function runawayContractorIds(): array
+    {
+        $ready = $this->status !== 'closed' && $this->workers->contains(fn (PermitRenewalWorker $worker) => in_array($worker->stage, ['tp_received', 'contractor_told', 'completed'], true));
+
+        return $ready ? [$this->contractor_id] : [];
+    }
+
+    protected function runawayCheckColumn(): string
+    {
+        return 'permit_renewal_id';
     }
 
     /**
@@ -885,7 +821,7 @@ class PermitRenewal extends Model
         PermitRenewalLog::event($this, $event, $by->name);
     }
 
-    /** Before any worker goes to JIM (in approval, a step returns it first). */
+    /** Before any worker goes to JIM (in approval, it is returned or taken back first). */
     public function canClose(): bool
     {
         return $this->isDraft() || ($this->status === 'approved' && $this->workers->every(fn (PermitRenewalWorker $w) => $w->stage === 'approved' && ! $w->outcome));
@@ -898,7 +834,7 @@ class PermitRenewal extends Model
         $reason = trim($reason);
 
         DB::transaction(function () use ($by, $reason, $on) {
-            $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason, 'approval_step' => null]);
+            $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason]);
             $this->endWith("Application closed: {$reason}", $by);
         });
     }
@@ -910,15 +846,14 @@ class PermitRenewal extends Model
         $this->closeOff($by, $event);
     }
 
-    // ----- Approval chain (HasApprovalChain) -----
+    // ----- Processed, then approved (ProcessedThenApproved) -----
 
-    /** Why the draft can't be sent for approval, or null. */
-    public function sendProblem(): ?string
+    /** Why the draft can't be processed, so sent for approval, or null. */
+    public function processProblem(): ?string
     {
         $missing = $this->missingDocuments();
 
         return match (true) {
-            ! $this->isDraft() => 'Only a draft can be sent for approval.',
             (bool) self::contractorProblem($this->contractor) => self::contractorProblem($this->contractor),
             $this->workers()->doesntExist() => 'The application has no workers.',
             $missing !== [] => $this->documentsProblem(),
@@ -927,7 +862,21 @@ class PermitRenewal extends Model
         };
     }
 
-    /** The required documents still to tick off, as sendProblem() gives them, or null. */
+    /**
+     * The part of the draft processProblem() is about, put right on its tab of the renewal's page: 'workers', or
+     * 'documents' (the documents or the receipt no.); null with no problem, or the contractor's, put right outside it.
+     */
+    public function processProblemPart(): ?string
+    {
+        return match (true) {
+            ! $this->isDraft() || (bool) self::contractorProblem($this->contractor) => null,
+            $this->workers()->doesntExist() => 'workers',
+            $this->processProblem() !== null => 'documents',
+            default => null,
+        };
+    }
+
+    /** The required documents still to tick off, as processProblem() gives them, or null. */
     public function documentsProblem(): ?string
     {
         $missing = $this->missingDocuments();
@@ -938,6 +887,23 @@ class PermitRenewal extends Model
     public function approvalName(): string
     {
         return "PLKS renewal {$this->workorder_no}";
+    }
+
+    // ----- Its payment advice (HasPaymentAdvices) -----
+
+    public function advisedWork(): AdvisedWork
+    {
+        return AdvisedWork::ofRenewal($this);
+    }
+
+    public function advisedContractor(): Contractor
+    {
+        return $this->contractor;
+    }
+
+    public function advisedAs(): string
+    {
+        return 'renewal';
     }
 
     /** Completed or closed: it is ticked as done. */
@@ -972,21 +938,9 @@ class PermitRenewal extends Model
         return $count.' '.str('worker')->plural($count).' of '.$this->contractor->name.' (workorder '.$this->workorder_no.($this->isSpecialPass() ? ', Special Pass' : '').').';
     }
 
-    /**
-     * Processed by Operation: whoever processed it is its person in charge, and every worker in it Renewal In-Progress
-     * from now. Approved by the CEO: each worker goes on alone, first to JIM.
-     */
-    protected function stepDone(string $step, User $by): void
+    protected function workersToRenew(): HasMany
     {
-        if ($step === 'processed') {
-            $this->update(['person_in_charge' => $by->name]);
-            foreach ($this->workers()->with('labourWorker')->get() as $worker) {
-                $worker->markInProgress($this->approvalName(), $by->name);
-            }
-        }
-        if ($step === 'ceo_approved') {
-            $this->workers()->update(['stage' => 'approved']);
-        }
+        return $this->workers();
     }
 
     protected function approvedNext(): string

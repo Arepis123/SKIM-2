@@ -4,20 +4,22 @@
 <div class="list-page" @if ($focus) x-data x-init="$nextTick(() => document.getElementById('section-{{ $focus }}')?.scrollIntoView({ block: 'start' }))" @endif>
     @php
         $labels = \App\Livewire\Labour\EditWorker::LABELS;
+        $tradeLabels = \App\Livewire\Labour\EditWorker::ROWS['work_trades']['labels'];
+        $accountLabels = \App\Livewire\Labour\EditWorker::ROWS['bank_accounts']['labels'];
         $sections = \App\Livewire\Labour\EditWorker::SECTIONS;
         $backUrl = $this->backUrl();
     @endphp
 
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'All labours', 'href' => route('labour.workers')],
-        ['label' => 'Labour details', 'href' => $backUrl],
+        ['label' => 'All Labours', 'href' => route('labour.workers')],
+        ['label' => 'Labour Details', 'href' => $backUrl],
         ['label' => 'Edit'],
     ]" />
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Edit worker</flux:heading>
+            <flux:heading size="xl" level="1">Edit Worker</flux:heading>
             <div class="identity-line">
                 <flux:text variant="strong">{{ $worker->name }}</flux:text>
                 <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
@@ -77,9 +79,24 @@
             </div>
         </flux:card>
 
+        {{-- Typed over, a field is a mistake put right. New passport, New permit: a row for the new one, saved as the
+             worker's with the one it replaces kept among the past ones (EditWorker::NEW_ENTRIES). --}}
+        @php
+            $newPassportLabels = \App\Livewire\Labour\EditWorker::NEW_ENTRIES['new_passport']['labels'];
+            $newPermitLabels = \App\Livewire\Labour\EditWorker::NEW_ENTRIES['new_permit']['labels'];
+        @endphp
         <flux:card size="sm" id="section-passport" class="edit-section">
-            <flux:heading>{{ $sections['passport']['title'] }}</flux:heading>
-            <flux:text class="card-header-text">A new passport no. moves the current one to Old passport no.</flux:text>
+            <div class="card-header">
+                <div>
+                    <flux:heading>{{ $sections['passport']['title'] }}</flux:heading>
+                    <flux:text class="card-header-text">Type over a field to correct a mistake. A new passport or a renewed permit is added with its button: the one it replaces is kept among the past passports and permits.</flux:text>
+                </div>
+                <div class="card-header-actions">
+                    <flux:button size="sm" wire:click="addRow('new_passport')" :disabled="! empty($form['new_passport'])">New passport</flux:button>
+                    <flux:button size="sm" wire:click="addRow('new_permit')" :disabled="! empty($form['new_permit'])">New permit</flux:button>
+                </div>
+            </div>
+
             <div class="form-grid card-form">
                 <flux:input wire:model="form.passport_no" :label="$labels['passport_no']" />
                 <flux:input wire:model="form.old_passport_no" :label="$labels['old_passport_no']" />
@@ -89,6 +106,47 @@
                 <flux:date-picker wire:model="form.permit_expires_at" :label="$labels['permit_expires_at']" :max="\App\Models\Worker::latestPermitExpiry($worker->permit_expires_at)->toDateString()" selectable-header clearable />
                 <flux:date-picker wire:model="form.entered_at" :label="$labels['entered_at']" :max="today()->toDateString()" selectable-header clearable />
             </div>
+
+            @foreach ($form['new_passport'] ?? [] as $i => $entry)
+                <div class="entry-row new-entry" wire:key="new-passport-{{ $entry['key'] }}">
+                    <div class="entry-fields entry-fields-passport">
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $newPassportLabels['passport_no'] }}</flux:label>
+                            <flux:input wire:model="form.new_passport.{{ $i }}.passport_no" />
+                            <flux:error name="form.new_passport.{{ $i }}.passport_no" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $newPassportLabels['issue_place'] }}</flux:label>
+                            <flux:input wire:model="form.new_passport.{{ $i }}.issue_place" />
+                            <flux:error name="form.new_passport.{{ $i }}.issue_place" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $newPassportLabels['expires_at'] }}</flux:label>
+                            <flux:date-picker wire:model="form.new_passport.{{ $i }}.expires_at" :min="today()->addDay()->toDateString()" selectable-header />
+                            <flux:error name="form.new_passport.{{ $i }}.expires_at" />
+                        </flux:field>
+                    </div>
+                    <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('new_passport', '{{ $entry['key'] }}')" aria-label="Remove the new passport" />
+                </div>
+            @endforeach
+
+            @foreach ($form['new_permit'] ?? [] as $i => $entry)
+                <div class="entry-row new-entry" wire:key="new-permit-{{ $entry['key'] }}">
+                    <div class="entry-fields entry-fields-permit">
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $newPermitLabels['permit_no'] }}</flux:label>
+                            <flux:input wire:model="form.new_permit.{{ $i }}.permit_no" :placeholder="$worker->permit_no ? 'Blank if still '.$worker->permit_no : 'e.g. EP900516228180525F09'" />
+                            <flux:error name="form.new_permit.{{ $i }}.permit_no" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $newPermitLabels['expires_at'] }}</flux:label>
+                            <flux:date-picker wire:model="form.new_permit.{{ $i }}.expires_at" selectable-header />
+                            <flux:error name="form.new_permit.{{ $i }}.expires_at" />
+                        </flux:field>
+                    </div>
+                    <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('new_permit', '{{ $entry['key'] }}')" aria-label="Remove the new permit" />
+                </div>
+            @endforeach
         </flux:card>
 
         <flux:card size="sm" id="section-kin" class="edit-section">
@@ -102,14 +160,41 @@
         </flux:card>
 
         <flux:card size="sm" id="section-bank" class="edit-section">
-            <flux:heading>{{ $sections['bank']['title'] }}</flux:heading>
+            <div class="card-header">
+                <div>
+                    <flux:heading>{{ $sections['bank']['title'] }}</flux:heading>
+                    <flux:text class="card-header-text">Each of the worker's bank accounts, then the bank draft, SOCSO and EPF.</flux:text>
+                </div>
+                <flux:button size="sm" wire:click="addRow('bank_accounts')">Add account</flux:button>
+            </div>
+
+            @php $bankOptions = \App\Support\OptionLists::values('banks', $worker->bankAccounts->pluck('bank_name')->all()); @endphp
+            @forelse ($form['bank_accounts'] ?? [] as $i => $account)
+                <div class="entry-row" wire:key="account-{{ $account['key'] }}">
+                    <div class="entry-fields entry-fields-account">
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $accountLabels['bank_name'] }}</flux:label>
+                            <flux:select wire:model="form.bank_accounts.{{ $i }}.bank_name" variant="listbox" searchable placeholder="Choose a bank">
+                                @foreach ($bankOptions as $bank)
+                                    <flux:select.option :value="$bank">{{ $bank }}</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                            <flux:error name="form.bank_accounts.{{ $i }}.bank_name" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $accountLabels['account_no'] }}</flux:label>
+                            <flux:input wire:model="form.bank_accounts.{{ $i }}.account_no" />
+                            <flux:error name="form.bank_accounts.{{ $i }}.account_no" />
+                        </flux:field>
+                    </div>
+                    <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('bank_accounts', '{{ $account['key'] }}')"
+                        aria-label="Remove account {{ $account['account_no'] ?: ($i + 1) }}" />
+                </div>
+            @empty
+                <flux:text class="entry-none">No bank account on record. Add each account the worker has.</flux:text>
+            @endforelse
+
             <div class="form-grid card-form">
-                <flux:select wire:model="form.bank_name" variant="listbox" searchable :label="$labels['bank_name']" placeholder="Choose a bank" clearable>
-                    @foreach (\App\Support\OptionLists::values('banks', $worker->bank_name) as $bank)
-                        <flux:select.option :value="$bank">{{ $bank }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-                <flux:input wire:model="form.bank_account_no" :label="$labels['bank_account_no']" />
                 <flux:input wire:model="form.bank_draft_no" :label="$labels['bank_draft_no']" />
                 <flux:input wire:model="form.socso_no" :label="$labels['socso_no']" />
                 <flux:input wire:model="form.kwsp_no" :label="$labels['kwsp_no']" />
@@ -117,23 +202,50 @@
         </flux:card>
 
         <flux:card size="sm" id="section-skill" class="edit-section">
-            <flux:heading>{{ $sections['skill']['title'] }}</flux:heading>
-            <div class="form-grid card-form">
-                <flux:select wire:model="form.work_trade" variant="listbox" searchable :label="$labels['work_trade']" placeholder="Choose a trade" clearable>
-                    @foreach (\App\Support\OptionLists::codes('work-trades', $worker->work_trade) as $code => $trade)
-                        <flux:select.option :value="$code">{{ $code }} – {{ $trade }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-                <flux:date-picker wire:model="form.scc_accredited_at" :label="$labels['scc_accredited_at']" :max="today()->toDateString()" selectable-header clearable />
-                <flux:input wire:model="form.scc_ref_no" :label="$labels['scc_ref_no']" placeholder="Blank if not accredited" />
+            <div class="card-header">
+                <div>
+                    <flux:heading>{{ $sections['skill']['title'] }}</flux:heading>
+                    <flux:text class="card-header-text">Each trade, with its skill certificate (SKK) once accredited. Leave the date and certificate no. blank if not.</flux:text>
+                </div>
+                <flux:button size="sm" wire:click="addRow('work_trades')">Add trade</flux:button>
             </div>
+
+            @php $tradeOptions = \App\Support\OptionLists::codes('work-trades', $worker->tradeCodes()); @endphp
+            @forelse ($form['work_trades'] ?? [] as $i => $trade)
+                <div class="entry-row" wire:key="trade-{{ $trade['key'] }}">
+                    <div class="entry-fields entry-fields-trade">
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $tradeLabels['code'] }}</flux:label>
+                            <flux:select wire:model="form.work_trades.{{ $i }}.code" variant="listbox" searchable placeholder="Choose a trade">
+                                @foreach ($tradeOptions as $code => $name)
+                                    <flux:select.option :value="$code">{{ $code === $name ? $code : $code.' – '.$name }}</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                            <flux:error name="form.work_trades.{{ $i }}.code" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $tradeLabels['accredited_at'] }}</flux:label>
+                            <flux:date-picker wire:model="form.work_trades.{{ $i }}.accredited_at" :max="today()->toDateString()" selectable-header clearable />
+                            <flux:error name="form.work_trades.{{ $i }}.accredited_at" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $tradeLabels['certificate_no'] }}</flux:label>
+                            <flux:input wire:model="form.work_trades.{{ $i }}.certificate_no" placeholder="e.g. SKK/GW/2026/00012" />
+                            <flux:error name="form.work_trades.{{ $i }}.certificate_no" />
+                        </flux:field>
+                    </div>
+                    <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('work_trades', '{{ $trade['key'] }}')"
+                        aria-label="Remove trade {{ $trade['code'] ?: ($i + 1) }}" />
+                </div>
+            @empty
+                <flux:text class="entry-none">No trades on record. Add each trade the worker has.</flux:text>
+            @endforelse
         </flux:card>
 
         <flux:card size="sm" id="section-green_card" class="edit-section">
             <flux:heading>{{ $sections['green_card']['title'] }}</flux:heading>
             <div class="form-grid card-form">
-                <flux:input wire:model="form.green_card_no" :label="$labels['green_card_no']" placeholder="Blank if not registered" />
-                <flux:date-picker wire:model="form.green_card_expires_at" :label="$labels['green_card_expires_at']" selectable-header clearable />
+                <flux:date-picker wire:model="form.green_card_expires_at" :label="$labels['green_card_expires_at']" placeholder="Blank if not registered" selectable-header clearable />
             </div>
         </flux:card>
 

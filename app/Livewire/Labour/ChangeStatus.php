@@ -3,6 +3,7 @@
 namespace App\Livewire\Labour;
 
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ActivityLog;
 use App\Models\PoliceReport;
 use App\Models\Worker;
 use App\Models\WorkerStatusChange;
@@ -36,7 +37,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * documents.
  */
 #[Layout('layouts.app')]
-#[Title('Change worker status')]
+#[Title('Change Worker Status')]
 class ChangeStatus extends Component implements ViewOnlyInModule
 {
     use WithFileUploads;
@@ -71,13 +72,16 @@ class ChangeStatus extends Component implements ViewOnlyInModule
     #[Url(except: 'history')]
     public string $mode = 'history';
 
-    /** "Select workers" */
+    /** "Select Workers" */
     public string $search = '';
 
     public string $statusFilter = '';
 
     /** Only workers a police report is due for: still active two months after their permit expired. */
     public bool $reportDue = false;
+
+    /** Only runaway workers whose contractor said they are no longer with them: their permit is to be cancelled. */
+    public bool $cancelPermitDue = false;
 
     /** @var list<int> */
     public array $selected = [];
@@ -86,7 +90,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public string $reason = '';
 
-    /** "Import file" */
+    /** "Import File" */
     public $file;
 
     /** Ticked when the change to Runaway comes from a police report: the report is then needed. */
@@ -162,8 +166,16 @@ class ChangeStatus extends Component implements ViewOnlyInModule
         $this->resetPage();
     }
 
+    /** The two "due" filters can't both hold: a worker due a police report is still active, one due a Cancel Permit is Runaway. */
     public function updatedReportDue(): void
     {
+        $this->cancelPermitDue = $this->cancelPermitDue && ! $this->reportDue;
+        $this->resetPage();
+    }
+
+    public function updatedCancelPermitDue(): void
+    {
+        $this->reportDue = $this->reportDue && ! $this->cancelPermitDue;
         $this->resetPage();
     }
 
@@ -251,6 +263,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
                 ->orWhere('contractors.clab_id', 'like', $term)))
             ->when(array_key_exists($this->statusFilter, Worker::STATUSES), fn ($q) => $q->where('workers.status', $this->statusFilter))
             ->when($this->reportDue, fn ($q) => $q->policeReportDue())
+            ->when($this->cancelPermitDue, fn ($q) => $q->cancelPermitDue()->with('latestRunawayCheck'))
             ->orderBy('workers.name')
             ->paginate(10);
     }
@@ -531,6 +544,8 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public function downloadTemplate(): StreamedResponse
     {
+        ActivityLog::recordAction('downloaded', 'Change status template (CSV)', module: 'labour');
+
         return response()->streamDownload(function () {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8

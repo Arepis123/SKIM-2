@@ -3,7 +3,7 @@
     <x-breadcrumbs :items="[
         ['label' => 'VDR'],
         ['label' => 'All VDRs', 'href' => route('vdr.workorders.index')],
-        ['label' => 'Workorder details'],
+        ['label' => 'Workorder Details'],
     ]" />
 
     @php
@@ -20,7 +20,7 @@
     {{-- Header --}}
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Workorder details</flux:heading>
+            <flux:heading size="xl" level="1">Workorder Details</flux:heading>
             <div class="identity-line">
                 <flux:text variant="strong">{{ $workorder->workorder_no }}</flux:text>
                 <x-tag-dots :tags="$tags" />

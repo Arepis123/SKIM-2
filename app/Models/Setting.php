@@ -5,8 +5,10 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * One setting Super Admin keep in Configuration, by name, such as whether the sign-in form has its flowing backdrop.
- * A setting not saved yet has its default (DEFAULTS).
+ * One setting, by name: most are Super Admin's, kept in Configuration, such as whether the sign-in form has its flowing
+ * backdrop, or FOMEMA's fees; a few are kept where the work is done, such as a payment request's last amount per worker, or the email
+ * template staff change when notifying a contractor (Support\NotifyContractorEmail). A setting not saved yet has its
+ * default (DEFAULTS).
  */
 class Setting extends Model
 {
@@ -19,10 +21,18 @@ class Setting extends Model
      */
     public const TWO_STEP_SIGN_IN = 'sign_in.two_step';
 
-    /** @var array<string, mixed> */
+    /** A FOMEMA checkup, in RM a worker, on an outsource renewal's payment request (PaymentRequest): Configuration > Renewal > FOMEMA Fees. */
+    public const FOMEMA_CHECKUP_FEE = 'fomema.checkup_fee';
+
+    /** FOMEMA's convenience fee, in RM, once on each checkup payment request: Configuration > Renewal > FOMEMA Fees. */
+    public const FOMEMA_CONVENIENCE_FEE = 'fomema.convenience_fee';
+
+    /** @var array<string, mixed> FOMEMA's fees as the user gave them, 23 Dec 2026 */
     public const DEFAULTS = [
         self::SIGN_IN_BACKDROP => true,
         self::TWO_STEP_SIGN_IN => false,
+        self::FOMEMA_CHECKUP_FEE => 223.56,
+        self::FOMEMA_CONVENIENCE_FEE => 3.00,
     ];
 
     protected $guarded = [];

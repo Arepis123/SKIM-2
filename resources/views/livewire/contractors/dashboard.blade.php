@@ -9,7 +9,7 @@
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Contractor dashboard</flux:heading>
+            <flux:heading size="xl" level="1">Contractor Dashboard</flux:heading>
             <flux:subheading>Registered contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 

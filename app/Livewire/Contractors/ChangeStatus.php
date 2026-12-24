@@ -3,6 +3,7 @@
 namespace App\Livewire\Contractors;
 
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ActivityLog;
 use App\Models\Contractor;
 use App\Models\StatusChange;
 use App\Support\SpreadsheetReader;
@@ -52,7 +53,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
     #[Url(except: 'history')]
     public string $mode = 'history';
 
-    /** "Select contractors" */
+    /** "Select Contractors" */
     public string $search = '';
 
     public string $statusFilter = '';
@@ -64,7 +65,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public string $reason = '';
 
-    /** "Import file" */
+    /** "Import File" */
     public $file;
 
     /**
@@ -413,6 +414,8 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public function downloadTemplate(): StreamedResponse
     {
+        ActivityLog::recordAction('downloaded', 'Change status template (CSV)', module: 'contractor');
+
         return response()->streamDownload(function () {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8

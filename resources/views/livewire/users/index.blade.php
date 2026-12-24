@@ -45,7 +45,7 @@
                 <flux:table.column>User</flux:table.column>
                 <flux:table.column>Position</flux:table.column>
                 <flux:table.column>Access</flux:table.column>
-                <flux:table.column>Approval step</flux:table.column>
+                <flux:table.column>Approves</flux:table.column>
                 <flux:table.column>Last signed in</flux:table.column>
                 <flux:table.column>Status</flux:table.column>
                 <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
@@ -72,7 +72,7 @@
                             <flux:badge size="sm" inset="top bottom" :color="match ($user->role) { 'super_admin' => 'violet', 'management' => 'blue', default => 'zinc' }">{{ $user->roleLabel() }}</flux:badge>
                             <flux:text size="sm">{{ $user->accessSummary() }}</flux:text>
                         </flux:table.cell>
-                        <flux:table.cell>{{ $user->positionLabel() ?? '–' }}</flux:table.cell>
+                        <flux:table.cell class="cell-wrap">{{ $user->approvesLabel() ?? '–' }}</flux:table.cell>
                         <flux:table.cell>
                             @if ($signedIn = $user->last_signed_in_at)
                                 <flux:tooltip :content="$signedIn->format('d M Y, h:i A')">
@@ -137,7 +137,7 @@
         </flux:table>
     </flux:card>
 
-    {{-- Deactivate: first the approval steps they hold, as what reaches them waits without them --}}
+    {{-- Deactivate: first what only they do, as it waits without them --}}
     <flux:modal name="deactivate-user" class="save-view-modal">
         @if ($deactivation = $this->deactivation)
             @php $leaving = $deactivation['user']; @endphp
@@ -147,29 +147,28 @@
                     <flux:text class="card-header-text">They're signed out, and can't sign in until reactivated. Their name stays on their work.</flux:text>
                 </div>
 
-                @if ($deactivation['onlyCeo'])
-                    <flux:callout color="red" icon="triangle-exclamation-point" heading="They're the only CEO">
+                @if ($deactivation['approves'])
+                    <flux:callout color="red" icon="triangle-exclamation-point" :heading="count($deactivation['approves']) === 1 ? 'They approve a step' : 'They approve '.count($deactivation['approves']).' steps'">
                         <flux:callout.text>
-                            Approval requests wait for a decision until someone else's position is CEO.
+                            {{ implode('; ', $deactivation['approves']) }}. Only Super Admins can decide what reaches {{ count($deactivation['approves']) === 1 ? 'it' : 'them' }}
+                            until you pick someone else in <flux:link :href="route('configuration', 'approval-steps')" wire:navigate>Approval Steps</flux:link>.
                         </flux:callout.text>
                     </flux:callout>
                 @endif
 
-                @foreach ($deactivation['steps'] as $step)
-                    @if ($step['others'] === [])
-                        <flux:callout color="red" icon="triangle-exclamation-point" wire:key="held-{{ $loop->index }}" :heading="'Only they hold '.$step['label'].' ('.$step['actions'].')'">
-                            <flux:callout.text>
-                                What reaches the step waits there until someone else is given it.
-                            </flux:callout.text>
-                        </flux:callout>
-                    @else
-                        <flux:callout color="zinc" icon="user-check" wire:key="held-{{ $loop->index }}" :heading="$step['label'].' ('.$step['actions'].')'">
-                            <flux:callout.text>
-                                Also held by {{ implode(', ', $step['others']) }}, who {{ count($step['others']) === 1 ? 'carries' : 'carry' }} on with it.
-                            </flux:callout.text>
-                        </flux:callout>
-                    @endif
-                @endforeach
+                @if ($deactivation['standsIn'])
+                    <flux:callout color="red" icon="triangle-exclamation-point" heading="They stand in for someone who is away">
+                        <flux:callout.text>
+                            {{ implode('; ', $deactivation['standsIn']) }}. Name someone else in <flux:link :href="route('configuration', 'stand-ins')" wire:navigate>Stand-Ins</flux:link>.
+                        </flux:callout.text>
+                    </flux:callout>
+                @endif
+
+                @if ($deactivation['ticks'])
+                    <flux:callout color="zinc" icon="user-check" heading="They're on status lists">
+                        <flux:callout.text>{{ implode('; ', $deactivation['ticks']) }}. They can no longer tick {{ count($deactivation['ticks']) === 1 ? 'it' : 'them' }}.</flux:callout.text>
+                    </flux:callout>
+                @endif
 
                 <div class="modal-actions">
                     <flux:modal.close>

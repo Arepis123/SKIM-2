@@ -32,6 +32,9 @@
                                     <flux:sidebar.item :href="$child['url'] ?? '#'" :current="$child['current']" :wire:navigate="(bool) $child['url']">{{ $child['label'] }}</flux:sidebar.item>
                                 @endforeach
                             </flux:sidebar.group>
+                        @elseif ($item['key'] === 'approval-requests')
+                            {{-- The CEO's, with the requests waiting for them as its badge, kept up to date --}}
+                            <livewire:approval-requests-menu-item :current="(bool) $item['current']" />
                         @else
                             <flux:sidebar.item :icon="$item['icon']" :href="$item['url'] ?? '#'" :current="$item['current']" :wire:navigate="(bool) $item['url']">{{ $item['label'] }}</flux:sidebar.item>
                         @endif
@@ -74,8 +77,10 @@
                 </flux:tooltip>
             </div>
 
-            {{-- Unread count, latest notifications; "View all" opens the Notifications page --}}
-            <livewire:notification-bell />
+            {{-- Unread count, latest notifications; "View all" opens the Notifications page. The CEO have Approval requests in the menu instead. --}}
+            @unless (auth()->user()->isCeo())
+                <livewire:notification-bell />
+            @endunless
 
             <div @class(['header-group', 'dark' => $boxMenu])>
                 <flux:tooltip content="Help">
@@ -93,9 +98,9 @@
                 </div>
 
                 @php
-                    // Prototype: these accounts are assumed already signed in on this browser, listed as in the config.
-                    $linked = config('prototype.linked_accounts');
-                    $accounts = \App\Models\User::whereIn('email', $linked)->get()->sortBy(fn ($account) => array_search($account->email, $linked));
+                    // Prototype, on test copies only: these accounts are assumed already signed in on this browser, listed as in the config.
+                    $linked = config('prototype.switcher') ? config('prototype.linked_accounts', []) : [];
+                    $accounts = $linked ? \App\Models\User::with('flowSteps')->whereIn('email', $linked)->get()->sortBy(fn ($account) => array_search($account->email, $linked)) : collect();
                 @endphp
 
                 <flux:menu>
@@ -103,24 +108,26 @@
                         <flux:menu.item icon="user" href="{{ route('profile') }}" wire:navigate>Profile</flux:menu.item>
                     </flux:menu.group>
 
-                    <flux:menu.group heading="Switch account">
-                        @foreach ($accounts as $account)
-                            @if ($account->is(auth()->user()))
-                                <flux:menu.item icon:trailing="check" disabled>
-                                    <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                    {{ $account->name }}{{ ($label = $account->positionLabel() ?? $account->rankLabel()) ? ' · '.$label : '' }}
-                                </flux:menu.item>
-                            @else
-                                <form method="POST" action="{{ route('accounts.switch', $account) }}">
-                                    @csrf
-                                    <flux:menu.item as="button" type="submit">
+                    @if ($accounts->isNotEmpty())
+                        <flux:menu.group heading="Switch account">
+                            @foreach ($accounts as $account)
+                                @if ($account->is(auth()->user()))
+                                    <flux:menu.item icon:trailing="check" disabled>
                                         <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                        {{ $account->name }}{{ ($label = $account->positionLabel() ?? $account->rankLabel()) ? ' · '.$label : '' }}
+                                        {{ $account->name }}{{ ($label = $account->rankLabel() ?? $account->approvesLabel()) ? ' · '.$label : '' }}
                                     </flux:menu.item>
-                                </form>
-                            @endif
-                        @endforeach
-                    </flux:menu.group>
+                                @else
+                                    <form method="POST" action="{{ route('accounts.switch', $account) }}">
+                                        @csrf
+                                        <flux:menu.item as="button" type="submit">
+                                            <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
+                                            {{ $account->name }}{{ ($label = $account->rankLabel() ?? $account->approvesLabel()) ? ' · '.$label : '' }}
+                                        </flux:menu.item>
+                                    </form>
+                                @endif
+                            @endforeach
+                        </flux:menu.group>
+                    @endif
 
                     <form method="POST" action="{{ route('logout') }}">
                         @csrf

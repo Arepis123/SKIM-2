@@ -1,11 +1,11 @@
-{{-- Local Transfer > Dashboard: one screen. The key figures, then workers moved each month, the contractors
-     receiving the most and the outsource transfers due back to CLAB soonest. Everything links to the list, filtered. --}}
+{{-- Local Transfer > Dashboard: one screen. The key figures, then workers moved each month, the workers held by CLAB
+     and the outsource transfers due back to CLAB soonest. Everything links to the list, filtered. --}}
 <div class="list-page">
     <x-breadcrumbs :items="[['label' => 'Local Transfer'], ['label' => 'Dashboard']]" />
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Local transfer dashboard</flux:heading>
+            <flux:heading size="xl" level="1">Local Transfer Dashboard</flux:heading>
             <flux:subheading>Workers moved between contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 
@@ -41,16 +41,27 @@
             </flux:chart>
         </flux:card>
 
+        {{-- Workers returned to CLAB that no contractor has taken yet --}}
+        @php $held = array_sum(array_column($this->heldByClab, 'count')); @endphp
         <flux:card size="sm" class="flex flex-col gap-3">
-            <div>
-                <flux:heading>Receiving the most</flux:heading>
-                <flux:text class="card-header-text">Workers received, the last 12 months.</flux:text>
+            <div class="card-header">
+                <div>
+                    <flux:heading>Held by CLAB</flux:heading>
+                    <flux:text class="card-header-text">
+                        {{ $held ? number_format($held).' '.str('worker')->plural($held) : 'Workers' }} returned to CLAB, waiting for a new contractor.
+                    </flux:text>
+                </div>
+                @if ($held)
+                    @can('module', 'labour')
+                        <flux:button size="sm" variant="filled" :href="route('labour.workers', ['clab' => 1, 'status' => 'active'])" wire:navigate>View all</flux:button>
+                    @endcan
+                @endif
             </div>
 
-            @if ($this->topReceivers)
-                <x-breakdown :rows="$this->topReceivers" />
+            @if ($held)
+                <x-breakdown :rows="$this->heldByClab" />
             @else
-                <flux:text>No transfers completed in the last 12 months.</flux:text>
+                <flux:text>CLAB holds no workers right now.</flux:text>
             @endif
         </flux:card>
 

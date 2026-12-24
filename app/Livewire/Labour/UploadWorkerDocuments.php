@@ -4,6 +4,7 @@ namespace App\Livewire\Labour;
 
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -14,8 +15,10 @@ use Livewire\WithFileUploads;
 /**
  * Labour > All labours > Labour details > Upload documents (/labour/workers/{worker}/documents/upload): several
  * files at once (the legacy "Attach Multiple Files"), each with its type (guessed from the file name), document no.
- * and description. Each is kept as the next version of its type. A new work permit (PLKS) or passport also becomes
- * the worker's current permit no. or passport no.; the previous passport no. is kept as the old passport no.
+ * and description. Each is kept as the next version of its type. A PLKS or passport with a different no. also changes
+ * the worker's permit no. or passport no., and staff say which it is (numberChoices), as on Edit Worker: a new one, with
+ * its expiry (newDetails), keeps the one it replaces among the past ones (Worker::replacing), and a new passport moves
+ * the one now to Old passport no.; a mistake put right changes the no. in place and keeps nothing (Worker::correcting).
  */
 #[Layout('layouts.app')]
 class UploadWorkerDocuments extends Component
@@ -33,6 +36,12 @@ class UploadWorkerDocuments extends Component
 
     /** @var list<array{type: string, file_no: string, description: string}> */
     public array $uploads = [];
+
+    /** @var array<string, string> passport, permit => new or correction: what an upload changing the worker's no. is */
+    public array $numberChoices = [];
+
+    /** @var array{passport: array{issue_place: string, expires_at: string}, permit: array{expires_at: string}} a new one's details */
+    public array $newDetails = ['passport' => ['issue_place' => '', 'expires_at' => ''], 'permit' => ['expires_at' => '']];
 
     public function mount(Worker $worker): void
     {
@@ -64,13 +73,17 @@ class UploadWorkerDocuments extends Component
         $this->reset('incoming');
     }
 
-    /** Changing a row's type refills its document no. from the worker's record. */
+    /**
+     * Changing a row's type refills its document no. from the worker's record. A choice made for a no. that no longer
+     * changes the worker's goes.
+     */
     public function updatedUploads($value, string $key): void
     {
         [$index, $field] = explode('.', $key);
         if ($field === 'type') {
             $this->uploads[$index]['file_no'] = $this->defaultFileNo($value);
         }
+        $this->numberChoices = array_intersect_key($this->numberChoices, $this->numberChanges());
     }
 
     private function defaultFileNo(string $type): string
@@ -85,11 +98,12 @@ class UploadWorkerDocuments extends Component
         unset($this->files[$index], $this->uploads[$index]);
         $this->files = array_values($this->files);
         $this->uploads = array_values($this->uploads);
+        $this->numberChoices = array_intersect_key($this->numberChoices, $this->numberChanges());
     }
 
     public function resetUploads(): void
     {
-        $this->reset('incoming', 'files', 'uploads');
+        $this->reset('incoming', 'files', 'uploads', 'numberChoices', 'newDetails');
         $this->resetValidation();
     }
 
@@ -107,18 +121,33 @@ class UploadWorkerDocuments extends Component
             'uploads.*.type' => ['required', Rule::in(array_keys(WorkerDocument::TYPES))],
             'uploads.*.file_no' => ['nullable', 'string', 'max:40'],
             'uploads.*.description' => ['nullable', 'string', 'max:200', 'required_if:uploads.*.type,other'],
+            ...$this->numberRules(),
         ], [
             'files.required' => 'Choose at least one file.',
             'uploads.*.description.required_if' => 'Specify what this document is.',
-        ], ['uploads.*.type' => 'type', 'uploads.*.file_no' => 'document no.', 'uploads.*.description' => 'description']);
+            'numberChoices.*.required' => 'Choose whether it is a new one or corrects the no. on record.',
+            'newDetails.passport.expires_at.after' => 'The new passport must not have expired.',
+            'newDetails.permit.expires_at.after' => 'The new permit must expire after the one now.',
+            'newDetails.permit.expires_at.before_or_equal' => 'A work permit lasts a year: the new permit can expire at most '
+                .Worker::latestPermitExpiry($this->worker->permit_expires_at)->format('d M Y').'.',
+        ], [
+            'uploads.*.type' => 'type', 'uploads.*.file_no' => 'document no.', 'uploads.*.description' => 'description',
+            'newDetails.passport.issue_place' => 'place of issue', 'newDetails.passport.expires_at' => 'passport expiry', 'newDetails.permit.expires_at' => 'permit expiry',
+        ]);
 
         $changes = $this->numberChanges();
+        [$corrections, $replacements] = $this->numberUpdates($changes);
+        $before = ['passport' => $this->worker->passport_no, 'permit' => $this->worker->permit_no];
         $count = count($this->files);
 
-        DB::transaction(function () use ($changes) {
+        DB::transaction(function () use ($corrections, $replacements) {
             // Numbers first, so a new passport's files are already named after it.
-            if ($changes) {
-                $this->worker->update($changes);
+            if ($corrections) {
+                Worker::correcting(fn () => $this->worker->update($corrections));
+            }
+            if ($replacements) {
+                $uploaded = collect(['passport_no' => 'passport', 'permit_no' => 'PLKS'])->intersectByKeys($replacements)->implode(' and ');
+                Worker::replacing("New {$uploaded} uploaded", fn () => $this->worker->update($replacements));
             }
             foreach ($this->files as $i => $file) {
                 $row = $this->uploads[$i];
@@ -126,11 +155,13 @@ class UploadWorkerDocuments extends Component
             }
         });
 
-        session()->flash('toast', collect([
-            $count.' '.str('document')->plural($count).' uploaded.',
-            isset($changes['permit_no']) ? "Permit no. updated to {$changes['permit_no']}." : null,
-            isset($changes['passport_no']) ? "Passport no. updated to {$changes['passport_no']}; {$changes['old_passport_no']} is now the old passport no." : null,
-        ])->filter()->implode(' '));
+        session()->flash('toast', collect($changes)->map(fn (string $no, string $type) => match (true) {
+            $type === 'passport' && isset($replacements['passport_no']) => "New passport {$no}; {$before['passport']} is now the old passport no.",
+            $type === 'passport' => "Passport no. corrected to {$no}.",
+            isset($replacements['permit_no']) => "New permit {$no}, expiring ".Carbon::parse($replacements['permit_expires_at'])->format('d M Y').'.',
+            $before['permit'] === null => "Permit no. set to {$no}.",
+            default => "Permit no. corrected to {$no}.",
+        })->prepend($count.' '.str('document')->plural($count).' uploaded.')->implode(' '));
 
         return $this->redirect(route('labour.workers.show', ['worker' => $this->worker, 'tab' => 'documents']), navigate: true);
     }
@@ -159,34 +190,91 @@ class UploadWorkerDocuments extends Component
     }
 
     /**
-     * The worker's numbers after this upload: the last PLKS and passport in it become current, and the
-     * previous passport no. becomes the old one. A number already on an earlier document of this worker
-     * (a rescan of an old PLKS or passport) changes nothing.
+     * The worker's numbers this upload changes, by type (passport, permit): the last PLKS and passport in it, when their
+     * no. isn't the worker's. One already on an earlier document of this worker, or among their old and past ones (a
+     * rescan of an old PLKS or passport), changes nothing.
+     *
+     * @return array<string, string>
      */
     private function numberChanges(): array
     {
         $changes = [];
         foreach (WorkerDocument::FILE_NO_FIELDS as $type => $field) {
             $no = collect($this->uploads)->where('type', $type)->map(fn ($row) => strtoupper(trim((string) $row['file_no'])))->filter()->last();
-            $onFile = $this->worker->documents()->where('type', $type)->pluck('file_no')
-                ->push($type === 'passport' ? $this->worker->old_passport_no : null);
+            $onFile = $this->worker->documents()->where('type', $type)->pluck('file_no')->merge($type === 'passport'
+                ? $this->worker->pastPassports()->pluck('passport_no')->push($this->worker->old_passport_no)
+                : $this->worker->pastPermits()->pluck('permit_no'));
 
             if ($no && $no !== $this->worker->{$field} && ! $onFile->contains($no)) {
-                $changes[$field] = $no;
+                $changes[$type] = $no;
             }
         }
 
-        if (isset($changes['passport_no'])) {
-            $changes['old_passport_no'] = $this->worker->passport_no;
+        return $changes;
+    }
+
+    /**
+     * The numbers changed whose kind staff must say (numberChoices): those replacing a no. on record. One where the
+     * worker has none is simply filled in.
+     *
+     * @return array<string, string>
+     */
+    private function numbersToChoose(): array
+    {
+        return array_filter($this->numberChanges(), fn (string $type) => $this->worker->{WorkerDocument::FILE_NO_FIELDS[$type]} !== null, ARRAY_FILTER_USE_KEY);
+    }
+
+    /** Rules for the numbers changed: what each is, and a new one's expiry (and a new passport's place of issue). */
+    private function numberRules(): array
+    {
+        $toChoose = $this->numbersToChoose();
+        $isNew = fn (string $type) => isset($toChoose[$type]) && ($this->numberChoices[$type] ?? null) === 'new';
+        $lastPermit = $this->worker->permit_expires_at;
+
+        return [
+            ...collect($toChoose)->mapWithKeys(fn (string $no, string $type) => ["numberChoices.{$type}" => ['required', Rule::in(['new', 'correction'])]])->all(),
+            ...$isNew('passport') ? [
+                'newDetails.passport.issue_place' => ['nullable', 'string', 'max:120'],
+                'newDetails.passport.expires_at' => ['required', 'date', 'after:today'],
+            ] : [],
+            ...$isNew('permit') ? [
+                'newDetails.permit.expires_at' => ['required', 'date', ...($lastPermit ? ['after:'.$lastPermit->toDateString()] : []),
+                    'before_or_equal:'.Worker::latestPermitExpiry($lastPermit)->toDateString()],
+            ] : [],
+        ];
+    }
+
+    /**
+     * The worker's fields the numbers changed set, as [corrections, replacements]. A new passport or permit replaces the
+     * one now, with its details, and a new passport moves the one now to Old passport no.; a mistake put right, or a no.
+     * where there was none, is corrected in place.
+     *
+     * @param  array<string, string>  $changes  numberChanges()
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>}
+     */
+    private function numberUpdates(array $changes): array
+    {
+        $corrections = $replacements = [];
+        foreach ($changes as $type => $no) {
+            $field = WorkerDocument::FILE_NO_FIELDS[$type];
+            if ($this->worker->{$field} === null || ($this->numberChoices[$type] ?? null) !== 'new') {
+                $corrections[$field] = $no;
+            } elseif ($type === 'passport') {
+                $replacements += ['passport_no' => $no, 'old_passport_no' => $this->worker->passport_no,
+                    'passport_issue_place' => trim($this->newDetails['passport']['issue_place']) ?: null, 'passport_expires_at' => $this->newDetails['passport']['expires_at']];
+            } else {
+                $replacements += ['permit_no' => $no, 'permit_expires_at' => $this->newDetails['permit']['expires_at']];
+            }
         }
 
-        return $changes;
+        return [$corrections, $replacements];
     }
 
     public function render()
     {
         return view('livewire.labour.upload-worker-documents', [
             'counts' => $this->worker->documents()->toBase()->selectRaw('type, count(*) as total')->groupBy('type')->pluck('total', 'type'),
-        ])->title('Upload documents · '.$this->worker->name);
+            'toChoose' => $this->files ? $this->numbersToChoose() : [],
+        ])->title('Upload Documents · '.$this->worker->name);
     }
 }

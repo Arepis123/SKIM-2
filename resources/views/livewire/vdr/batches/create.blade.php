@@ -5,12 +5,12 @@
     <x-breadcrumbs :items="[
         ['label' => 'VDR'],
         ['label' => 'All VDRs', 'href' => route('vdr.workorders.index')],
-        ['label' => 'Workorder details', 'href' => $backUrl],
-        ['label' => 'Register batch'],
+        ['label' => 'Workorder Details', 'href' => $backUrl],
+        ['label' => 'Register Batch'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">Register batch</flux:heading>
+        <flux:heading size="xl" level="1">Register Batch</flux:heading>
         <div class="identity-line">
             <flux:text variant="strong">{{ $workorder->workorder_no }}</flux:text>
             <flux:text class="identity-sep" aria-hidden="true">·</flux:text>

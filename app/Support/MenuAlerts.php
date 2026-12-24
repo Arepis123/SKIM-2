@@ -6,6 +6,9 @@ use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
+use App\Models\OutsourceRenewal;
+use App\Models\PaymentRequest;
+use App\Models\PermitRenewal;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\Worker;
@@ -14,7 +17,9 @@ use App\Models\Worker;
  * What needs attention, on Home with the box menu (Settings > Menu: Boxes), counted live from the same rules as the
  * daily alerts (skim:alerts), from the modules the user opens (Super Admin > Users). Each part links to the list, already filtered.
  *  - for(): badges on a group's boxes, e.g. Labour > All labours.
- *  - summary(): one line under the greeting above the top-level boxes, which have no badges (the user found them busy there).
+ *  - summary(): one line under the greeting above the top-level boxes, which have no badges (the user found them busy there)
+ *    but for topLevel().
+ *  - topLevel(): the CEO's Approval requests box, with the requests waiting for their decision (the CEO have no header bell).
  */
 class MenuAlerts
 {
@@ -50,8 +55,25 @@ class MenuAlerts
     }
 
     /**
+     * The one badge on the top-level boxes: the CEO's Approval requests, with the requests waiting for their decision.
+     *
+     * @return array<string, array{label: string, title: string, color: string, url: string}>
+     */
+    public static function topLevel(User $user): array
+    {
+        $waiting = $user->isCeo() ? ApprovalRequest::waitingForDecisionBy($user)->count() : 0;
+
+        return $waiting ? ['approval-requests' => [
+            'label' => "{$waiting} to approve",
+            'title' => self::count($waiting, 'request').' waiting for your decision',
+            'color' => 'amber',
+            'url' => route('notifications', ['tab' => 'approvals']),
+        ]] : [];
+    }
+
+    /**
      * Everything needing attention, most urgent first, including what has no box of its own: outsource workers due
-     * back to CLAB, and approval requests (an approver's to decide; anyone else's own, still waiting). Empty: all clear.
+     * back to CLAB, and the approval requests waiting for the user's decision. Empty: all clear.
      *
      * @return list<array{label: string, title: string, color: string, url: string}>
      */
@@ -64,28 +86,37 @@ class MenuAlerts
         $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->pluck('contract_ends_at') : collect();
         $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
 
-        $approver = $user->isCeo();
-        $requests = ApprovalRequest::where('status', 'pending')
-            ->when($approver,
-                fn ($q) => $q->where('requested_by', '!=', $user->id),
-                fn ($q) => $q->where('requested_by', $user->id))
-            ->count();
+        $requests = ApprovalRequest::waitingForDecisionBy($user)->count();
 
-        $vdrSteps = $user->canOpen('vdr') ? VdrBatch::waitingFor($user)->count() : 0;
-        $transferSteps = $user->canOpen('local-transfer') ? LocalTransfer::waitingFor($user)->count() : 0;
+        $vdrTicks = $user->canOpen('vdr') ? VdrBatch::waitingFor($user)->count() : 0;
+        $plksTicks = $user->canOpen('renewal') ? PermitRenewal::waitingFor($user)->count() : 0;
+        $outsourceTicks = $user->canOpen('renewal') ? OutsourceRenewal::waitingFor($user)->count() : 0;
+        $toPay = $user->canOpen('renewal') ? PaymentRequest::toPayBy($user)->count() : 0;
 
         return array_values(array_filter([
-            $transferSteps ? [
-                'label' => self::count($transferSteps, 'local transfer').' to verify',
-                'title' => 'Waiting for HOU Operation',
-                'color' => 'amber',
-                'url' => route('local-transfers.index', ['status' => 'requested']),
-            ] : null,
-            $vdrSteps ? [
-                'label' => self::count($vdrSteps, 'VDR batch').' waiting for you',
-                'title' => 'Your step of the approval chain',
+            $vdrTicks ? [
+                'label' => self::count($vdrTicks, 'VDR batch').' waiting for you',
+                'title' => 'To be received, or processed',
                 'color' => 'amber',
                 'url' => route('vdr.workorders.index', ['waiting' => 1]),
+            ] : null,
+            $plksTicks ? [
+                'label' => self::count($plksTicks, 'PLKS renewal').' waiting for you',
+                'title' => 'To be processed',
+                'color' => 'amber',
+                'url' => route('renewals.index', ['waiting' => 1]),
+            ] : null,
+            $outsourceTicks ? [
+                'label' => self::count($outsourceTicks, 'outsource renewal').' waiting for you',
+                'title' => 'To be processed',
+                'color' => 'amber',
+                'url' => route('outsource-renewals.index', ['waiting' => 1]),
+            ] : null,
+            $toPay ? [
+                'label' => self::count($toPay, 'payment').' to pay',
+                'title' => 'Approved, to pay and mark as paid',
+                'color' => 'amber',
+                'url' => route('outsource-renewals.index', ['waiting' => 1]),
             ] : null,
             $notBack ? [
                 'label' => self::count($notBack, 'worker').' not back from leave',
@@ -118,8 +149,8 @@ class MenuAlerts
                 'url' => self::workersUrl(),
             ] : null,
             $requests ? [
-                'label' => $approver ? self::count($requests, 'request').' to approve' : self::count($requests, 'request').' awaiting approval',
-                'title' => $approver ? 'Waiting for your decision' : 'Sent by you, waiting for the CEO',
+                'label' => self::count($requests, 'request').' to approve',
+                'title' => 'Waiting for your decision',
                 'color' => 'blue',
                 'url' => route('notifications', ['tab' => 'approvals']),
             ] : null,

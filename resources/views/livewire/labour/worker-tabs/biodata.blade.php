@@ -49,6 +49,9 @@
 <flux:card size="sm">
     <div class="card-header">
         <flux:heading>Passport and permit</flux:heading>
+        <flux:modal.trigger name="past-passports-permits">
+            <flux:button size="sm" inset="top bottom">View History</flux:button>
+        </flux:modal.trigger>
     </div>
     <div>
         <div>
@@ -121,14 +124,18 @@
             <flux:heading>Bank and contributions</flux:heading>
         </div>
         <div>
-            <div>
-                <flux:text>Bank</flux:text>
-                <flux:heading>{{ $worker->bank_name ?? '—' }}</flux:heading>
-            </div>
-
-            <div>
-                <flux:text>Account no.</flux:text>
-                <flux:heading>{{ $worker->bank_account_no ?? '—' }}</flux:heading>
+            <div class="col-span-full">
+                <flux:text>Bank accounts</flux:text>
+                @if ($worker->bankAccounts->isEmpty())
+                    <flux:heading>—</flux:heading>
+                @else
+                    <div class="bank-account-list">
+                        @foreach ($worker->bankAccounts as $account)
+                            <flux:heading>{{ $account->bank_name ?? '—' }}</flux:heading>
+                            <flux:heading class="tabular">{{ $account->account_no ?? '—' }}</flux:heading>
+                        @endforeach
+                    </div>
+                @endif
             </div>
 
             <div>
@@ -148,3 +155,93 @@
         </div>
     </flux:card>
 </div>
+
+{{-- Every passport and work permit the worker had before, kept when a new one replaced it (Worker::booted). An old
+     passport no. on the record with no past passport of its own (from before SKIM kept them) is listed too. --}}
+@php
+    $pastPassports = $worker->pastPassports;
+    $pastPermits = $worker->pastPermits;
+    $oldOnRecordOnly = $worker->old_passport_no && ! $pastPassports->contains('passport_no', $worker->old_passport_no);
+@endphp
+<flux:modal name="past-passports-permits" class="history-modal">
+    <div class="modal-form">
+        <div>
+            <flux:heading size="lg">Past passports and permits</flux:heading>
+            <flux:text class="card-header-text">{{ $worker->name }} · now passport {{ $worker->passport_no }}{{ $worker->permit_no ? ', permit '.$worker->permit_no : '' }}</flux:text>
+        </div>
+
+        <div>
+            <flux:heading>Passports</flux:heading>
+            @if ($pastPassports->isEmpty() && ! $oldOnRecordOnly)
+                <flux:text class="card-header-text">No earlier passport on record.</flux:text>
+            @else
+                <flux:table class="table-compact">
+                    <flux:table.columns>
+                        <flux:table.column>Passport no.</flux:table.column>
+                        <flux:table.column>Place of issue</flux:table.column>
+                        <flux:table.column>Expiry</flux:table.column>
+                        <flux:table.column>Replaced on</flux:table.column>
+                        <flux:table.column>By</flux:table.column>
+                        <flux:table.column>How</flux:table.column>
+                    </flux:table.columns>
+                    <flux:table.rows>
+                        @foreach ($pastPassports as $passport)
+                            <flux:table.row :key="'past-passport-'.$passport->id">
+                                <flux:table.cell variant="strong">{{ $passport->passport_no }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->issue_place ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->expires_at?->format('d M Y') ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->replaced_on?->format('d M Y') ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->replaced_by ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->note ?? '—' }}</flux:table.cell>
+                            </flux:table.row>
+                        @endforeach
+                        @if ($oldOnRecordOnly)
+                            <flux:table.row key="past-passport-old">
+                                <flux:table.cell variant="strong">{{ $worker->old_passport_no }}</flux:table.cell>
+                                <flux:table.cell>—</flux:table.cell>
+                                <flux:table.cell>—</flux:table.cell>
+                                <flux:table.cell>—</flux:table.cell>
+                                <flux:table.cell>—</flux:table.cell>
+                                <flux:table.cell>The old passport no. on the record</flux:table.cell>
+                            </flux:table.row>
+                        @endif
+                    </flux:table.rows>
+                </flux:table>
+            @endif
+        </div>
+
+        <div>
+            <flux:heading>Work permits (PLKS)</flux:heading>
+            @if ($pastPermits->isEmpty())
+                <flux:text class="card-header-text">No earlier permit on record.</flux:text>
+            @else
+                <flux:table class="table-compact">
+                    <flux:table.columns>
+                        <flux:table.column>Permit no.</flux:table.column>
+                        <flux:table.column>Expiry</flux:table.column>
+                        <flux:table.column>Replaced on</flux:table.column>
+                        <flux:table.column>By</flux:table.column>
+                        <flux:table.column>How</flux:table.column>
+                    </flux:table.columns>
+                    <flux:table.rows>
+                        @foreach ($pastPermits as $permit)
+                            <flux:table.row :key="'past-permit-'.$permit->id">
+                                <flux:table.cell variant="strong">{{ $permit->permit_no ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $permit->expires_at?->format('d M Y') ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $permit->replaced_on?->format('d M Y') ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $permit->replaced_by ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $permit->note ?? '—' }}</flux:table.cell>
+                            </flux:table.row>
+                        @endforeach
+                    </flux:table.rows>
+                </flux:table>
+            @endif
+        </div>
+
+        <div class="modal-actions">
+            <flux:modal.close>
+                <flux:button variant="filled">Close</flux:button>
+            </flux:modal.close>
+        </div>
+    </div>
+</flux:modal>

@@ -7,7 +7,7 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'All labours', 'href' => route('labour.workers')],
+        ['label' => 'All Labours', 'href' => route('labour.workers')],
     ]" />
 
     <div class="list-header">
@@ -15,8 +15,6 @@
             <flux:heading size="xl" level="1">All Labours</flux:heading>
             <flux:subheading>{{ number_format($this->workers->total()) }} {{ Str::plural('worker', $this->workers->total()) }}</flux:subheading>
         </div>
-
-        <flux:button wire:click="export">Export</flux:button>
     </div>
 
     <div class="filter-area">
@@ -116,39 +114,40 @@
         <flux:table :paginate="$this->workers" bleed>
             <flux:table.columns>
                 <flux:table.column sticky class="sticky-col" :sortable="true" :sorted="$sortBy === 'passport_no'" :direction="$sortDirection" wire:click="sort('passport_no')">Passport no.</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'permit_no'" :direction="$sortDirection" wire:click="sort('permit_no')">Permit no.</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'name'" :direction="$sortDirection" wire:click="sort('name')">Worker</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'contractor'" :direction="$sortDirection" wire:click="sort('contractor')">Contractor</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'nationality'" :direction="$sortDirection" wire:click="sort('nationality')">Nationality</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'type'" :direction="$sortDirection" wire:click="sort('type')">Type</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'status'" :direction="$sortDirection" wire:click="sort('status')">Status</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'substatus'" :direction="$sortDirection" wire:click="sort('substatus')">Substatus</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'entered_at'" :direction="$sortDirection" wire:click="sort('entered_at')">Date entry</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'permit_expires_at'" :direction="$sortDirection" wire:click="sort('permit_expires_at')">Permit expiry</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'passport_expires_at'" :direction="$sortDirection" wire:click="sort('passport_expires_at')">Passport expiry</flux:table.column>
-                <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
+                {{-- After Passport no., the columns each user picked, in their order (Edit columns, in the gear menu) --}}
+                <x-list-headings :list="\App\Support\Lists\WorkerList::class" :columns="$this->shownColumns" :$sortBy :$sortDirection />
             </flux:table.columns>
 
             <flux:table.rows>
                 @forelse ($this->workers as $worker)
                     <flux:table.row :key="$worker->id" class="hover-row">
                         <flux:table.cell sticky class="sticky-col">{{ $worker->passport_no }}</flux:table.cell>
-                        <flux:table.cell>{{ $worker->permit_no ?? '—' }}</flux:table.cell>
-                        <flux:table.cell variant="strong">
-                            <flux:link :href="route('labour.workers.show', $worker)" variant="ghost" wire:navigate>{{ $worker->name }}</flux:link>
-                        </flux:table.cell>
-                        <flux:table.cell>
-                            <flux:link :href="route('contractors.show', ['contractor' => $worker->contractor, 'tab' => 'workers'])" variant="ghost" wire:navigate>{{ $worker->contractor->name }}</flux:link>
-                        </flux:table.cell>
-                        <flux:table.cell>{{ $worker->nationality }}</flux:table.cell>
-                        <flux:table.cell>{{ $worker->typeLabel() }}</flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" :color="$worker->statusColor()" inset="top bottom">{{ $worker->statusLabel() }}</flux:badge>
-                        </flux:table.cell>
-                        <flux:table.cell>{{ $worker->substatusLabel() }}</flux:table.cell>
-                        <flux:table.cell>{{ $worker->entered_at?->format('d M Y') ?? '—' }}</flux:table.cell>
-                        <flux:table.cell><x-expiry-date :date="$worker->permit_expires_at" /></flux:table.cell>
-                        <flux:table.cell><x-expiry-date :date="$worker->passport_expires_at" /></flux:table.cell>
+                        @foreach ($this->shownColumns as $column)
+                            @switch ($column)
+                                @case ('name')
+                                    <flux:table.cell wire:key="{{ $worker->id }}-{{ $column }}" variant="strong">
+                                        <flux:link :href="route('labour.workers.show', $worker)" variant="ghost" wire:navigate>{{ $worker->name }}</flux:link>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('contractor')
+                                    <flux:table.cell wire:key="{{ $worker->id }}-{{ $column }}">
+                                        <flux:link :href="route('contractors.show', ['contractor' => $worker->contractor, 'tab' => 'workers'])" variant="ghost" wire:navigate>{{ $worker->contractor->name }}</flux:link>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('status')
+                                    <flux:table.cell wire:key="{{ $worker->id }}-{{ $column }}">
+                                        <flux:badge size="sm" :color="$worker->statusColor()" inset="top bottom">{{ $worker->statusLabel() }}</flux:badge>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('permit_expires_at')
+                                @case ('passport_expires_at')
+                                @case ('contract_expires_at')
+                                    <flux:table.cell wire:key="{{ $worker->id }}-{{ $column }}"><x-expiry-date :date="$worker->{$column}" /></flux:table.cell>
+                                    @break
+                                @default
+                                    <x-list-cell :list="\App\Support\Lists\WorkerList::class" :record="$worker" :$column />
+                            @endswitch
+                        @endforeach
                         <flux:table.cell sticky align="end" class="sticky-col">
                             <flux:dropdown position="bottom" align="end">
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $worker->name }}" />
@@ -167,7 +166,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="12">
+                        <flux:table.cell :colspan="count($this->shownColumns) + 2">
                             <div class="table-empty">
                                 <flux:heading>No workers found</flux:heading>
                                 <flux:text>Try a different search or clear the filters.</flux:text>
@@ -181,4 +180,5 @@
     </flux:card>
 
     <x-save-view-modal example="Bangladesh, permit expiring" />
+    <x-arrange-columns-modal :list="\App\Support\Lists\WorkerList::class" :order="$arranging" />
 </div>

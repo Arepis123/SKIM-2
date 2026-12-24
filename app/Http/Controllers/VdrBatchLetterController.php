@@ -10,14 +10,14 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 /**
  * A VDR batch's letters (VdrBatch::LETTERS), print-ready, each once the batch has got far enough: Lampiran A
  * (also as a spreadsheet), Insurance Purchase, the Handover Letter, Surat Pengesahan and, for an outsource
- * batch, CLAB's contract (usually a year).
+ * batch, CLAB's contract (usually a year). Opening one, or the spreadsheet, is in the Activity Logs.
  */
 class VdrBatchLetterController extends Controller
 {
     public function show(VdrBatch $batch, string $letter): View
     {
         abort_unless(isset(VdrBatch::LETTERS[$letter]) && $batch->hasLetter($letter), 404);
-        ActivityLog::recordDownload('downloaded', 'Letter: '.VdrBatch::LETTERS[$letter]['label'].' (to print)', $batch);
+        ActivityLog::recordAction('viewed', 'Letter: '.VdrBatch::LETTERS[$letter]['label'].' (to print)', $batch);
 
         return view('letters.vdr-'.$letter, [
             'batch' => $batch->load('workorder.contractor', 'workorder.quota', 'workers.biodata', 'workers.recruiter', 'workers.labourWorker', 'clabQuota'),

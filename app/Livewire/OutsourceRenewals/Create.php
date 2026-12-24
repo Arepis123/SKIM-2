@@ -24,7 +24,7 @@ use Livewire\WithPagination;
  * nationality: workers of two are saved, once staff confirm, as one draft each. Opened with ?batch=N from the dashboard.
  */
 #[Layout('layouts.app')]
-#[Title('New outsource renewal')]
+#[Title('New Outsource Renewal')]
 class Create extends Component
 {
     use WithoutUrlPagination, WithPagination;

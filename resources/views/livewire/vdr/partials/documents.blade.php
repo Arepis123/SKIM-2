@@ -1,12 +1,16 @@
-{{-- Documents (KeepsVdrDocuments): files kept on this workorder or batch. Needs $documents (newest first) and $what ("workorder" or "batch").
-     $locked: marked as done (CanBeMarkedDone), so none added or deleted; nor by those with VDR view only (Super Admin > Users). --}}
-@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', 'vdr'); @endphp
+{{-- Documents (KeepsVdrDocuments, KeepsLocalTransferDocuments): files kept on this workorder, batch or transfer. Needs $documents
+     (newest first) and $what ("workorder", "batch" or "transfer"). $module: whose edit right adds and deletes them (default VDR).
+     $about: what goes here, under the heading. $locked: marked as done (CanBeMarkedDone), so none added or deleted; nor by
+     those with the module view only (Super Admin > Users). --}}
+@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', $module ?? 'vdr'); @endphp
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
             <flux:heading>{{ ucfirst($what) }} documents</flux:heading>
             <flux:text class="card-header-text">
-                @if ($what === 'batch')
+                @if (isset($about))
+                    {{ $about }}
+                @elseif ($what === 'batch')
                     Documents for this batch only: biodata, receipts, e-visa notes and the like.
                 @else
                     The workorder's own documents, such as the quota approval letter. Each batch keeps its own.
@@ -14,7 +18,7 @@
             </flux:text>
         </div>
         @unless ($locked)
-            <flux:modal.trigger name="vdr-documents-upload">
+            <flux:modal.trigger name="documents-upload">
                 <flux:button size="sm">Upload</flux:button>
             </flux:modal.trigger>
         @endunless
@@ -67,7 +71,7 @@
 </flux:card>
 
 {{-- Upload several documents at once --}}
-<flux:modal name="vdr-documents-upload" class="w-full max-w-3xl" wire:close="resetFiles">
+<flux:modal name="documents-upload" class="w-full max-w-3xl" wire:close="resetFiles">
     <form wire:submit="uploadDocuments" class="modal-form">
         <div>
             <flux:heading size="lg">Upload {{ $what }} documents</flux:heading>
@@ -127,7 +131,7 @@
 </flux:modal>
 
 {{-- Delete a document --}}
-<flux:modal name="vdr-documents-delete" class="save-view-modal">
+<flux:modal name="documents-delete" class="save-view-modal">
     @if ($deletingDocumentId && ($deleting = $documents->firstWhere('id', $deletingDocumentId)))
         <div class="modal-form">
             <div>

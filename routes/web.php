@@ -1,9 +1,12 @@
 <?php
 
 use App\Http\Controllers\AccountSwitchController;
+use App\Http\Controllers\ExportDownloadController;
 use App\Http\Controllers\LeaveLetterController;
 use App\Http\Controllers\LocalTransferContractController;
 use App\Http\Controllers\OutsourceRenewalContractController;
+use App\Http\Controllers\PaymentAdvicePrintController;
+use App\Http\Controllers\ReceiptPrintController;
 use App\Http\Controllers\ReportPrintController;
 use App\Http\Controllers\SpecialPassLetterController;
 use App\Http\Controllers\VdrBatchLetterController;
@@ -22,6 +25,13 @@ use App\Livewire\Contractors\Show as ContractorShow;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
 use App\Livewire\Contractors\Workers as ContractorWorkers;
 use App\Livewire\Dashboard;
+use App\Livewire\Finance\Dashboard as FinanceDashboard;
+use App\Livewire\Finance\PaymentAdvices\Form as PaymentAdviceForm;
+use App\Livewire\Finance\PaymentAdvices\Index as PaymentAdviceIndex;
+use App\Livewire\Finance\PaymentAdvices\Show as PaymentAdviceShow;
+use App\Livewire\Finance\Receipts\Form as ReceiptForm;
+use App\Livewire\Finance\Receipts\Index as ReceiptIndex;
+use App\Livewire\Finance\Receipts\Show as ReceiptShow;
 use App\Livewire\Home;
 use App\Livewire\Labour\ChangeStatus as LabourChangeStatus;
 use App\Livewire\Labour\Dashboard as LabourDashboard;
@@ -35,18 +45,26 @@ use App\Livewire\LocalTransfers\Create as LocalTransferCreate;
 use App\Livewire\LocalTransfers\Dashboard as LocalTransferDashboard;
 use App\Livewire\LocalTransfers\Index as LocalTransferIndex;
 use App\Livewire\LocalTransfers\Show as LocalTransferShow;
+use App\Livewire\LocalTransfers\Workers as LocalTransferWorkers;
 use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\OutsourceRenewals\Contracts as OutsourceRenewalContracts;
 use App\Livewire\OutsourceRenewals\Create as OutsourceRenewalCreate;
 use App\Livewire\OutsourceRenewals\Index as OutsourceRenewalIndex;
 use App\Livewire\OutsourceRenewals\RecordEpassResult as OutsourceRenewalEpassResult;
+use App\Livewire\OutsourceRenewals\RecordFomema as OutsourceRenewalFomema;
+use App\Livewire\OutsourceRenewals\RequestPayment as OutsourceRenewalPayment;
 use App\Livewire\OutsourceRenewals\Show as OutsourceRenewalShow;
+use App\Livewire\OutsourceRenewals\Workers as OutsourceRenewalWorkers;
+use App\Livewire\PaymentAdvices\Form as OperationPaymentAdviceForm;
+use App\Livewire\PaymentAdvices\Index as OperationPaymentAdviceIndex;
 use App\Livewire\Profile;
 use App\Livewire\Renewals\Create as RenewalCreate;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
 use App\Livewire\Renewals\Index as RenewalIndex;
+use App\Livewire\Renewals\NotifyEmail as RenewalNotifyEmail;
 use App\Livewire\Renewals\RecordJimResult as RenewalJimResult;
 use App\Livewire\Renewals\Show as RenewalShow;
+use App\Livewire\Renewals\Workers as RenewalWorkers;
 use App\Livewire\Reports\Index as ReportIndex;
 use App\Livewire\Settings;
 use App\Livewire\Users\AccessOverview as UserAccessOverview;
@@ -57,6 +75,7 @@ use App\Livewire\Vdr\Batches\Create as VdrBatchCreate;
 use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
 use App\Livewire\Vdr\Batches\RecordStage as VdrBatchRecordStage;
 use App\Livewire\Vdr\Batches\Show as VdrBatchShow;
+use App\Livewire\Vdr\Batches\Workers as VdrBatchWorkers;
 use App\Livewire\Vdr\Dashboard as VdrDashboard;
 use App\Livewire\Vdr\Quotas\Form as VdrQuotaForm;
 use App\Livewire\Vdr\Quotas\Index as VdrQuotaIndex;
@@ -115,11 +134,13 @@ Route::middleware('auth')->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
         Route::middleware("can:edit-module,'local-transfer'")->group(function () {
             Route::get('/local-transfers/create', LocalTransferCreate::class)->name('local-transfers.create');
+            Route::get('/local-transfers/{transfer}/edit', LocalTransferCreate::class)->name('local-transfers.edit');
         });
 
         Route::get('/local-transfers/dashboard', LocalTransferDashboard::class)->name('local-transfers.dashboard');
         Route::get('/local-transfers', LocalTransferIndex::class)->name('local-transfers.index');
         Route::get('/local-transfers/{transfer}', LocalTransferShow::class)->name('local-transfers.show');
+        Route::get('/local-transfers/{transfer}/workers', LocalTransferWorkers::class)->name('local-transfers.workers');
         Route::get('/local-transfers/{transfer}/contract', LocalTransferContractController::class)->name('local-transfers.contract');
     });
 
@@ -132,14 +153,18 @@ Route::middleware('auth')->group(function () {
             Route::get('/vdr/workorders/{workorder}/batches/create', VdrBatchCreate::class)->name('vdr.batches.create');
             Route::get('/vdr/batches/{batch}/add-workers', VdrBatchAddWorkers::class)->name('vdr.batches.add-workers');
             Route::get('/vdr/batches/{batch}/record/{stage}', VdrBatchRecordStage::class)->name('vdr.batches.record');
+            Route::get('/vdr/payment-advices/create', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.create');
+            Route::get('/vdr/payment-advices/{advice}/edit', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.edit');
         });
 
         Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
         Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
+        Route::get('/vdr/payment-advices', OperationPaymentAdviceIndex::class)->defaults('module', 'vdr')->name('vdr.advices.index');
         Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
         Route::get('/vdr/workorders/{workorder}', VdrWorkorderShow::class)->name('vdr.workorders.show');
         Route::get('/vdr/batches/{batch}', VdrBatchShow::class)->name('vdr.batches.show');
         Route::get('/vdr/batches/{batch}/full-page', VdrBatchFullPage::class)->name('vdr.batches.full-page');
+        Route::get('/vdr/batches/{batch}/workers', VdrBatchWorkers::class)->name('vdr.batches.workers');
         Route::get('/vdr/batches/{batch}/letters/lampiran-a.csv', [VdrBatchLetterController::class, 'lampiranAExcel'])->name('vdr.batches.lampiran-a-excel');
         Route::get('/vdr/batches/{batch}/letters/{letter}', [VdrBatchLetterController::class, 'show'])->name('vdr.batches.letter');
     });
@@ -148,18 +173,46 @@ Route::middleware('auth')->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
         Route::middleware("can:edit-module,'renewal'")->group(function () {
             Route::get('/renewals/create', RenewalCreate::class)->name('renewals.create');
+            Route::get('/renewals/payment-advices/create', OperationPaymentAdviceForm::class)->defaults('module', 'renewal')->name('renewals.advices.create');
+            Route::get('/renewals/payment-advices/{advice}/edit', OperationPaymentAdviceForm::class)->defaults('module', 'renewal')->name('renewals.advices.edit');
             Route::get('/renewals/{renewal}/jim-result', RenewalJimResult::class)->name('renewals.jim-result');
+            Route::get('/renewals/{renewal}/notify-email', RenewalNotifyEmail::class)->name('renewals.notify-email');
             Route::get('/outsource-renewals/create', OutsourceRenewalCreate::class)->name('outsource-renewals.create');
             Route::get('/outsource-renewals/contracts', OutsourceRenewalContracts::class)->name('outsource-renewals.contracts');
             Route::get('/outsource-renewals/{renewal}/epass', OutsourceRenewalEpassResult::class)->name('outsource-renewals.epass');
+            Route::get('/outsource-renewals/{renewal}/fomema', OutsourceRenewalFomema::class)->name('outsource-renewals.fomema');
+            Route::get('/outsource-renewals/{renewal}/payment', OutsourceRenewalPayment::class)->name('outsource-renewals.payment');
         });
 
         Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
         Route::get('/renewals', RenewalIndex::class)->name('renewals.index');
+        Route::get('/renewals/payment-advices', OperationPaymentAdviceIndex::class)->defaults('module', 'renewal')->name('renewals.advices.index');
         Route::get('/renewals/{renewal}', RenewalShow::class)->name('renewals.show');
+        Route::get('/renewals/{renewal}/workers', RenewalWorkers::class)->name('renewals.workers');
         Route::get('/outsource-renewals', OutsourceRenewalIndex::class)->name('outsource-renewals.index');
         Route::get('/outsource-renewals/contracts/{contract}', OutsourceRenewalContractController::class)->name('outsource-renewals.contract');
         Route::get('/outsource-renewals/{renewal}', OutsourceRenewalShow::class)->name('outsource-renewals.show');
+        Route::get('/outsource-renewals/{renewal}/workers', OutsourceRenewalWorkers::class)->name('outsource-renewals.workers');
+    });
+
+    // Printed by Operation too, who issue it in Renewal and VDR (PaymentAdvice::canBeSeenBy)
+    Route::get('/finance/payment-advices/{advice}/print', PaymentAdvicePrintController::class)->name('finance.advices.print');
+
+    Route::middleware("can:module,'finance'")->group(function () {
+        // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
+        Route::middleware("can:edit-module,'finance'")->group(function () {
+            Route::get('/finance/payment-advices/create', PaymentAdviceForm::class)->name('finance.advices.create');
+            Route::get('/finance/payment-advices/{advice}/edit', PaymentAdviceForm::class)->name('finance.advices.edit');
+            Route::get('/finance/receipts/create', ReceiptForm::class)->name('finance.receipts.create');
+            Route::get('/finance/receipts/{receipt}/edit', ReceiptForm::class)->name('finance.receipts.edit');
+        });
+
+        Route::get('/finance/dashboard', FinanceDashboard::class)->name('finance.dashboard');
+        Route::get('/finance/payment-advices', PaymentAdviceIndex::class)->name('finance.advices.index');
+        Route::get('/finance/payment-advices/{advice}', PaymentAdviceShow::class)->name('finance.advices.show');
+        Route::get('/finance/receipts', ReceiptIndex::class)->name('finance.receipts.index');
+        Route::get('/finance/receipts/{receipt}', ReceiptShow::class)->name('finance.receipts.show');
+        Route::get('/finance/receipts/{receipt}/print', ReceiptPrintController::class)->name('finance.receipts.print');
     });
 
     // Contractor and labour details, for those who open the module. Registered after the module's pages, so
@@ -175,6 +228,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/profile', Profile::class)->name('profile');
     Route::get('/settings', Settings::class)->name('settings');
     Route::post('/accounts/{user}/switch', AccountSwitchController::class)->name('accounts.switch');
+
+    // Everyone: a list's export, made in the queue (Export, in its gear menu): the user's own, while they open its module.
+    Route::get('/exports/{file}', ExportDownloadController::class)->name('exports.download');
 
     // Everyone: each report is for those who open its module (App\Support\Reports\Report), checked by the page.
     Route::get('/reports/{report?}', ReportIndex::class)->name('reports.index');

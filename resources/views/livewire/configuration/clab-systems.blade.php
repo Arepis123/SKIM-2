@@ -2,7 +2,7 @@
 <div class="config-section">
     <div class="config-section-header">
         <div>
-            <flux:heading size="lg">CLAB systems</flux:heading>
+            <flux:heading size="lg">CLAB Systems</flux:heading>
             <flux:text>The carousel beside the sign-in form introduces CLAB's systems to staff, in this order. A hidden system stays here but isn't shown.</flux:text>
         </div>
 

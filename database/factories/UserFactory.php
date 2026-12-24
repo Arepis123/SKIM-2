@@ -2,6 +2,7 @@
 
 namespace Database\Factories;
 
+use App\Models\ApprovalFlowStep;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Facades\Hash;
@@ -36,10 +37,14 @@ class UserFactory extends Factory
         ];
     }
 
-    /** The CEO: Management whose position is CEO, who decide approval requests. */
+    /**
+     * The CEO: Management whose position is CEO, who decide approval requests, and the approver of each CEO's step with
+     * none yet (Configuration > Approval Steps).
+     */
     public function ceo(): static
     {
-        return $this->state(fn (array $attributes) => ['role' => User::ROLE_MANAGEMENT, 'rank' => 'ceo', 'modules' => null]);
+        return $this->state(fn (array $attributes) => ['role' => User::ROLE_MANAGEMENT, 'rank' => 'ceo', 'modules' => null])
+            ->afterCreating(fn (User $user) => ApprovalFlowStep::where('legacy_key', 'ceo_approved')->whereNull('approver_id')->update(['approver_id' => $user->id]));
     }
 
     /**

@@ -218,7 +218,7 @@ class TwoStepSignInTest extends TestCase
     {
         $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]);
         $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get(route('configuration', 'two-step'))->assertForbidden();
-        $this->actingAs($admin)->get(route('configuration', 'two-step'))->assertOk()->assertSee(['Two-step sign-in', 'php artisan skim:two-step off']);
+        $this->actingAs($admin)->get(route('configuration', 'two-step'))->assertOk()->assertSee(['Two-Step Sign-In', 'php artisan skim:two-step off']);
 
         Notification::shouldReceive('send')->once()->andThrow(new RuntimeException('Mail server down'));
         Livewire::actingAs($admin)->test(TwoStepSignIn::class)->set('enabled', true)->assertSet('enabled', false);

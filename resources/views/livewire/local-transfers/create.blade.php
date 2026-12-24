@@ -1,17 +1,39 @@
-{{-- Local Transfer > New transfer: choose the two contractors, then the workers who move --}}
+{{-- Local Transfer > New transfer: choose the two contractors, then the workers who move. Or a draft put right, to send again --}}
 <div class="list-page">
-    @php $backUrl = route('local-transfers.index'); @endphp
+    @php
+        $editing = $this->editing;
+        $listUrl = route('local-transfers.index');
+        $backUrl = $editing ? route('local-transfers.show', $editing) : $listUrl;
+        $lastRequest = $editing?->approvalRequest;
+    @endphp
 
     <x-breadcrumbs :items="[
         ['label' => 'Local Transfer'],
-        ['label' => 'All local transfers', 'href' => $backUrl],
-        ['label' => 'New transfer'],
+        ['label' => 'All Local Transfers', 'href' => $listUrl],
+        ...($editing ? [['label' => $editing->reference_no, 'href' => $backUrl], ['label' => 'Edit']] : [['label' => 'New Transfer']]),
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New local transfer</flux:heading>
-        <flux:subheading>Move workers from one contractor to another, or return them to CLAB. HOU Operation verify it and the CEO approves it before the handover.</flux:subheading>
+        <flux:heading size="xl" level="1">{{ $editing ? 'Edit Local Transfer '.$editing->reference_no : 'New Local Transfer' }}</flux:heading>
+        <flux:subheading>
+            {{ $editing
+                ? 'Put it right, then send it for approval again. It starts again from the first step.'
+                : 'Move workers from one contractor to another, or return them to CLAB. It is sent for approval, then staff do the handover.' }}
+        </flux:subheading>
     </div>
+
+    @if ($editing)
+        <x-callout-stack>
+            <x-approval-callout :request="$lastRequest" />
+
+            @if ($leftOut)
+                <div class="approval-callout">
+                    <flux:callout color="amber" icon="triangle-exclamation-point" :heading="count($leftOut) === 1 ? '1 worker can no longer be transferred' : count($leftOut).' workers can no longer be transferred'"
+                        :text="'Left out: '.implode(', ', $leftOut).'.'" />
+                </div>
+            @endif
+        </x-callout-stack>
+    @endif
 
     <form wire:submit="submit" class="application-form">
         {{-- Contractors --}}
@@ -142,7 +164,7 @@
         <div class="settings-actions">
             <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary">
-                Submit transfer{{ count($workerIds) ? ' ('.count($workerIds).')' : '' }}
+                {{ $editing ? 'Send for approval' : 'Submit transfer' }}{{ count($workerIds) ? ' ('.count($workerIds).')' : '' }}
             </flux:button>
         </div>
     </form>

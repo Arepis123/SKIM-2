@@ -2,12 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\ApprovalRequestsMenuItem;
 use App\Livewire\Contractors\Show;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
+use App\Livewire\Home;
 use App\Livewire\Labour\LeaveApplicationForm;
 use App\Livewire\Labour\LeaveApplications;
 use App\Livewire\NotificationBell;
 use App\Livewire\Notifications\Index as Notifications;
+use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
@@ -72,10 +75,10 @@ class NotificationsTest extends TestCase
         return LeaveApplication::latest('id')->first();
     }
 
-    public function test_leave_goes_to_everyone_ranked_ceo_and_the_first_decision_closes_it(): void
+    public function test_leave_goes_to_the_ceo_who_decides_it_and_management_with_no_hand_in_it_dont_see_it(): void
     {
         $staff = $this->staff();
-        [$hamid, $siti] = [$this->management(), $this->management('Puan Siti')];
+        $hamid = $this->management();
         $manager = User::factory()->create(['name' => 'Encik Rahim', 'role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']);
         $worker = $this->worker($this->contractor(), 'Bishnu Tamang');
 
@@ -83,23 +86,21 @@ class NotificationsTest extends TestCase
         $request = $leave->approvalRequest;
         $this->assertSame(['pending', 'pending', $staff->id], [$leave->status, $request->status, $request->requested_by]);
 
-        // Everyone ranked CEO is told; the requester and other Management are not.
+        // The CEO is told; the requester and other Management are not.
         $this->assertSame(0, $manager->notifications()->count());
-        foreach ([$hamid, $siti] as $user) {
-            $notification = $user->unreadNotifications()->sole();
-            $this->assertSame(ApprovalRequested::class, $notification->type);
-            $this->assertSame("Leave application {$leave->reference_no} needs your approval", $notification->data['title']);
-            $this->assertStringContainsString('Bishnu Tamang, 21 days in Pokhara, Nepal', $notification->data['text']);
-        }
+        $notification = $hamid->unreadNotifications()->sole();
+        $this->assertSame(ApprovalRequested::class, $notification->type);
+        $this->assertSame("Leave application {$leave->reference_no} needs your approval", $notification->data['title']);
+        $this->assertStringContainsString('Bishnu Tamang, 21 days in Pokhara, Nepal', $notification->data['text']);
         $this->assertSame(0, $staff->notifications()->count());
 
         // Hamid approves from the approval list, with a note.
         Livewire::actingAs($hamid)->test(Notifications::class)
             ->assertSet('tab', 'approvals')
             ->assertSee($leave->reference_no)->assertSee('Review')
-            ->assertSeeInOrder(['Bishnu Tamang', '21 days · Pokhara, Nepal · from '.today()->addDays(10)->format('d M Y')])
+            ->assertSeeInOrder(['Bishnu Tamang', '21 days · Pokhara, Nepal · from '.today()->addDays(10)->format('d M Y'), 'Pending'])
             ->call('showRequest', $request->id)
-            ->assertSee('Pokhara, Nepal')->assertSee($worker->permit_no)
+            ->assertSee('Pokhara, Nepal')->assertSee($worker->permit_expires_at->format('d M Y'))->assertDontSee($worker->permit_no)
             ->set('decisionNote', 'Back before the permit renewal.')
             ->call('approve')->assertHasNoErrors();
 
@@ -107,11 +108,11 @@ class NotificationsTest extends TestCase
         $this->assertSame(['approved', 'Datuk Hamid', 'Back before the permit renewal.'], [$leave->status, $leave->decided_by, $leave->decision_note]);
         $this->assertSame(['approved', $hamid->id], [$request->fresh()->status, $request->fresh()->decided_by]);
 
-        // It leaves Siti's unread list, and she can no longer decide it.
-        $this->assertSame(0, $siti->unreadNotifications()->count());
-        Livewire::actingAs($siti)->test(Notifications::class)
-            ->call('showRequest', $request->id)->assertSee('Approved by Datuk Hamid')->assertDontSee('wire:click="approve"', false)
-            ->call('reject')->assertForbidden();
+        // It leaves the CEO's unread list. Other Management, with no hand in it, neither see nor decide it.
+        $this->assertSame(0, $hamid->unreadNotifications()->count());
+        Livewire::actingAs($manager)->test(Notifications::class)->set('tab', 'approvals')
+            ->assertDontSee($leave->reference_no)->call('showRequest', $request->id)->assertForbidden();
+        $this->assertFalse($request->fresh()->canBeDecidedBy($manager));
 
         // Aida is told what to do next, and the bell shows it.
         $decision = $staff->unreadNotifications()->sole();
@@ -122,6 +123,28 @@ class NotificationsTest extends TestCase
         Livewire::actingAs($staff)->test(NotificationBell::class)
             ->assertSee("Leave application {$leave->reference_no} approved")
             ->assertSeeHtml('<span class="bell-count" aria-hidden="true">1</span>');
+    }
+
+    public function test_a_requests_reference_opens_the_application_for_those_who_open_its_module_but_the_ceo(): void
+    {
+        $staff = $this->staff();
+        $leave = $this->submitLeave($staff, $this->worker($this->contractor(), 'Bishnu Tamang'));
+        $application = 'href="'.route('labour.leave', ['view' => $leave->id]).'"';
+        $details = 'wire:click.prevent="showRequest('.$leave->approvalRequest->id.')"';
+
+        // Aida opens Labour: the reference goes to the leave application, her only way in (no Actions column)
+        Livewire::actingAs($staff)->test(Notifications::class)->set('tab', 'approvals')
+            ->assertSee($leave->reference_no)->assertSeeHtml($application)->assertDontSeeHtml($details)
+            ->assertDontSeeHtml('aria-label="View '.$leave->approvalRequest->title().'"');
+
+        // The CEO reviews it here, even with Labour ticked: the reference opens the request's details, as Review does
+        Livewire::actingAs(User::factory()->ceo()->create(['name' => 'Datuk Hamid', 'modules' => ['labour']]))->test(Notifications::class)->set('tab', 'approvals')
+            ->assertSeeHtml($details)->assertDontSeeHtml($application)->assertSee('Review');
+
+        // Without Labour, Aida sees its details here
+        $staff->update(['modules' => ['contractor']]);
+        Livewire::actingAs($staff)->test(Notifications::class)->set('tab', 'approvals')
+            ->assertSeeHtml($details)->assertDontSeeHtml($application);
     }
 
     public function test_rejecting_needs_a_reason_and_tells_the_requester(): void
@@ -160,36 +183,43 @@ class NotificationsTest extends TestCase
         $this->assertSame('pending', $leave->fresh()->status);
     }
 
-    public function test_nobody_decides_their_own_request_and_staff_only_see_their_own(): void
+    public function test_the_ceo_decides_their_own_requests_too_and_anyone_else_sees_only_their_own_and_where_it_waits(): void
     {
-        $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN, 'rank' => 'ceo', 'name' => 'Redzuan']);
+        $admin = $this->nameApprover('leave', User::factory()->create(['role' => User::ROLE_SUPER_ADMIN, 'rank' => 'ceo', 'name' => 'Redzuan']));
         [$aida, $farid] = [$this->staff(), $this->staff('Farid')];
         $c = $this->contractor();
         $own = $this->submitLeave($admin, $this->worker($c, 'Own Request'));
         $aidas = $this->submitLeave($aida, $this->worker($c, 'Aida Request'));
 
-        // Ranked CEO, they may decide others' requests, not their own.
+        // The one CEO decides every request, their own too, and isn't told of their own decision
         $this->assertTrue($aidas->approvalRequest->canBeDecidedBy($admin));
-        Livewire::actingAs($admin)->test(Notifications::class)
-            ->set('tab', 'approvals')
-            ->call('showRequest', $own->approvalRequest->id)->assertSee('This is your own request')
-            ->call('approve')->assertForbidden();
+        $page = Livewire::actingAs($admin)->test(Notifications::class)->assertSee('Own Request')->assertSee('Aida Request');
+        $this->assertEqualsCanonicalizing([(string) $own->approvalRequest->id, (string) $aidas->approvalRequest->id], $page->instance()->decidableIds);
+        $page->call('showRequest', $own->approvalRequest->id)->assertSee('wire:click="approve"', false)
+            ->call('approve')->assertHasNoErrors();
+        $this->assertSame(['approved', 'approved'], [$own->fresh()->status, $own->approvalRequest->fresh()->status]);
+        $this->assertSame(0, $admin->notifications()->where('type', ApprovalDecided::class)->count());
 
-        // Management and Super Admin who aren't ranked CEO see every request, but don't decide them.
-        foreach ([User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']), User::factory()->create(['role' => User::ROLE_SUPER_ADMIN])] as $viewer) {
-            $this->assertFalse($aidas->approvalRequest->canBeDecidedBy($viewer));
-            Livewire::actingAs($viewer)->test(Notifications::class)->set('tab', 'approvals')
-                ->assertSee('Aida Request')->call('showRequest', $aidas->approvalRequest->id)
-                ->assertSee("Waiting for the CEO's approval")->assertDontSee('wire:click="approve"', false);
-            Livewire::actingAs($viewer)->test(Notifications::class)->call('showRequest', $aidas->approvalRequest->id)->call('approve')->assertForbidden();
-        }
+        // Management who aren't its approver see no one else's requests, and decide none.
+        $manager = User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']);
+        $this->assertFalse($aidas->approvalRequest->canBeDecidedBy($manager));
+        Livewire::actingAs($manager)->test(Notifications::class)->set('tab', 'approvals')
+            ->assertDontSee('Aida Request')->call('showRequest', $aidas->approvalRequest->id)->assertForbidden();
 
-        // Staff see only their own requests, and can't open anyone else's.
-        Livewire::actingAs($aida)->test(Notifications::class)
-            ->set('tab', 'approvals')
-            ->assertSee('My requests')->assertSee('Aida Request')->assertDontSee('Own Request')
-            ->call('showRequest', $aidas->approvalRequest->id)->assertSee("Waiting for the CEO's approval")->assertDontSee('wire:click="approve"', false);
+        // Aida sees only her own request, from every status, and where it waits
+        $mine = Livewire::actingAs($aida)->test(Notifications::class)->set('tab', 'approvals')
+            ->assertSet('requestStatus', '')
+            ->assertSee('My Requests')->assertSee('Aida Request')->assertDontSee('Own Request')->assertSee('Pending CEO');
+        $this->assertSame(['pending-ceo' => 'Pending CEO (1)', 'approved' => 'Approved (0)', 'rejected' => 'Rejected (0)', 'returned' => 'Returned (0)', 'withdrawn' => 'Withdrawn (0)', 'taken_back' => 'Taken back (0)'], $mine->instance()->statusOptions);
+        $this->assertSame(['Pending CEO', 'amber'], $aidas->approvalRequest->statusFor($aida));
+        $mine->set('requestStatus', 'pending-ceo')->assertSee('Aida Request')
+            ->set('requestStatus', 'approved')->assertDontSee('Aida Request')
+            ->call('showRequest', $aidas->approvalRequest->id)->assertSee('Pending: Approved by CEO (Redzuan)')->assertDontSee('wire:click="approve"', false);
         Livewire::actingAs($farid)->test(Notifications::class)->call('showRequest', $aidas->approvalRequest->id)->assertForbidden();
+
+        // Once the CEO decides, she sees the decision
+        $aidas->approvalRequest->reject($admin, 'Not this month.');
+        $this->assertSame(['Rejected', 'red'], $aidas->approvalRequest->fresh()->statusFor($aida));
     }
 
     public function test_cancelling_a_pending_leave_withdraws_the_request(): void
@@ -203,7 +233,7 @@ class NotificationsTest extends TestCase
 
         $this->assertSame('withdrawn', $leave->approvalRequest->fresh()->status);
         $this->assertSame(0, $hamid->unreadNotifications()->count());
-        Livewire::actingAs($hamid)->test(Notifications::class)->assertSee('Nothing waiting for approval');
+        Livewire::actingAs($hamid)->test(Notifications::class)->assertSee('Nothing waiting for you');
     }
 
     public function test_the_ceos_approval_issues_the_special_passes_with_no_letter_to_upload(): void
@@ -249,7 +279,7 @@ class NotificationsTest extends TestCase
         $worker = $this->worker($contractor, 'Agus Setiawan');
         $application = $contractor->specialPassApplications()->create(['reason' => 'Medical treatment', 'applied_at' => today(), 'applied_by' => 'Aida']);
         $application->passes()->create(['contractor_id' => $contractor->id, 'worker_id' => $worker->id, 'worker_name' => $worker->name, 'passport_no' => $worker->passport_no, 'nationality' => 'Nepal']);
-        $request = ApprovalRequest::submit($application, $staff);
+        $request = ApprovalRequest::send($application, $staff);
         $this->assertSame(['who' => 'Mega Bina Sdn. Bhd.', 'what' => '1 worker · Medical treatment'], $request->brief());
         $this->assertSame([$worker->id], $contractor->workerIdsWithOpenPass());
 
@@ -276,7 +306,7 @@ class NotificationsTest extends TestCase
             ->assertSeeHtml('value="'.$first->approvalRequest->id.'"')
             ->set('selected', $ids($first, $second, $cutShort))->assertSee('3 selected')
             ->call('startBulk', 'approve')->assertSee('Approve 2 requests?')
-            ->assertSee("Can't be approved yet, so it stays ticked: The work permit expires on", false)
+            ->assertSee("Can't be approved yet, so it stays ticked: The work permit expires on")
             ->call('decideSelected')->assertHasNoErrors();
 
         $this->assertSame(['approved', 'approved', 'pending'], [$first->fresh()->status, $second->fresh()->status, $cutShort->fresh()->status]);
@@ -296,25 +326,27 @@ class NotificationsTest extends TestCase
         $staff = $this->staff();
         $ceo = $this->management();
         [$bina, $mega] = [$this->contractor('Bina Jaya Sdn. Bhd.'), $this->contractor()];
-        $transfer = fn (int $n, User $by) => ApprovalRequest::submit(LocalTransfer::create([
+        // Local transfers with the CEO's step alone
+        ApprovalFlow::ofType('local_transfer')->steps()->where('legacy_key', 'hou_verified')->sole()->update(['retired_at' => now()]);
+        $transfer = fn (int $n, User $by) => ApprovalRequest::send(LocalTransfer::create([
             'from_contractor_id' => $bina->id, 'to_contractor_id' => $mega->id, 'reference_no' => sprintf('LT-2612-%05d', $n),
-            'workers_count' => 1, 'status' => 'requested', 'approval_step' => 'ceo_approved', 'submitted_at' => today(),
+            'workers_count' => 1, 'status' => 'requested', 'submitted_at' => today(),
         ]), $by);
-        $waiting = collect(range(1, 16))->map(fn (int $n) => (string) $transfer($n, $staff)->id);
+        // Sixteen from staff, and one of the CEO's own, which they decide too
         $own = $transfer(17, $ceo);
+        $waiting = collect(range(1, 16))->map(fn (int $n) => (string) $transfer($n, $staff)->id)->push((string) $own->id);
 
         $page = Livewire::actingAs($ceo)->test(Notifications::class)
-            ->assertDontSeeHtml('value="'.$own->id.'"')
-            ->set('selected', [$waiting->last()])->assertSee('Select all 16 waiting for you')
+            ->set('selected', [$waiting->last()])->assertSee('Select all 17 waiting for you')
             ->call('selectAllDecidable');
         $this->assertEqualsCanonicalizing($waiting->all(), $page->get('selected'));
 
         // Another page clears the ticks.
         $page->call('gotoPage', 2, 'requests')->assertSet('selected', []);
 
-        $page->call('selectAllDecidable')->call('startBulk', 'approve')->assertSee('Approve 16 requests?')->call('decideSelected');
-        $this->assertSame(16, LocalTransfer::where('status', 'approved')->count());
-        $this->assertSame('pending', $own->fresh()->status);
+        $page->call('selectAllDecidable')->call('startBulk', 'approve')->assertSee('Approve 17 requests?')->call('decideSelected');
+        $this->assertSame(17, LocalTransfer::where('status', 'approved')->count());
+        $this->assertSame('approved', $own->fresh()->status);
 
         // Management who aren't ranked CEO follow requests but don't tick them.
         Livewire::actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']))->test(Notifications::class)
@@ -328,10 +360,11 @@ class NotificationsTest extends TestCase
             'from_contractor_id' => $this->contractor('Bina Jaya Sdn. Bhd.')->id, 'to_contractor_id' => $this->contractor('Mega Bina Sdn. Bhd.')->id,
             'reference_no' => 'LT-2612-00001', 'workers_count' => 3, 'status' => 'requested', 'submitted_at' => today(),
         ]);
-        $request = ApprovalRequest::submit($transfer, $staff);
+        $request = ApprovalRequest::send($transfer, $staff);
         $this->assertSame('3 workers from Bina Jaya Sdn. Bhd. to Mega Bina Sdn. Bhd.', $request->summary());
         $this->assertSame(['who' => 'Bina Jaya Sdn. Bhd. → Mega Bina Sdn. Bhd.', 'what' => '3 workers'], $request->brief());
 
+        $request->approve($this->nameApprover('local_transfer', $this->staff('Lim Siew Peng'), 'hou_verified'));
         $request->approve($this->management());
 
         $this->assertSame('approved', $transfer->fresh()->status);
@@ -451,14 +484,45 @@ class NotificationsTest extends TestCase
         $this->assertSame(['1 contractor: membership or CIDB expires within 60 days'], $staff->notifications()->get()->pluck('data.title')->all());
     }
 
-    public function test_management_can_open_the_notifications_page_and_the_bell_is_on_every_page(): void
+    public function test_the_bell_is_on_every_page_but_the_ceos_who_have_approval_requests_in_the_menu_instead(): void
     {
         $hamid = $this->management();
+        $manager = User::factory()->create(['name' => 'Encik Rahim', 'role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']);
+        // Three requests waiting for Hamid, his own too
+        $leave = $this->submitLeave($this->staff(), $this->worker($this->contractor(), 'Bishnu Tamang'));
+        ApprovalRequest::send($leave, $manager);
+        ApprovalRequest::send($leave, $hamid);
 
-        $this->actingAs($hamid)->get(route('notifications'))->assertOk()->assertSee('Approval requests');
-        $this->actingAs($hamid)->get(route('dashboard'))->assertOk()->assertSeeLivewire(NotificationBell::class);
-        $this->get(route('notifications'))->assertOk();
+        $this->actingAs($manager)->get(route('dashboard'))->assertOk()
+            ->assertSeeLivewire(NotificationBell::class)->assertDontSeeLivewire(ApprovalRequestsMenuItem::class);
+        $this->actingAs($hamid)->get(route('dashboard'))->assertOk()
+            ->assertSeeLivewire(ApprovalRequestsMenuItem::class)->assertDontSeeLivewire(NotificationBell::class);
+        Livewire::actingAs($hamid)->test(ApprovalRequestsMenuItem::class)->assertSee('Approval Requests, 3 waiting for your decision');
+
+        // The box menu: a box of its own, with the requests waiting as its badge
+        $hamid->update(['menu_layout' => 'boxes']);
+        Livewire::actingAs($hamid)->test(Home::class)->assertSeeInOrder(['Dashboard', 'Approval Requests', '3 to approve', 'Report']);
+        $manager->update(['menu_layout' => 'boxes']);
+        Livewire::actingAs($manager)->test(Home::class)->assertDontSee('Approval Requests')->assertDontSee('to approve');
+
         auth()->logout();
         $this->get(route('notifications'))->assertRedirect(route('login'));
+    }
+
+    public function test_the_ceos_notifications_page_is_their_approval_list_alone(): void
+    {
+        $hamid = $this->management();
+        $manager = User::factory()->create(['name' => 'Encik Rahim', 'role' => User::ROLE_MANAGEMENT, 'rank' => 'general_manager']);
+
+        $this->actingAs($hamid)->get(route('notifications'))->assertOk()
+            ->assertSee('<title>', false)->assertSeeInOrder(['Approval Requests', 'Requests from staff waiting for your approval.'])
+            ->assertDontSeeHtml('wire:key="notifications"');
+        Livewire::actingAs($hamid)->withQueryParams(['tab' => 'notifications'])->test(Notifications::class)
+            ->assertSet('tab', 'approvals')->set('tab', 'notifications')->assertSet('tab', 'approvals');
+
+        $this->actingAs($manager)->get(route('notifications'))->assertOk()
+            ->assertSeeInOrder(['Notifications', 'Requests for approval you sent or took a step in, and alerts and messages from SKIM.'])
+            ->assertSeeHtml('wire:key="notifications"');
+        Livewire::actingAs($manager)->test(Notifications::class)->set('tab', 'notifications')->assertSet('tab', 'notifications');
     }
 }

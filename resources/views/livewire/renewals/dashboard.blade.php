@@ -24,7 +24,7 @@
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">Renewal dashboard</flux:heading>
+            <flux:heading size="xl" level="1">Renewal Dashboard</flux:heading>
             <flux:subheading>
                 {{ $tab === 'outsource' ? "CLAB's outsource workers, renewed an arrival batch at a time" : 'Normal workers, from e-CLAB and at the counter' }}, as of {{ today()->format('j F Y') }}.
             </flux:subheading>
@@ -48,8 +48,8 @@
 
     <flux:tab.group>
         <flux:tabs wire:model.live="tab" variant="segmented">
-            <flux:tab name="plks">PLKS renewal</flux:tab>
-            <flux:tab name="outsource">Outsource renewal</flux:tab>
+            <flux:tab name="plks">PLKS Renewal</flux:tab>
+            <flux:tab name="outsource">Outsource Renewal</flux:tab>
         </flux:tabs>
 
         <flux:tab.panel name="plks" class="tab-panel">

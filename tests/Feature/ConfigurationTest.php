@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Livewire\Configuration\CancelPermitFees;
 use App\Livewire\Configuration\ClabSystems;
+use App\Livewire\Configuration\FomemaFees;
 use App\Livewire\Configuration\HomeBoxes;
 use App\Livewire\Configuration\OptionList;
 use App\Livewire\Configuration\Recruiters;
@@ -10,10 +12,12 @@ use App\Livewire\Configuration\SignInForm;
 use App\Livewire\Contractors\SpecialPasses\Create as SpecialPassCreate;
 use App\Livewire\Labour\ChangeStatus;
 use App\Livewire\Labour\EditWorker;
+use App\Models\ActivityLog;
 use App\Models\ClabSystem;
 use App\Models\Contractor;
 use App\Models\HomeBox;
 use App\Models\ListOption;
+use App\Models\PaymentRequest;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\Worker;
@@ -74,7 +78,7 @@ class ConfigurationTest extends TestCase
 
         $this->actingAs($admin)->get(route('configuration'))
             ->assertOk()
-            ->assertSeeInOrder(['Sign-in page', 'CLAB systems', 'Boxes', 'Contractor', 'Special pass reasons', 'Labour', 'Nationalities', 'Banks', 'Recruiters', 'Leave reasons', 'Sistem SKIM', 'e-Salary']);
+            ->assertSeeInOrder(['Sign-In Page', 'CLAB Systems', 'Boxes', 'Contractor', 'Special Pass Reasons', 'Labour', 'Nationalities', 'Banks', 'Recruiters', 'Leave Reasons', 'Sistem SKIM', 'e-Salary']);
         $this->actingAs($admin)->get(route('configuration', 'nationalities'))->assertOk()->assertSeeInOrder(['Bangladesh', 'Cambodia']);
         $this->actingAs($admin)->get(route('configuration', 'no-such-list'))->assertNotFound();
 
@@ -100,10 +104,12 @@ class ConfigurationTest extends TestCase
             $this->listed('special-pass-reasons'),
         );
 
-        // Dragged first, then Move down one place.
+        // Dragged first, then Move down one place: each move is in the Activity Logs, its place before and after
         $added = ListOption::where('value', 'Awaiting court date')->value('id');
         $list->call('move', $added, 0)->call('move', $added, 1);
         $this->assertSame('Awaiting court date', $this->listed('special-pass-reasons')[1]);
+        $this->assertSame([['6', '1'], ['1', '2']], ActivityLog::where('subject_type', (new ListOption)->getMorphClass())->where('subject_id', $added)
+            ->where('action', 'updated')->orderBy('id')->get()->map(fn (ActivityLog $log) => $log->fields['sort_order'])->all());
 
         // A hidden value is no longer a choice; shown again, it is.
         $hidden = ListOption::where('value', 'Court proceedings')->value('id');
@@ -181,13 +187,14 @@ class ConfigurationTest extends TestCase
     public function test_a_work_trades_name_can_change_but_its_code_stays_once_records_have_it(): void
     {
         $contractor = $this->contractor();
-        $bricklayer = $this->worker('Nepal', $contractor, ['work_trade' => 'BL']);
+        $bricklayer = $this->worker('Nepal', $contractor);
+        $bricklayer->trades()->create(['code' => 'BL']);
         $other = $this->worker('Nepal', $contractor);
         $list = Livewire::actingAs($this->superAdmin())->test(OptionList::class, ['list' => 'work-trades']);
 
         $trade = $this->optionId('work-trades', 'BL', 'code');
         $list->call('startEdit', $trade)->set('editCode', 'BR')->set('editValue', 'Bricklayer and Plasterer')->call('saveEdit')->assertHasNoErrors();
-        $this->assertSame('BL – Bricklayer and Plasterer', $bricklayer->fresh()->workTradeLabel());
+        $this->assertSame(['BL – Bricklayer and Plasterer'], $bricklayer->fresh()->workTradeLabels());
         $list->call('delete', $trade);
         $this->assertDatabaseHas('list_options', ['id' => $trade, 'code' => 'BL']);
 
@@ -203,27 +210,67 @@ class ConfigurationTest extends TestCase
         $list->call('toggle', $trade);
         $staff = User::factory()->create();
         Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $other])
-            ->set('form.work_trade', 'BL')->call('submit')->assertHasErrors('form.work_trade');
+            ->call('addRow', 'work_trades')->set('form.work_trades.0.code', 'BL')->call('submit')->assertHasErrors('form.work_trades.0.code');
         Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $bricklayer])
             ->assertSee('BL – Bricklayer and Plasterer')
-            ->set('form.scc_accredited_at', '2026-06-01')->set('form.scc_ref_no', 'SKK/BL/2026/00001')->call('submit')->assertHasNoErrors();
+            ->set('form.work_trades.0.accredited_at', '2026-06-01')->set('form.work_trades.0.certificate_no', 'SKK/BL/2026/00001')->call('submit')->assertHasNoErrors();
+    }
+
+    public function test_each_nationality_starts_with_legacys_cancel_permit_fee_and_super_admin_change_it(): void
+    {
+        $this->worker('Myanmar', attributes: ['status' => 'inactive', 'substatus' => 'Runaway']);
+        $admin = $this->superAdmin();
+        $myanmar = $this->optionId('nationalities', 'Myanmar');
+
+        $this->actingAs($admin)->get(route('configuration', 'cancel-permit-fees'))->assertOk()
+            ->assertSeeInOrder(['Labour', 'Nationalities', 'Cancel Permit Fees', 'Banks'])
+            ->assertSeeInOrder(['Bangladesh', 'RM 500.00', 'Cambodia', 'RM 250.00', 'India', 'RM 750.00', 'Indonesia', 'RM 250.00', 'Laos', 'Not set', 'Myanmar', 'RM 750.00', '1']);
+
+        // Blank takes the fee away; a fee is a sum of money
+        $fees = Livewire::actingAs($admin)->test(CancelPermitFees::class)
+            ->call('startEdit', $myanmar)->assertSet('fee', '750')
+            ->set('fee', '-5')->call('save')->assertHasErrors('fee')
+            ->set('fee', '800')->call('save')->assertHasNoErrors();
+        $this->assertSame('RM 800.00', OptionLists::cancelPermitFees()['Myanmar']);
+        $fees->call('startEdit', $myanmar)->set('fee', '')->call('save')->assertHasNoErrors();
+        $this->assertArrayNotHasKey('Myanmar', OptionLists::cancelPermitFees());
+
+        Livewire::actingAs(User::factory()->create())->test(CancelPermitFees::class)->assertForbidden();
+    }
+
+    public function test_fomema_fees_start_at_the_users_rates_and_super_admin_change_them(): void
+    {
+        $admin = $this->superAdmin();
+        $this->actingAs($admin)->get(route('configuration', 'fomema-fees'))->assertOk()
+            ->assertSeeInOrder(['Renewal', 'FOMEMA Fees', 'FOMEMA Unfit Reasons']);
+
+        Livewire::actingAs($admin)->test(FomemaFees::class)->assertSet('checkupFee', '223.56')->assertSet('convenienceFee', '3.00')
+            ->set('checkupFee', '0')->set('convenienceFee', '')->call('save')->assertHasErrors(['checkupFee' => 'gt', 'convenienceFee' => 'required'])
+            ->set('checkupFee', '230')->set('convenienceFee', '3.5')->call('save')->assertHasNoErrors()
+            ->assertSet('checkupFee', '230.00')->assertSet('convenienceFee', '3.50');
+        $this->assertSame([230.0, 3.5], [PaymentRequest::setAmount('fomema'), PaymentRequest::requestFee('fomema')]);
+
+        Livewire::actingAs(User::factory()->create())->test(FomemaFees::class)->assertForbidden();
     }
 
     public function test_a_workers_bank_is_one_of_the_configured_banks(): void
     {
         $contractor = $this->contractor();
-        $before = $this->worker('Nepal', $contractor, ['bank_name' => 'Agrobank']);
+        $before = $this->worker('Nepal', $contractor);
+        $before->bankAccounts()->create(['bank_name' => 'Agrobank', 'account_no' => '1111']);
         $other = $this->worker('Nepal', $contractor);
         $staff = User::factory()->create();
 
         Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $other])
-            ->assertSee('MBSB Bank')
-            ->set('form.bank_name', 'Agrobank')->call('submit')->assertHasErrors('form.bank_name')
-            ->set('form.bank_name', 'Maybank')->call('submit')->assertHasNoErrors();
+            ->call('addRow', 'bank_accounts')->assertSee('MBSB Bank')
+            ->set('form.bank_accounts.0.bank_name', 'Agrobank')->set('form.bank_accounts.0.account_no', '1234')
+            ->call('submit')->assertHasErrors('form.bank_accounts.0.bank_name')
+            ->set('form.bank_accounts.0.bank_name', 'Maybank')->call('submit')->assertHasNoErrors();
 
         // A bank from before the list stays on the worker who has it.
-        Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $before])->set('form.bank_account_no', '1234567890')->call('submit')->assertHasNoErrors();
-        $this->assertSame(['Maybank', 'Agrobank'], [$other->fresh()->bank_name, $before->fresh()->bank_name]);
+        Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $before])
+            ->set('form.bank_accounts.0.account_no', '1234567890')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['Maybank', 'Agrobank'], [$other->fresh()->bankAccounts->sole()->bank_name, $before->fresh()->bankAccounts->sole()->bank_name]);
     }
 
     public function test_recruiters_are_corrected_hidden_and_deleted_only_while_no_record_has_them(): void
@@ -282,6 +329,11 @@ class ConfigurationTest extends TestCase
         $this->assertContains('Awaiting court date', OptionLists::values('special-pass-reasons'));
         $this->assertNotContains('Court proceedings', OptionLists::values('special-pass-reasons'));
         $this->assertSame(['Awaiting court date', 'Medical treatment'], [$application->fresh()->reason, $other->fresh()->reason]);
+        // One entry says how many past records were renamed, beside the value's own change
+        $this->assertSame(
+            ['Value', 'Renamed “Court proceedings” to “Awaiting court date” on 1 past record (special pass applications).'],
+            ActivityLog::where('subject_type', (new ListOption)->getMorphClass())->where('subject_id', $court)->orderBy('id')->get()->map->summary()->all(),
+        );
     }
 
     public function test_sign_in_shows_the_systems_shown_in_the_configured_order(): void
@@ -389,7 +441,7 @@ class ConfigurationTest extends TestCase
 
         $page->call('move', $this->box('finance')->id, 0)->call('move', $this->box('users')->id, 0);
 
-        $this->assertSame(['finance', 'dashboard', 'contractor', 'labour', 'local-transfer', 'vdr', 'g1g3', 'renewal', 'report'], $this->boxOrder('Main'));
+        $this->assertSame(['finance', 'dashboard', 'approval-requests', 'contractor', 'labour', 'local-transfer', 'vdr', 'g1g3', 'renewal', 'report'], $this->boxOrder('Main'));
         $this->assertSame(['users', 'configuration', 'activity-logs'], $this->boxOrder('Super Admin'));
     }
 
@@ -408,9 +460,14 @@ class ConfigurationTest extends TestCase
         $page = Livewire::actingAs($this->superAdmin())->test(HomeBoxes::class);
         $shortcut = fn (string $key): ?int => $this->box($key)->shortcut;
 
-        // VDR (4) takes 1 from Contractor, who gets 4
+        // Opening the page changes nothing anyone did
+        $this->assertSame(0, ActivityLog::where('subject_type', (new HomeBox)->getMorphClass())->count());
+
+        // VDR (4) takes 1 from Contractor, who gets 4: each box's number before and after is in the Activity Logs
         $page->set('shortcuts.'.$this->box('vdr')->id, '1')->assertHasNoErrors();
         $this->assertSame([1, 4], [$shortcut('vdr'), $shortcut('contractor')]);
+        $this->assertSame([['vdr', ['4', '1']], ['contractor', ['1', '4']]], ActivityLog::where('subject_type', (new HomeBox)->getMorphClass())->orderBy('id')->get()
+            ->map(fn (ActivityLog $log) => [$log->subject_name, $log->fields['shortcut']])->all());
 
         // A box with none takes a number: the box that had it is left with none
         $page->set('shortcuts.'.$this->box('report')->id, '2');

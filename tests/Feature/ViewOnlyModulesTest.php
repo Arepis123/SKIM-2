@@ -7,7 +7,9 @@ use App\Livewire\Labour\ChangeStatus;
 use App\Livewire\Labour\LeaveApplications;
 use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\LocalTransfers\Show as TransferShow;
+use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\Users\Form;
+use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
 use App\Models\User;
@@ -57,14 +59,12 @@ class ViewOnlyModulesTest extends TestCase
         $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]);
         $user = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['labour']]);
 
-        // VDR view only: no step in its approval chain to pick, so none is kept
         Livewire::actingAs($admin)->test(Form::class, ['user' => $user])
-            ->set('modules', ['labour', 'vdr'])->set('viewOnly', ['vdr'])->set('position', 'finance')
-            ->assertSee('View only')->assertDontSee('Approval step')
+            ->set('modules', ['labour', 'vdr'])->set('viewOnly', ['vdr'])->assertSee('View only')
             ->call('submit')->assertHasNoErrors();
 
         $user->refresh();
-        $this->assertSame([['labour', 'vdr'], ['vdr'], null], [$user->modules, $user->view_only_modules, $user->position]);
+        $this->assertSame([['labour', 'vdr'], ['vdr']], [$user->modules, $user->view_only_modules]);
         $this->assertSame([true, false, true], [$user->canOpen('vdr'), $user->canEdit('vdr'), $user->canEdit('labour')]);
         $this->assertSame('Labour, VDR (view only: VDR)', $user->accessSummary());
 
@@ -86,7 +86,7 @@ class ViewOnlyModulesTest extends TestCase
         $this->get(route('labour.workers'))->assertOk()->assertDontSee('Apply for leave');
         $this->get(route('labour.workers.show', $worker))->assertOk()->assertDontSee('Apply for leave')->assertDontSee('Edit worker');
         $this->get(route('labour.leave'))->assertOk()->assertDontSee('New application');
-        $this->get(route('labour.change-status'))->assertOk()->assertDontSee('Select workers');
+        $this->get(route('labour.change-status'))->assertOk()->assertDontSee('Select Workers');
         $this->get(route('labour.leave.create'))->assertForbidden();
         $this->get(route('labour.workers.edit', $worker))->assertForbidden();
         $this->get(route('labour.workers.upload-documents', $worker))->assertForbidden();
@@ -133,26 +133,30 @@ class ViewOnlyModulesTest extends TestCase
         $worker = $this->worker($this->contractor());
 
         Livewire::actingAs($this->staff(['labour']))->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
-            ->assertSet('mode', 'history')->assertSet('selected', [])->assertDontSee('Import file')
+            ->assertSet('mode', 'history')->assertSet('selected', [])->assertDontSee('Import File')
             ->set('historySearch', 'Ram')->assertOk()->call('sortHistory', 'date')->assertOk();
 
         Livewire::actingAs($this->staff())->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
             ->assertSet('mode', 'select')->assertSet('selected', [$worker->id]);
     }
 
-    public function test_a_step_holder_with_the_module_view_only_has_no_step_in_its_approvals(): void
+    public function test_a_named_approver_with_the_module_view_only_decides_its_step_in_notifications(): void
     {
-        $viewOnly = $this->staff(['local-transfer'], ['position' => 'hou_operation']);
-        $holder = $this->staff(attributes: ['position' => 'hou_operation']);
+        $viewOnly = $this->nameApprover('local_transfer', $this->staff(['local-transfer']), 'hou_verified');
         $transfer = LocalTransfer::create([
             'from_contractor_id' => $this->contractor()->id, 'to_contractor_id' => $this->contractor()->id, 'reference_no' => 'LT-2612-00001',
-            'workers_count' => 1, 'status' => 'requested', 'approval_step' => 'hou_verified', 'submitted_at' => today(), 'reason' => 'Project ended.',
+            'workers_count' => 1, 'status' => 'requested', 'submitted_at' => today(), 'reason' => 'Project ended.',
         ]);
+        $request = ApprovalRequest::send($transfer, $viewOnly);
 
-        $this->assertSame([$holder->id], User::inPosition('hou_operation', 'local-transfer')->pluck('id')->all());
-        $this->assertSame([false, true], [$transfer->canActOnStep($viewOnly), $transfer->canActOnStep($holder)]);
-        $this->assertSame(0, LocalTransfer::waitingFor($viewOnly)->count());
-        Livewire::actingAs($viewOnly)->test(TransferShow::class, ['transfer' => $transfer])->call('startVerify')->assertForbidden();
+        // The transfer itself stays view only, one they sent too: no cancelling it, nor taking it back
+        Livewire::actingAs($viewOnly)->test(TransferShow::class, ['transfer' => $transfer])
+            ->assertSee('Open the request')->assertDontSee('wire:click="startTakeBack"', false)
+            ->call('takeBack')->assertForbidden();
+        Livewire::actingAs($viewOnly)->test(TransferShow::class, ['transfer' => $transfer])->call('startCancel')->assertForbidden();
+
+        Livewire::actingAs($viewOnly)->test(Notifications::class)->call('showRequest', $request->id)->call('approve')->assertHasNoErrors();
+        $this->assertSame('Pending CEO', $transfer->fresh()->stageLabel());
     }
 
     public function test_search_finds_records_in_a_view_only_module_but_offers_nothing_there_to_change(): void

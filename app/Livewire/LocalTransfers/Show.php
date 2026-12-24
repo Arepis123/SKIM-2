@@ -2,9 +2,13 @@
 
 namespace App\Livewire\LocalTransfers;
 
+use App\Livewire\Concerns\KeepsLocalTransferDocuments;
+use App\Livewire\Concerns\KeepsLocalTransferLog;
+use App\Livewire\Concerns\ListsLocalTransferWorkers;
 use App\Livewire\Concerns\MarksDone;
 use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ApprovalRequest;
 use App\Models\LocalTransfer;
 use App\Support\OutsourceContract;
 use Flux\Flux;
@@ -15,20 +19,25 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
- * Transfer details: the two contractors, the workers, the approval steps and what has happened, as tabs. HOU Operation verify or reject
- * a requested transfer here (the CEO then decides it in Notifications). Staff do the handover of an approved
- * transfer, or cancel one that is still open, from here. For outsourced workers going to a
- * contractor they first generate CLAB's contract (usually a year) for the receiving contractor. ?action=handover, ?action=contract or
- * ?action=cancel opens that step straight away (from the list's row menu).
+ * Transfer details: the two contractors, the workers, the approval steps, the documents and the tracking log (as on VDR: what
+ * has happened, and the staff's notes), as tabs. It is approved in Notifications, step by step; meanwhile whoever sent
+ * it can take it back to a draft here, to change it (Create, on local-transfers.edit) and send it again, as they do with
+ * one returned for correction. Staff do the handover of an approved transfer, or cancel one that is still open, from
+ * here. For outsourced workers going to a contractor they first generate CLAB's contract (usually a year) for the
+ * receiving contractor. ?action=handover, ?action=contract or ?action=cancel opens that step straight away (from the
+ * list's row menu).
  */
 #[Layout('layouts.app')]
-#[Title('Transfer details')]
+#[Title('Transfer Details')]
 class Show extends Component implements ViewOnlyInModule
 {
+    use KeepsLocalTransferDocuments;
+    use KeepsLocalTransferLog;
+    use ListsLocalTransferWorkers;
     use MarksDone;
     use TagsTheRecord;
 
-    public const TABS = ['contractors', 'workers', 'approval', 'activity'];
+    public const TABS = ['contractors', 'workers', 'approval', 'documents', 'log'];
 
     public LocalTransfer $transfer;
 
@@ -45,12 +54,6 @@ class Show extends Component implements ViewOnlyInModule
 
     public string $cancelReason = '';
 
-    /** HOU Operation's comment when verifying (optional). */
-    public string $stepComment = '';
-
-    /** Why HOU Operation reject it. */
-    public string $rejectReason = '';
-
     public function viewOnlyModule(): string
     {
         return 'local-transfer';
@@ -58,20 +61,27 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyActions(): array
     {
-        return [];
+        return ['downloadDocument', 'sortWorkers', 'exportWorkers'];
     }
 
     public function viewOnlyProperties(): array
     {
-        return ['tab', 'tags'];
+        return ['tab', 'tags', 'workerSearch'];
     }
 
     public function mount(LocalTransfer $transfer): void
     {
         $this->transfer = $transfer;
 
-        if (! in_array($this->tab, self::TABS, true)) {
+        if ($this->tab === 'activity') {
+            // What the Activity tab showed is in the tracking log now
+            $this->tab = 'log';
+        } elseif (! in_array($this->tab, self::TABS, true)) {
             $this->tab = 'contractors';
+        }
+
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
         }
 
         $action = request()->query('action');
@@ -102,7 +112,7 @@ class Show extends Component implements ViewOnlyInModule
             'handoverDate' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$transfer->earliestHandoverDate()->toDateString()],
         ], [
             'handoverDate.before_or_equal' => 'The handover date cannot be in the future.',
-            'handoverDate.after_or_equal' => 'The handover date cannot be before the CEO approved it ('.$transfer->earliestHandoverDate()->format('d M Y').').',
+            'handoverDate.after_or_equal' => 'The handover date cannot be before it was approved ('.$transfer->earliestHandoverDate()->format('d M Y').').',
         ], ['handoverDate' => 'handover date']);
 
         if ($problem = $transfer->handoverProblem(Carbon::parse($this->handoverDate))) {
@@ -132,7 +142,7 @@ class Show extends Component implements ViewOnlyInModule
         $this->validate([
             'contractStart' => ['required', 'date', 'after_or_equal:'.$transfer->earliestHandoverDate()->toDateString(), 'before_or_equal:'.today()->addDays(90)->toDateString()],
         ], [
-            'contractStart.after_or_equal' => 'The contract cannot start before the CEO approved the transfer ('.$transfer->earliestHandoverDate()->format('d M Y').').',
+            'contractStart.after_or_equal' => 'The contract cannot start before the transfer was approved ('.$transfer->earliestHandoverDate()->format('d M Y').').',
             'contractStart.before_or_equal' => 'The contract must start within 90 days.',
         ], ['contractStart' => 'contract start date', 'contractMonths' => 'contract length']);
 
@@ -150,47 +160,25 @@ class Show extends Component implements ViewOnlyInModule
         $this->closeAction('contract', 'Contract generated. Print it for both parties to sign before the handover.');
     }
 
-    // ----- HOU Operation's step -----
+    // ----- Taking it back -----
 
-    public function startVerify(): void
+    public function startTakeBack(): void
     {
-        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
-        $this->reset('stepComment');
-        $this->resetValidation();
-        Flux::modal('transfer-verify')->show();
+        abort_unless((bool) $this->transfer->approvalRequest?->canBeTakenBackBy(auth()->user()), 403);
+        Flux::modal('transfer-take-back')->show();
     }
 
-    public function verify(): void
+    /** Whoever sent it (or a Super Admin) takes it back before it is decided: a draft, to change and send again. */
+    public function takeBack(): void
     {
-        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
-        $this->validate(['stepComment' => ['nullable', 'string', 'max:500']], [], ['stepComment' => 'comment']);
+        $request = $this->transfer->approvalRequest;
+        abort_unless($request !== null, 403);
+        $problem = $request->takeBack(auth()->user());
 
-        $this->transfer->verify(auth()->user(), $this->stepComment);
-        Flux::modal('transfer-verify')->close();
-        Flux::toast(variant: 'success', text: "Transfer {$this->transfer->reference_no} verified. Sent to the CEO for approval.");
-        $this->reset('stepComment');
-        $this->transfer->refresh();
-    }
-
-    public function startReject(): void
-    {
-        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
-        $this->reset('rejectReason');
-        $this->resetValidation();
-        Flux::modal('transfer-reject')->show();
-    }
-
-    public function reject(): void
-    {
-        abort_unless($this->transfer->canActOnStep(auth()->user()), 403);
-        $this->validate(['rejectReason' => ['required', 'string', 'max:500']], [
-            'rejectReason.required' => 'Give the reason, so whoever requested it knows why.',
-        ], ['rejectReason' => 'reason']);
-
-        $this->transfer->rejectAtStep(auth()->user(), $this->rejectReason);
-        Flux::modal('transfer-reject')->close();
-        Flux::toast(variant: 'success', text: "Transfer {$this->transfer->reference_no} rejected. The workers stay where they are.");
-        $this->reset('rejectReason');
+        Flux::modal('transfer-take-back')->close();
+        $problem === null
+            ? Flux::toast(variant: 'success', text: "Transfer {$this->transfer->reference_no} taken back. It is a draft now: edit it, then send it for approval again.")
+            : Flux::toast(variant: 'warning', text: $problem);
         $this->transfer->refresh();
     }
 
@@ -206,7 +194,13 @@ class Show extends Component implements ViewOnlyInModule
         abort_unless($this->transfer->canCancel(), 400);
         $this->validate(['cancelReason' => ['required', 'string', 'max:255']], [], ['cancelReason' => 'reason']);
 
-        $this->transfer->cancel(trim($this->cancelReason), auth()->user()->name);
+        if (! $this->transfer->cancel(trim($this->cancelReason), auth()->user()->name)) {
+            Flux::modal('transfer-cancel')->close();
+            Flux::toast(variant: 'warning', text: "Transfer {$this->transfer->reference_no} can't be cancelled any more: it is ".mb_strtolower($this->transfer->stageLabel()).'.');
+
+            return;
+        }
+
         $this->closeAction('cancel', "Transfer {$this->transfer->reference_no} cancelled.");
     }
 
@@ -228,9 +222,23 @@ class Show extends Component implements ViewOnlyInModule
         return $this->transfer;
     }
 
+    protected function logOwner(): LocalTransfer
+    {
+        return $this->transfer;
+    }
+
+    protected function documentOwner(): LocalTransfer
+    {
+        return $this->transfer;
+    }
+
     public function render()
     {
-        $this->transfer->loadMissing('requestedBy', 'fromContractor', 'toContractor', 'workers.contractor', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
+        $this->transfer->loadMissing(['requestedBy', 'fromContractor', 'toContractor', 'workers.contractor', 'doneMarks', 'approvalRequests.requester',
+            ...array_map(fn (string $relation) => "approvalRequests.{$relation}", ApprovalRequest::WITH_APPROVERS)]);
+        $this->transfer->setRelation('approvalRequest', $this->transfer->approvalRequests->last());
+        // Read again each time: a note or document may have just been added
+        $this->transfer->load('logs', 'documents');
 
         return view('livewire.local-transfers.show');
     }

@@ -17,7 +17,7 @@ class ReportPrintController extends Controller
 
         $definition = new $class((array) $request->query('filters', []));
         $count = $definition->count();
-        ActivityLog::recordDownload('exported', $class::NAME.' ('.$class::CODE."): {$count} ".str('row')->plural($count).' (printed)', module: $class::MODULE);
+        ActivityLog::recordAction('exported', $definition->loggedAs($count, 'printed'), module: $class::MODULE);
 
         return view('reports.print', [
             'report' => $definition,

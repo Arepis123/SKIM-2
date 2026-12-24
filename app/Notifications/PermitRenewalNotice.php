@@ -6,8 +6,8 @@ use App\Models\PermitRenewal;
 use Illuminate\Notifications\Notification;
 
 /**
- * To staff about a PLKS renewal (kind "task"): a step of its approval chain is waiting for them, it was sent
- * back to Operation, or the CEO approved it. Read once the step is done by anyone.
+ * To those who process PLKS renewals (kind "task"): one was returned for correction, or approved. Read once someone
+ * processes it again.
  */
 class PermitRenewalNotice extends Notification
 {

@@ -3,6 +3,7 @@
 namespace App\Livewire\Configuration;
 
 use App\Livewire\Concerns\SuperAdminOnly;
+use App\Models\ActivityLog;
 use App\Models\ListOption;
 use App\Support\OptionLists;
 use App\Support\SortOrder;
@@ -22,7 +23,8 @@ use Livewire\Component;
  * Records save the value itself, so only a value no record has yet can be renamed, regrouped or deleted; one in use
  * is hidden instead, and its records keep it. In a coded list records save the code, so a name can change at any
  * time but a code in use can't. In a list of suggestions (special pass reasons) any value can be renamed, and the
- * records that have it are renamed with it. A locked value (one SKIM's own code sets or looks for) is only put in order.
+ * records that have it are renamed with it, in one Activity Logs entry on the value saying how many. A locked value
+ * (one SKIM's own code sets or looks for) is only put in order.
  */
 class OptionList extends Component
 {
@@ -187,9 +189,14 @@ class OptionList extends Component
             ], fn (?string $value): bool => $value !== null));
 
             if ($renamesRecords) {
+                $renamed = 0;
+
                 foreach ($this->meta['used_in'] as $table => $column) {
-                    DB::table($table)->where($column, $previous)->update([$column => $this->editValue]);
+                    $renamed += DB::table($table)->where($column, $previous)->update([$column => $this->editValue]);
                 }
+
+                $records = implode(', ', array_map(fn (string $table): string => str_replace('_', ' ', $table), array_keys($this->meta['used_in'])));
+                ActivityLog::recordAction('updated', "Renamed “{$previous}” to “{$this->editValue}” on {$renamed} past ".Str::plural('record', $renamed)." ({$records}).", $option);
             }
         });
 

@@ -42,7 +42,7 @@ class ForgotPasswordTest extends TestCase
         $user = User::factory()->create(['email' => 'aida@example.test', 'password' => 'password']);
 
         $this->get(route('login'))->assertSee(route('password.request'));
-        $this->get(route('password.request'))->assertOk()->assertSee('Forgot password');
+        $this->get(route('password.request'))->assertOk()->assertSee('Forgot Password');
 
         Livewire::test(ForgotPassword::class)->set('email', ' Aida@Example.test ')->call('send')
             ->assertHasNoErrors()->assertSee('Check your email');

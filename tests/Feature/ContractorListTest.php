@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ExportList;
 use App\Livewire\Contractors\ChangeStatus;
 use App\Livewire\Contractors\Dashboard;
 use App\Livewire\Contractors\Index;
 use App\Livewire\Contractors\Show;
 use App\Livewire\Contractors\SpecialPasses\Create;
 use App\Mail\MembershipRenewalReminder;
+use App\Models\ActivityLog;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\User;
@@ -18,7 +20,9 @@ use Database\Seeders\DirectorSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -48,6 +52,34 @@ class ContractorListTest extends TestCase
             'membership_expires_at' => now()->addYear()->toDateString(),
             'registered_at' => '2026-01-01',
         ], $attributes));
+    }
+
+    public function test_contractor_list_gear_menu_picks_columns_and_exports_them(): void
+    {
+        Queue::fake();
+        Storage::fake();
+        $older = $this->contractor(['name' => 'Alpha Bina', 'email' => 'alpha@example.com', 'workers' => 1234, 'cidb_expires_at' => today()->subDay()]);
+        $newer = $this->contractor(['name' => 'Bravo Bina', 'registered_at' => '2026-03-01', 'cidb_expires_at' => null]);
+        $staff = User::factory()->create();
+        $headings = fn () => preg_split('/\s*\n\s*/', trim(strip_tags(Str::after(Str::between(
+            $this->actingAs($staff)->get(route('contractors.index'))->getContent(), '<thead', '</thead>'), '>'))));
+
+        Livewire::actingAs($staff)->test(Index::class)
+            ->call('startArrange')->set('picked', ['name', 'workers', 'email', 'cidb_status'])->call('saveColumns');
+        $this->assertSame(['CLAB ID', 'Company', 'Workers', 'Email', 'CIDB membership', 'Export', 'Edit columns'], $headings());
+        $this->get(route('contractors.index'))
+            ->assertSeeInOrder([$newer->clab_id, 'Bravo Bina', '10', '—', 'No expiry date', $older->clab_id, 'Alpha Bina', '1,234', 'alpha@example.com', 'Inactive']);
+
+        Livewire::actingAs($staff)->test(Index::class)->set('search', 'alpha')->call('export');
+        Queue::pushed(ExportList::class)->sole()->handle();
+
+        $notice = $staff->notifications()->sole();
+        $this->assertSame('1 contractor (search “alpha”). The file is kept for 7 days.', $notice->data['text']);
+        $csv = $this->get($notice->data['url'])->assertOk()->streamedContent();
+        $this->assertSame([
+            ['CLAB ID', 'Company', 'Workers', 'Email', 'CIDB membership'],
+            [$older->clab_id, 'Alpha Bina', '1234', 'alpha@example.com', 'Inactive'],
+        ], array_map(fn (string $line) => str_getcsv($line, escape: ''), explode("\n", trim(Str::after($csv, "\xEF\xBB\xBF")))));
     }
 
     public function test_list_page_shows_contractors(): void
@@ -80,7 +112,7 @@ class ContractorListTest extends TestCase
         preg_match('/data-flux-breadcrumbs>(.*?)<h1/s', $html, $match);
         $crumbs = trim(preg_replace('/\s+/', ' ', strip_tags($match[1] ?? '')));
 
-        $this->assertSame('Contractor All contractors', $crumbs);
+        $this->assertSame('Contractor All Contractors', $crumbs);
     }
 
     public function test_search_matches_name_registration_ssm_and_pic(): void
@@ -473,7 +505,7 @@ class ContractorListTest extends TestCase
 
         foreach (['overview', 'membership', 'special-pass'] as $tab) {
             $this->get(route('contractors.show', [$contractor, 'tab' => $tab]))
-                ->assertSeeInOrder(['Contractor details', 'Sinar Gemilang Builders Sdn. Bhd.', $contractor->clab_id, 'Suspended']);
+                ->assertSeeInOrder(['Contractor Details', 'Sinar Gemilang Builders Sdn. Bhd.', $contractor->clab_id, 'Suspended']);
         }
     }
 
@@ -599,6 +631,9 @@ class ContractorListTest extends TestCase
 
         $reminder = $contractor->membershipReminders()->first();
         $this->assertSame(['pic@binajaya.example', 'Faizal Rahim'], [$reminder->sent_to, $reminder->sent_by]);
+        // One entry in the Activity Logs, on the contractor: the email, not the record of it
+        $this->assertSame([['emailed', $contractor->id, 'Membership renewal reminder to pic@binajaya.example']],
+            ActivityLog::where('user_id', $staff->id)->get()->map(fn (ActivityLog $log) => [$log->action, $log->subject_id, $log->description])->all());
 
         $this->actingAs($staff)->get(route('contractors.show', [$contractor, 'tab' => 'membership']))
             ->assertSee('Renewal email last sent '.today()->format('d M Y').' by Faizal Rahim.');
@@ -656,7 +691,7 @@ class ContractorListTest extends TestCase
 
         $this->actingAs(User::factory()->create())->get(route('contractors.special-passes.create', $contractor))
             ->assertOk()
-            ->assertSee('New special pass application')
+            ->assertSee('New Special Pass Application')
             ->assertSee($contractor->clab_id);
     }
 
@@ -707,6 +742,7 @@ class ContractorListTest extends TestCase
         $show = fn () => Livewire::actingAs($staff)->test(Show::class, ['contractor' => $contractor]);
 
         $this->actingAs($staff)->get(route('special-passes.approval-letter', $application))->assertOk()->assertHeader('content-disposition');
+        $this->assertSame([[$application->id, "Letter: CEO's approval (CEO approval.pdf)"]], ActivityLog::where('action', 'viewed')->get()->map(fn (ActivityLog $entry) => [$entry->subject_id, $entry->description])->all());
         $show()->call('viewApplication', $application->id)->assertSee('Budi Santoso');
 
         $show()->call('cancelApplication', $application->id);
@@ -719,7 +755,7 @@ class ContractorListTest extends TestCase
         $contractor = $this->contractor();
         $waiting = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today()->subDays(10), 'applied_by' => 'Test', 'approval_status' => 'approved']);
         $pass = $waiting->passes()->create(['contractor_id' => $contractor->id, 'worker_id' => $this->worker($contractor, 'Budi Santoso')->id, 'worker_name' => 'Budi Santoso', 'passport_no' => 'A1', 'nationality' => 'Indonesia']);
-        ApprovalRequest::submit($waiting, User::factory()->create())->update(['status' => 'approved', 'decided_at' => today()->subDays(8)->setTime(15, 30)]);
+        ApprovalRequest::send($waiting, User::factory()->create())->update(['status' => 'approved', 'decided_at' => today()->subDays(8)->setTime(15, 30)]);
         $pending = $contractor->specialPassApplications()->create(['reason' => 'Court proceedings', 'applied_at' => today(), 'applied_by' => 'Test']);
 
         (require database_path('migrations/2026_12_19_165311_issue_special_passes_approved_but_awaiting_a_letter.php'))->up();
@@ -740,6 +776,7 @@ class ContractorListTest extends TestCase
         $this->actingAs(User::factory()->create())->get(route('special-passes.warning-letter', $application))
             ->assertOk()
             ->assertSeeInOrder(['Bina Jaya Sdn. Bhd.', 'Warning letter', $application->reference_no, 'Budi Santoso', $w->passport_no]);
+        $this->assertSame([[$application->id, 'Letter: Warning (to print)']], ActivityLog::where('action', 'viewed')->get()->map(fn (ActivityLog $entry) => [$entry->subject_id, $entry->description])->all());
 
         $application->update(['cancelled' => true]);
         $this->get(route('special-passes.warning-letter', $application))->assertNotFound();
@@ -770,8 +807,9 @@ class ContractorListTest extends TestCase
 
         $this->actingAs(User::factory()->create())->get(route('contractors.show', [$contractor, 'tab' => 'workers']))
             ->assertSeeInOrder(['Special Pass', 'Workers', 'Documents'])
-            ->assertSeeInOrder(['Passport no.', 'Permit no.', 'Worker', 'Nationality', 'Date entry', 'Permit expires', 'Passport expiry', 'Status', 'Substatus', 'Type', 'Year in Malaysia'])
-            ->assertSeeInOrder(['P1234567', 'EP900516228180525F09', 'Alpha Worker', '14 May 2029', 'Active', 'Hired', 'Normal', '3 years', 'Mike Worker', 'Zulu Worker', 'Inactive', 'Runaway', 'Outsource', 'Under 1 year']);
+            ->assertSeeInOrder(['Passport no.', 'Worker', 'Nationality', 'Date entry', 'Permit expires', 'Passport expiry', 'Status', 'Substatus', 'Type', 'Year in Malaysia'])
+            ->assertDontSee('EP900516228180525F09')
+            ->assertSeeInOrder(['P1234567', 'Alpha Worker', '14 May 2029', 'Active', 'Hired', 'Normal', '3 years', 'Mike Worker', 'Zulu Worker', 'Inactive', 'Runaway', 'Outsource', 'Under 1 year']);
 
         Livewire::actingAs(User::factory()->create())->test(Show::class, ['contractor' => $contractor])
             ->set('tab', 'workers')
@@ -886,7 +924,7 @@ class ContractorListTest extends TestCase
         $c = $this->contractor(['name' => 'Charlie Bina', 'status' => 'suspended']);
 
         $this->actingAs($user)->get(route('contractors.change-status'))->assertOk()
-            ->assertSee('Change Status')->assertSee('Select contractors')->assertSee('Import file');
+            ->assertSee('Change Status')->assertSee('Select Contractors')->assertSee('Import File');
 
         Livewire::actingAs($user)->test(ChangeStatus::class)
             ->call('reviewSelection')
@@ -1049,7 +1087,7 @@ class ContractorListTest extends TestCase
         );
 
         $this->get(route('contractors.dashboard'))->assertOk()
-            ->assertSeeInOrder(['Dashboard', 'All contractors', 'Change Status', 'Contractor dashboard'])
+            ->assertSeeInOrder(['Dashboard', 'All Contractors', 'Change Status', 'Contractor Dashboard'])
             ->assertSee('href="'.route('contractors.dashboard').'"', false);
     }
 }

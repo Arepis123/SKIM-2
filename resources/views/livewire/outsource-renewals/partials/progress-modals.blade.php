@@ -1,4 +1,4 @@
-{{-- Outsource renewal page, after the CEO's approval: the form for each step (OutsourceRenewal::pendingSteps()), for the
+{{-- Outsource renewal page, after its approval: the form for each step (OutsourceRenewal::pendingSteps()), for the
      workers ticked, and closing. Each worker goes on alone: the ones not ticked wait at their step. --}}
 @php
     $stepAt = fn (string $stage) => $progressStage === $stage ? collect($pending)->firstWhere('stage', $stage) : null;
@@ -100,7 +100,9 @@
                 </div>
             </div>
 
-            @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
+            {{-- The runaway workers listed are those of the contractors of the workers ticked --}}
+            @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers'], 'liveTicks' => true])
+            @include('livewire.renewals.partials.runaway-answers')
             <flux:date-picker wire:model="actionDate" label="Date" :max="today()->toDateString()" />
 
             <div class="modal-actions">

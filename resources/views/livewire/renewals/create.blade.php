@@ -4,12 +4,12 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Renewal'],
-        ['label' => 'PLKS renewal', 'href' => $backUrl],
-        ['label' => 'New renewal'],
+        ['label' => 'PLKS Renewal', 'href' => $backUrl],
+        ['label' => 'New Renewal'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New PLKS renewal</flux:heading>
+        <flux:heading size="xl" level="1">New PLKS Renewal</flux:heading>
         <flux:subheading>
             A contractor's application at the counter, with the workers' passports: e-CLAB sends contractors here when it won't renew online, usually when the permit has expired or has fewer than {{ \App\Models\PermitRenewal::COUNTER_WITHIN_DAYS }} days left. Only an expired CLAB membership stops an application.
         </flux:subheading>

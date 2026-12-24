@@ -75,10 +75,20 @@ class WorkerDocument extends Model
         return $this->belongsTo(PoliceReport::class);
     }
 
-    /** Whether another document still uses this one's file (a police report naming several workers). */
+    /** The renewal document it was put on the worker's record from, sharing its file; null once that is deleted. */
+    public function renewalDocument(): BelongsTo
+    {
+        return $this->belongsTo(RenewalDocument::class);
+    }
+
+    /**
+     * Whether another document still uses this one's file: a police report naming several workers, or a renewal's
+     * document for several workers, or kept on the renewal.
+     */
     public function fileIsShared(): bool
     {
-        return $this->path !== null && static::where('path', $this->path)->whereKeyNot($this->id)->exists();
+        return $this->path !== null && (static::where('path', $this->path)->whereKeyNot($this->id)->exists()
+            || RenewalDocument::where('path', $this->path)->exists());
     }
 
     public function typeLabel(): string

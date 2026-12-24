@@ -38,7 +38,7 @@ use Livewire\WithPagination;
  * Opened with ?contractor=ID or ?worker=ID to start from a contractor or a worker.
  */
 #[Layout('layouts.app')]
-#[Title('New PLKS renewal')]
+#[Title('New PLKS Renewal')]
 class Create extends Component
 {
     use SearchesContractors, WithoutUrlPagination, WithPagination;

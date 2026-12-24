@@ -1,8 +1,7 @@
 {{-- Worker list card: used by the Workers tab and the full-page view (pass $standalone = true there) --}}
 @php
     $workers = $this->workers;
-    // Two sticky columns: Passport no. (Flux `sticky`, fixed width) and Worker, pinned right beside it
-    // (Permit no. sits between them and scrolls under Worker).
+    // Two sticky columns: Passport no. (Flux `sticky`, fixed width) and Worker, pinned right beside it.
     $passportCol = 'sticky-col w-28 min-w-28 max-w-28';
     $workerCol = 'sticky-col sticky left-28 z-10 after:absolute after:inset-y-0 after:right-0 after:w-8 after:translate-x-full after:pointer-events-none in-data-scrolled-right:after:inset-shadow-[8px_0px_8px_-8px_rgba(0,0,0,0.05)]';
     $total = $contractor->workers;
@@ -41,7 +40,6 @@
     <flux:table :paginate="$workers" bleed container:class="directors-table" class="table-compact">
         <flux:table.columns>
             <flux:table.column sticky :class="$passportCol" sortable :sorted="$workerSort === 'passport_no'" :direction="$workerSortDirection" wire:click="sortWorkers('passport_no')">Passport no.</flux:table.column>
-            <flux:table.column sortable :sorted="$workerSort === 'permit_no'" :direction="$workerSortDirection" wire:click="sortWorkers('permit_no')">Permit no.</flux:table.column>
             <flux:table.column :class="$workerCol" sortable :sorted="$workerSort === 'name'" :direction="$workerSortDirection" wire:click="sortWorkers('name')">Worker</flux:table.column>
             <flux:table.column sortable :sorted="$workerSort === 'nationality'" :direction="$workerSortDirection" wire:click="sortWorkers('nationality')">Nationality</flux:table.column>
             <flux:table.column sortable :sorted="$workerSort === 'entered_at'" :direction="$workerSortDirection" wire:click="sortWorkers('entered_at')">Date entry</flux:table.column>
@@ -61,7 +59,6 @@
                 @endphp
                 <flux:table.row :key="'worker-'.$worker->id" class="hover-row">
                     <flux:table.cell variant="strong" sticky :class="$passportCol">{{ $worker->passport_no }}</flux:table.cell>
-                    <flux:table.cell>{{ $worker->permit_no ?? '—' }}</flux:table.cell>
                     <flux:table.cell variant="strong" :class="$workerCol">
                         <flux:link :href="route('labour.workers.show', $worker)" variant="ghost" wire:navigate>{{ $worker->name }}</flux:link>
                     </flux:table.cell>
@@ -78,7 +75,7 @@
                 </flux:table.row>
             @empty
                 <flux:table.row>
-                    <flux:table.cell colspan="11">
+                    <flux:table.cell colspan="10">
                         <div class="table-empty">
                             @if (trim($workerSearch) !== '')
                                 <flux:heading>No workers match "{{ trim($workerSearch) }}"</flux:heading>

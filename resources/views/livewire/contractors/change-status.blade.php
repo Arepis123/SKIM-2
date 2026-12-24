@@ -27,8 +27,8 @@
             <flux:tabs wire:model="mode">
                 <flux:tab name="history">History</flux:tab>
                 @can('edit-module', 'contractor')
-                    <flux:tab name="select">Select contractors</flux:tab>
-                    <flux:tab name="import">Import file</flux:tab>
+                    <flux:tab name="select">Select Contractors</flux:tab>
+                    <flux:tab name="import">Import File</flux:tab>
                 @endcan
             </flux:tabs>
 

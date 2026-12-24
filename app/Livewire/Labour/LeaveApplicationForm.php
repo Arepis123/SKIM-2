@@ -193,7 +193,7 @@ class LeaveApplicationForm extends Component
                 'applied_at' => now(),
             ]);
             $application->assignReferenceNo();
-            ApprovalRequest::submit($application, auth()->user());
+            $request = ApprovalRequest::send($application, auth()->user());
         }
 
         if ($this->attachment) {
@@ -205,7 +205,7 @@ class LeaveApplicationForm extends Component
 
         session()->flash('toast', $editing
             ? "Leave application {$application->reference_no} updated."
-            : "Leave application {$application->reference_no} for {$worker->name} sent to the CEO for approval.");
+            : "Leave application {$application->reference_no} for {$worker->name} sent for approval: {$request->sentToLabel()}.");
 
         return $this->redirect(route('labour.leave'), navigate: true);
     }
@@ -213,6 +213,6 @@ class LeaveApplicationForm extends Component
     public function render()
     {
         return view('livewire.labour.leave-application-form')
-            ->title($this->editingId ? 'Edit leave application' : 'New leave application');
+            ->title($this->editingId ? 'Edit Leave Application' : 'New Leave Application');
     }
 }

@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
@@ -41,7 +42,7 @@ class ClabReturnSeeder extends Seeder
         mt_srand(1300);
         $this->clab = Contractor::clab();
         $this->requester = User::where('email', 'aida.kamaruddin@example.com')->first() ?? User::where('role', User::ROLE_STAFF)->firstOrFail();
-        $this->management = User::where('role', User::ROLE_MANAGEMENT)->firstOrFail();
+        $this->management = User::approvers()->firstOrFail();
 
         $aged = $this->ageWorkers();
 
@@ -157,15 +158,33 @@ class ClabReturnSeeder extends Seeder
         $transfer->workers()->attach($workers->modelKeys());
 
         $requestedAt = $submittedOn->copy()->setTime(mt_rand(9, 12), mt_rand(0, 59));
-        ApprovalRequest::create([
+        $request = ApprovalRequest::create([
             'subject_type' => $transfer->getMorphClass(),
             'subject_id' => $transfer->id,
+            'flow_type' => $transfer->approvalFlowType(),
+            'round' => 1,
             'requested_by' => $this->requester->id,
+            'requested_by_name' => $this->requester->name,
             'requested_at' => $requestedAt,
             'status' => 'approved',
             'decided_by' => $this->management->id,
+            'decided_by_name' => $this->management->name,
             'decided_at' => $requestedAt->copy()->addDay()->min(now()->subHour()),
         ]);
+
+        // Each of its approval steps, approved: the CEO's last, those before it two hours after it was sent
+        $steps = ApprovalFlow::ofType($request->flow_type)->steps;
+        foreach ($steps as $i => $step) {
+            $last = $i === $steps->count() - 1;
+            $by = $last ? $this->management : $step->approver;
+            $request->steps()->create([
+                'subject_type' => $request->subject_type, 'subject_id' => $request->subject_id, 'round' => $request->round,
+                'approval_flow_step_id' => $step->id, 'sort' => $i + 1, 'name' => $step->name,
+                'reached_at' => $i === 0 ? $requestedAt : $requestedAt->copy()->addHours(2),
+                'outcome' => 'approved', 'decided_by_id' => $by?->id, 'decided_by_name' => $by?->name, 'capacity' => 'approver',
+                'decided_at' => $last ? $request->decided_at : $requestedAt->copy()->addHours(2),
+            ]);
+        }
 
         return $transfer->fresh();
     }

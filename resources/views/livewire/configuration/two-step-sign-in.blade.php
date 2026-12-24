@@ -1,7 +1,7 @@
 {{-- Configuration > Sign-in page > Two-step sign-in: an emailed code after the password, on a browser SKIM doesn't trust yet --}}
 <div class="config-section">
     <div>
-        <flux:heading size="lg">Two-step sign-in</flux:heading>
+        <flux:heading size="lg">Two-Step Sign-In</flux:heading>
         <flux:text>A password alone can be guessed or shared. With two-step sign-in, someone signing in on a browser SKIM doesn't know is also asked for a code emailed to them.</flux:text>
     </div>
 

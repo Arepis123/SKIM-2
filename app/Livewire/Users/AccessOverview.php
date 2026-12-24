@@ -16,11 +16,12 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Super Admin > Users > Access overview: every user against the Dashboard, each module (full, view only or none) and
- * the Super Admin menu, with their approval step and until when, for management or audit reviews. Exported as CSV
- * for Excel. Deactivated users are left out unless asked for.
+ * the Super Admin menu; then, for those who have any, the approval steps they approve, the status lists they are on and
+ * when they are away or stand in for someone, as Configuration > Approvals has them. For management or audit reviews:
+ * exported as CSV for Excel, a user a row. Deactivated users are left out unless asked for.
  */
 #[Layout('layouts.app')]
-#[Title('Access overview')]
+#[Title('Access Overview')]
 class AccessOverview extends Component
 {
     use SuperAdminOnly;
@@ -55,7 +56,14 @@ class AccessOverview extends Component
             ->when(isset(User::ROLES[$this->role]), fn ($query) => $query->where('role', $this->role))
             ->unless($this->withDeactivated, fn ($query) => $query->whereNull('deactivated_at'))
             ->orderByRaw('deactivated_at is not null')->orderBy('name')
-            ->get();
+            ->with(User::WITH_DUTIES)->get();
+    }
+
+    /** @return Collection<int, User> the users who have any of them */
+    #[Computed]
+    public function usersWithDuties(): Collection
+    {
+        return $this->users->filter(fn (User $user) => array_filter($user->dutyNotes()) !== []);
     }
 
     /** What $user can do in a column: "Full" or "View only" in a module, "Yes" for the Dashboard and Super Admin menu, or "–". */
@@ -82,21 +90,26 @@ class AccessOverview extends Component
         };
     }
 
-    /** The grid as shown, with each user's position, status, end date and last sign-in, as CSV for Excel. */
+    /**
+     * Both tables as shown, a user a row, with their position, status, end date and last sign-in, as CSV for Excel;
+     * logged with the role and whether deactivated users were in it.
+     */
     public function export(): StreamedResponse
     {
         $users = $this->users;
-        ActivityLog::recordDownload('exported', "Access overview: {$users->count()} ".str('user')->plural($users->count()).' (CSV)', module: 'users');
+        $shown = array_filter([isset(User::ROLES[$this->role]) ? User::ROLES[$this->role]['label'].' only' : null, $this->withDeactivated ? 'with deactivated users' : null]);
+        ActivityLog::recordAction('exported', "Access overview: {$users->count()} ".str('user')->plural($users->count()).' (CSV)'.($shown ? ', '.implode(', ', $shown) : ''), module: 'users');
 
         return response()->streamDownload(function () use ($users) {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
-            fputcsv($out, ['Name', 'Email', 'Position', 'Role', ...array_values(self::columns()), 'Approval step', 'Status', 'Access until', 'Last signed in'], escape: '');
+            fputcsv($out, ['Name', 'Email', 'Position', 'Role', ...array_values(self::columns()), 'Approves', 'Status lists', 'Stand-ins', 'Status', 'Access until', 'Last signed in'], escape: '');
             foreach ($users as $user) {
                 fputcsv($out, [
                     $user->name, $user->email, $user->rankLabel(), $user->roleLabel(),
                     ...array_map(fn (string $column) => $this->access($user, $column), array_keys(self::columns())),
-                    $user->positionLabel(), $this->statusLabel($user), $user->access_until?->format('Y-m-d'), $user->last_signed_in_at?->format('Y-m-d H:i'),
+                    ...array_map(fn (array $lines) => implode('; ', $lines), array_values($user->dutyNotes())),
+                    $this->statusLabel($user), $user->access_until?->format('Y-m-d'), $user->last_signed_in_at?->format('Y-m-d H:i'),
                 ], escape: '');
             }
             fclose($out);

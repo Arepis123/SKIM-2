@@ -19,17 +19,36 @@
     @include('livewire.vdr.partials.stat-strip')
 
     <x-callout-stack>
-        {{-- Steps of the approval chain that are yours to do --}}
-        @php $mine = $this->waitingForMe; @endphp
-        @if ($mine->isNotEmpty() && ! $waiting)
+        {{-- Received and Processed, for those on their status lists --}}
+        @php
+            $mine = $this->waitingForMe;
+            $count = $mine->flatten(1)->count();
+            $names = fn ($batches): string => $batches->take(4)->pluck('batch_no')->join(', ').($batches->count() > 4 ? ' and '.($batches->count() - 4).' more' : '');
+        @endphp
+        @if ($count && ! $waiting)
             <div class="approval-callout">
                 <flux:callout color="amber" icon="user-check" inline>
-                    <flux:callout.heading>{{ $mine->count() }} {{ str('batch')->plural($mine->count()) }} waiting for you</flux:callout.heading>
+                    <flux:callout.heading>{{ $count }} {{ str('batch')->plural($count) }} waiting for you</flux:callout.heading>
                     <flux:callout.text>
-                        {{ $mine->take(4)->map(fn ($batch) => 'Batch '.$batch->batch_no.' ('.\App\Models\VdrBatch::APPROVAL_STEPS[$batch->approval_step]['label'].')')->join(', ') }}{{ $mine->count() > 4 ? ', and '.($mine->count() - 4).' more' : '' }}.
+                        {{ $mine->has('draft') ? 'To be received: '.$names($mine['draft']).'.' : '' }}
+                        {{ $mine->has('received') ? 'To be processed: '.$names($mine['received']).'.' : '' }}
                     </flux:callout.text>
                     <x-slot name="actions">
                         <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+
+        {{-- In approval, at a step of yours: decided in Notifications --}}
+        @php $toDecide = $this->waitingForDecision; @endphp
+        @if ($toDecide->isNotEmpty())
+            <div class="approval-callout">
+                <flux:callout color="sky" icon="user-check" inline>
+                    <flux:callout.heading>{{ $toDecide->count() }} {{ str('batch')->plural($toDecide->count()) }} waiting for your decision</flux:callout.heading>
+                    <flux:callout.text>{{ $names($toDecide) }}. You decide {{ $toDecide->count() === 1 ? 'it' : 'them' }} in your notifications.</flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" :href="route('notifications', ['tab' => 'approvals'])" wire:navigate>Open approval requests</flux:button>
                     </x-slot>
                 </flux:callout>
             </div>
@@ -108,7 +127,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch is at an approval step that is yours." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch you can tick Received or Processed on." />
 
                         <flux:switch wire:model.live="dueBack" label="Due back to CLAB" description="Outsourced workers whose contract ends within 60 days or has ended." />
                     </div>
@@ -124,27 +143,14 @@
             <x-remove-tag-button :$tag :total="$this->workorders->total()" />
         </div>
 
-        @php $quotaLabel = \App\Models\VdrWorkorder::QUOTA_STATES[$quota] ?? null; @endphp
-        @if ($quotaLabel || $waiting || $dueBack)
+        @if ($chips = $this->activeChips())
             <div class="filter-chips">
-                @if ($quotaLabel)
-                    <flux:badge>
-                        Quota: {{ $quotaLabel }}
-                        <flux:badge.close wire:click="$set('quota', '')" :aria-label="'Remove filter Quota: '.$quotaLabel" />
+                @foreach ($chips as $filter => $label)
+                    <flux:badge wire:key="chip-{{ $filter }}">
+                        {{ $label }}
+                        <flux:badge.close wire:click="removeFilter('{{ $filter }}')" aria-label="Remove filter {{ $label }}" />
                     </flux:badge>
-                @endif
-                @if ($waiting)
-                    <flux:badge>
-                        Waiting for you
-                        <flux:badge.close wire:click="$set('waiting', false)" aria-label="Remove filter Waiting for you" />
-                    </flux:badge>
-                @endif
-                @if ($dueBack)
-                    <flux:badge>
-                        Due back to CLAB
-                        <flux:badge.close wire:click="$set('dueBack', false)" aria-label="Remove filter Due back to CLAB" />
-                    </flux:badge>
-                @endif
+                @endforeach
             </div>
         @endif
     </div>
@@ -153,13 +159,8 @@
         <flux:table :paginate="$this->workorders" bleed>
             <flux:table.columns>
                 <flux:table.column sticky class="sticky-col" :sortable="true" :sorted="$sortBy === 'workorder_no'" :direction="$sortDirection" wire:click="sort('workorder_no')">Workorder no.</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'contractor'" :direction="$sortDirection" wire:click="sort('contractor')">Contractor</flux:table.column>
-                <flux:table.column>Quota used</flux:table.column>
-                <flux:table.column align="end">Left</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'expires_at'" :direction="$sortDirection" wire:click="sort('expires_at')">Quota expiry</flux:table.column>
-                <flux:table.column>Latest batch</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'submitted_at'" :direction="$sortDirection" wire:click="sort('submitted_at')">Submitted</flux:table.column>
-                <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
+                {{-- After Workorder no., the columns each user picked, in their order (Edit columns, in the gear menu): Type on the All tab only --}}
+                <x-list-headings :list="\App\Support\Lists\VdrList::class" :columns="$this->shownColumns" :$sortBy :$sortDirection />
             </flux:table.columns>
 
             <flux:table.rows>
@@ -177,32 +178,49 @@
                                 <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }}</flux:badge>
                             </div>
                         </flux:table.cell>
-                        <flux:table.cell variant="strong" class="cell-name">
-                            <flux:link :href="route('contractors.show', $workorder->contractor)" variant="ghost" wire:navigate>{{ $workorder->contractor->name }}</flux:link>
-                        </flux:table.cell>
-                        <flux:table.cell>
-                            <div class="flex items-center gap-3">
-                                <span class="tabular">{{ $used }} / {{ $approved }}</span>
-                                <div class="w-20">
-                                    <flux:progress :value="$approved ? round($used / $approved * 100) : 0" />
-                                </div>
-                            </div>
-                        </flux:table.cell>
-                        <flux:table.cell align="end" variant="strong" class="tabular">{{ $workorder->quotaLeft() }}</flux:table.cell>
-                        <flux:table.cell>
-                            @php $tone = $workorder->quota?->expiryTone(); @endphp
-                            <span @class(['expiry-'.$tone => $tone])>{{ $workorder->quota?->expires_at->format('d M Y') ?? '—' }}</span>
-                        </flux:table.cell>
-                        <flux:table.cell>
-                            @if ($latest)
-                                <span class="tabular">{{ $latest->batch_no }}</span>
-                                <flux:badge size="sm" :color="$latest->stageColor()" inset="top bottom">{{ $latest->stageLabel() }}</flux:badge>
-                                <x-done-badge :record="$latest" inset="top bottom" />
-                            @else
-                                <flux:text>No batch yet</flux:text>
-                            @endif
-                        </flux:table.cell>
-                        <flux:table.cell>{{ $workorder->submitted_at->format('d M Y') }}</flux:table.cell>
+                        @foreach ($this->shownColumns as $column)
+                            @switch ($column)
+                                @case ('contractor')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}" variant="strong" class="cell-name">
+                                        <flux:link :href="route('contractors.show', $workorder->contractor)" variant="ghost" wire:navigate>{{ $workorder->contractor->name }}</flux:link>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('worker_type')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}">
+                                        <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null" inset="top bottom">{{ $workorder->workerTypeLabel() }}</flux:badge>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('quota_used')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}">
+                                        <div class="flex items-center gap-3">
+                                            <span class="tabular">{{ $used }} / {{ $approved }}</span>
+                                        </div>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('quota_left')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}" align="end" class="tabular">{{ $workorder->quotaLeft() }}</flux:table.cell>
+                                    @break
+                                @case ('expires_at')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}">
+                                        @php $tone = $workorder->quota?->expiryTone(); @endphp
+                                        <span @class(['expiry-'.$tone => $tone])>{{ $workorder->quota?->expires_at->format('d M Y') ?? '—' }}</span>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('latest_batch')
+                                    <flux:table.cell wire:key="{{ $workorder->id }}-{{ $column }}">
+                                        @if ($latest)
+                                            <span class="tabular">{{ $latest->batch_no }}</span>
+                                            <flux:badge size="sm" :color="$latest->stageColor()" inset="top bottom">{{ $latest->stageLabel() }}</flux:badge>
+                                            <x-done-badge :record="$latest" inset="top bottom" />
+                                        @else
+                                            <flux:text>No batch yet</flux:text>
+                                        @endif
+                                    </flux:table.cell>
+                                    @break
+                                @default
+                                    <x-list-cell :list="\App\Support\Lists\VdrList::class" :record="$workorder" :$column />
+                            @endswitch
+                        @endforeach
                         <flux:table.cell sticky align="end" class="sticky-col">
                             <flux:dropdown position="bottom" align="end">
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $workorder->workorder_no }}" />
@@ -218,7 +236,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="8">
+                        <flux:table.cell :colspan="count($this->shownColumns) + 2">
                             <div class="table-empty">
                                 <flux:heading>No workorders found</flux:heading>
                                 <flux:text>Try a different search or clear the filters.</flux:text>
@@ -232,6 +250,7 @@
     </flux:card>
 
     <x-save-view-modal example="Waiting for me" />
+    <x-arrange-columns-modal :list="\App\Support\Lists\VdrList::class" :order="$arranging" />
 
     <x-remove-tag-modal type="vdr_workorder" :$tag :total="$this->workorders->total()" />
 </div>

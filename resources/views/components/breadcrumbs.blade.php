@@ -5,7 +5,7 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],                                   // menu group (no page of its own)
-        ['label' => 'All contractors', 'href' => route('contractors.index')],   // last item = current page
+        ['label' => 'All Contractors', 'href' => route('contractors.index')],   // last item = current page
     ]" />
 --}}
 @props(['items' => []])

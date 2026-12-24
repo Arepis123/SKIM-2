@@ -20,7 +20,7 @@ use Livewire\Component;
  * All VDRs or the Quota page, already filtered.
  */
 #[Layout('layouts.app')]
-#[Title('VDR dashboard')]
+#[Title('VDR Dashboard')]
 class Dashboard extends Component
 {
     use VdrFigures;

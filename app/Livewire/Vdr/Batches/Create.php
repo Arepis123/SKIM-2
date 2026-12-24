@@ -16,12 +16,12 @@ use Livewire\Component;
 
 /**
  * Register batch: a new application for workers from one country under a workorder, with who sent it. Whoever
- * registers it at the counter is its attending officer; its person in charge is whoever processes it (VdrBatch::stepDone).
+ * registers it at the counter is its attending officer; its person in charge is whoever processes it (VdrBatch::markProcessed).
  * The workers come from the recruitment system's biodata, no more than the quota has places for. The batch starts as
  * a draft, so workers can still be added or taken out.
  */
 #[Layout('layouts.app')]
-#[Title('Register batch')]
+#[Title('Register Batch')]
 class Create extends Component
 {
     use PicksVdrBiodata;

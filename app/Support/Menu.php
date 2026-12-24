@@ -24,23 +24,25 @@ class Menu
             'items' => [
                 ['key' => 'home', 'label' => 'Home', 'icon' => 'house', 'route' => 'home'],
                 ['key' => 'dashboard', 'label' => 'Dashboard', 'icon' => 'chart-column', 'route' => 'dashboard', 'can' => 'management'],
+                // The CEO's, in place of the header's bell: the Notifications page, which is their approval list alone
+                ['key' => 'approval-requests', 'label' => 'Approval Requests', 'icon' => 'clipboard-check', 'route' => 'notifications', 'can' => 'ceo'],
                 ['key' => 'contractor', 'label' => 'Contractor', 'icon' => 'building', 'can' => ['module', 'contractor'], 'children' => [
                     ['key' => 'contractor-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'contractors.dashboard'],
-                    ['key' => 'contractors', 'label' => 'All contractors', 'icon' => 'building', 'route' => 'contractors.index'],
+                    ['key' => 'contractors', 'label' => 'All Contractors', 'icon' => 'building', 'route' => 'contractors.index'],
                     ['key' => 'contractor-status', 'label' => 'Change Status', 'icon' => 'refresh-cw', 'route' => 'contractors.change-status'],
                 ]],
                 ['key' => 'labour', 'label' => 'Labour', 'icon' => 'users', 'can' => ['module', 'labour'], 'children' => [
                     ['key' => 'labour-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'labour.dashboard'],
-                    ['key' => 'labours', 'label' => 'All labours', 'icon' => 'users', 'route' => 'labour.workers',
+                    ['key' => 'labours', 'label' => 'All Labours', 'icon' => 'users', 'route' => 'labour.workers',
                         'current' => ['labour.workers', 'labour.workers.*']],
                     ['key' => 'labour-status', 'label' => 'Change Status', 'icon' => 'refresh-cw', 'route' => 'labour.change-status'],
-                    ['key' => 'leave', 'label' => 'Leave application', 'icon' => 'calendar', 'route' => 'labour.leave',
+                    ['key' => 'leave', 'label' => 'Leave Application', 'icon' => 'calendar', 'route' => 'labour.leave',
                         'current' => ['labour.leave', 'labour.leave.create', 'labour.leave.edit']],
                 ]],
                 ['key' => 'local-transfer', 'label' => 'Local Transfer', 'icon' => 'handshake', 'can' => ['module', 'local-transfer'], 'children' => [
                     ['key' => 'local-transfer-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'local-transfers.dashboard'],
-                    ['key' => 'local-transfers', 'label' => 'All local transfers', 'icon' => 'handshake', 'route' => 'local-transfers.index',
-                        'current' => ['local-transfers.index', 'local-transfers.create', 'local-transfers.show']],
+                    ['key' => 'local-transfers', 'label' => 'All Local Transfers', 'icon' => 'handshake', 'route' => 'local-transfers.index',
+                        'current' => ['local-transfers.index', 'local-transfers.create', 'local-transfers.edit', 'local-transfers.show']],
                 ]],
                 ['key' => 'vdr', 'label' => 'VDR', 'icon' => 'id-card-lanyard', 'can' => ['module', 'vdr'], 'children' => [
                     ['key' => 'vdr-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'vdr.dashboard'],
@@ -48,16 +50,26 @@ class Menu
                         'current' => ['vdr.workorders.*', 'vdr.batches.*']],
                     ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index',
                         'current' => ['vdr.quotas.index', 'vdr.quotas.create', 'vdr.quotas.edit']],
+                    ['key' => 'vdr-payment-advices', 'label' => 'Payment Advices', 'icon' => 'send', 'route' => 'vdr.advices.index',
+                        'current' => 'vdr.advices.*'],
                 ]],
                 ['key' => 'g1g3', 'label' => 'G1G3', 'icon' => 'id-card', 'can' => ['module', 'g1g3']],
                 ['key' => 'renewal', 'label' => 'Renewal', 'icon' => 'repeat-2', 'can' => ['module', 'renewal'], 'children' => [
                     ['key' => 'renewal-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'renewals.dashboard'],
-                    ['key' => 'plks-renewals', 'label' => 'PLKS renewal', 'icon' => 'repeat-2', 'route' => 'renewals.index',
+                    ['key' => 'plks-renewals', 'label' => 'PLKS Renewal', 'icon' => 'repeat-2', 'route' => 'renewals.index',
                         'current' => ['renewals.index', 'renewals.create', 'renewals.show', 'renewals.jim-result']],
-                    ['key' => 'outsource-renewals', 'label' => 'Outsource renewal', 'icon' => 'users', 'route' => 'outsource-renewals.index',
+                    ['key' => 'outsource-renewals', 'label' => 'Outsource Renewal', 'icon' => 'users', 'route' => 'outsource-renewals.index',
                         'current' => ['outsource-renewals.*']],
+                    ['key' => 'renewal-payment-advices', 'label' => 'Payment Advices', 'icon' => 'send', 'route' => 'renewals.advices.index',
+                        'current' => 'renewals.advices.*'],
                 ]],
-                ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => ['module', 'finance']],
+                ['key' => 'finance', 'label' => 'Finance', 'icon' => 'wallet', 'can' => ['module', 'finance'], 'children' => [
+                    ['key' => 'finance-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'finance.dashboard'],
+                    ['key' => 'payment-advices', 'label' => 'Payment Advices', 'icon' => 'send', 'route' => 'finance.advices.index',
+                        'current' => 'finance.advices.*'],
+                    ['key' => 'receipts', 'label' => 'All Receipts', 'icon' => 'receipt-text', 'route' => 'finance.receipts.index',
+                        'current' => 'finance.receipts.*'],
+                ]],
                 // Everyone's: each report in it belongs to a module, and only those who open that module see it
                 ['key' => 'report', 'label' => 'Report', 'icon' => 'file-text', 'route' => 'reports.index', 'current' => 'reports.*'],
             ],
@@ -149,6 +161,7 @@ class Menu
                 'onlyFor' => match ($section['can'] ?? $item['can'] ?? null) {
                     'super-admin' => 'Super Admin',
                     'management' => 'Management and Super Admin',
+                    'ceo' => 'CEO',
                     default => null,
                 },
             ])->all(),

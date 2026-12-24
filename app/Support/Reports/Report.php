@@ -138,6 +138,12 @@ abstract class Report
      */
     abstract public function shownFor(): array;
 
+    /** For the Activity Logs: the report and its rows exported or printed ($how), and what they were shown for. */
+    public function loggedAs(int $count, string $how): string
+    {
+        return static::NAME.' ('.static::CODE."): {$count} ".str('row')->plural($count)." ({$how}), ".implode(', ', $this->shownFor());
+    }
+
     /** "Data shown for" for the page and the print: its parts joined, a hyphenated word such as e-CLAB kept on one line. */
     public function shownForHtml(): HtmlString
     {

@@ -3,6 +3,8 @@
 namespace Database\Seeders;
 
 use App\Models\ActivityLog;
+use App\Models\ApprovalFlow;
+use App\Models\ApprovalFlowStep;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\PermitRenewal;
@@ -12,15 +14,17 @@ use App\Models\User;
 use App\Models\Worker;
 use App\Notifications\PermitRenewalNotice;
 use App\Support\PhoneNumber;
+use App\Support\StatusLists;
 use Closure;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use LogicException;
 
 /**
  * PLKS renewal sample data, all made up, for the sample Normal workers as they stand: the seeder changes no worker.
- * Every renewal goes through the app's own steps (sent for approval, each staff step, the CEO's approval request in
+ * Every renewal goes through the app's own steps (Processed, each step of its approval setup by its approver in
  * Notifications, JIM, the CIDB temporary pass, then the upload to e-CLAB, or telling the contractor and the handover)
  * with the clock set back to when each happened, so the approval history, tracking log and notices are as the app
  * writes them. One from e-CLAB has only the payment's ref. no., as e-CLAB's API sends.
@@ -33,15 +37,15 @@ use Illuminate\Support\Facades\DB;
  * renewal took 44 days at the median in legacy), so those from the last six weeks or so are still with JIM; the
  * worker's record has the new permit date already, as the sample workers' permits are taken as they are. Of the
  * older ones, the latest wait for the CIDB temporary pass, the upload to e-CLAB, the contractor to be told or to
- * collect the passports. Now and then a step sent one back to
- * Operation before it went through, JIM did not renew a worker whose permit has since expired, or an earlier
+ * collect the passports. Now and then an approver returned one
+ * for correction before it went through, JIM did not renew a worker whose permit has since expired, or an earlier
  * application for the same workers was closed. Notices are kept for the last three weeks only, and the older ones
  * have been read.
  *
  * Set cases (PIPELINE): renewals in progress now, at every point from a fresh draft to waiting for JIM's result,
  * for workers whose permits are about to end or have ended; workers already due are picked last, so the dashboard
  * still has some due at the counter. Runs after NotificationSeeder (which clears every approval request); safe to
- * run again on its own, which replaces every renewal. addApproved() only adds renewals approved by the CEO
+ * run again on its own, which replaces every renewal. addApproved() only adds renewals approved at every step
  * (APPROVED_CASES), keeping the others: ApprovedRenewalSeeder runs it.
  */
 class RenewalSeeder extends Seeder
@@ -56,16 +60,15 @@ class RenewalSeeder extends Seeder
     /** Percent of the counter renewals applied for after the permits had expired: Special Pass workorders. */
     private const LATE_SHARE = 20;
 
-    /** Why a step sent a renewal back to Operation. */
+    /** Why an approver returned a renewal for correction, by the step's legacy_key. */
     private const RETURNS = [
         'finance_verified' => "The payment does not match Finance's record. Please check it.",
         'hou_verified' => 'The FOMEMA slip for one worker is not clear. Please get a clearer copy from the contractor.',
         'ceo_approved' => 'Please confirm the levy amount with Finance first.',
     ];
 
-    /** Comments a step sometimes leaves. */
+    /** What an approver sometimes notes when approving, by the step's legacy_key. */
     private const STEP_COMMENTS = [
-        'processed' => 'Documents checked against the passports.',
         'finance_verified' => 'Payment received in full.',
         'ceo_approved' => 'Approved.',
     ];
@@ -85,6 +88,7 @@ class RenewalSeeder extends Seeder
     private const LEFT_OUT = [
         'special_pass' => 'Special Pass still pending at Immigration: the employer will apply for this worker again.',
         'senarai_syak' => 'Senarai Syak: Immigration would not clear this worker.',
+        'details_to_correct' => 'Details to amend: not amended in time. The employer will apply for this worker again.',
     ];
 
     /** Notes to follow up in the tracking log: the point they were logged after, what they say, and what was done. */
@@ -105,8 +109,8 @@ class RenewalSeeder extends Seeder
     private const DUE_AHEAD_DAYS = 45;
 
     /**
-     * Renewals in progress now. days: working days ago it was received; stop: where it is now (an approval step's
-     * key: waiting there; returned: a draft again after the return); must: a worker it needs, if there is one; eclab:
+     * Renewals in progress now. days: working days ago it was received; stop: where it is now (draft; an approval step's
+     * legacy_key: waiting there; returned: a draft again after the return); must: a worker it needs, if there is one; eclab:
      * from e-CLAB, if its workers' permits had more than COUNTER_WITHIN_DAYS days left (otherwise at the counter);
      * ahead: how many days ahead a permit may end (DUE_AHEAD_DAYS by default), the soonest picked first.
      */
@@ -114,8 +118,9 @@ class RenewalSeeder extends Seeder
         ['days' => 0, 'stop' => 'draft', 'size' => 2, 'must' => 'no_permit', 'documents' => ['passport', 'fomema'], 'receipt' => false,
             'note' => ['created', "The runner will bring the employer's application letter and the next-of-kin details tomorrow.", null]],
         ['days' => 3, 'stop' => 'returned', 'size' => 2, 'return' => 'finance_verified'],
-        ['days' => 0, 'stop' => 'processed', 'size' => 3],
-        ['days' => 1, 'stop' => 'processed', 'size' => 1, 'eclab' => true],
+        // Complete: only waiting for someone to tick Processed
+        ['days' => 0, 'stop' => 'draft', 'size' => 3],
+        ['days' => 1, 'stop' => 'draft', 'size' => 1, 'eclab' => true],
         ['days' => 1, 'stop' => 'finance_verified', 'size' => 2],
         ['days' => 2, 'stop' => 'hou_verified', 'size' => 2, 'new_passport' => true],
         ['days' => 6, 'stop' => 'ceo_approved', 'size' => 3, 'return' => 'hou_verified'],
@@ -132,7 +137,7 @@ class RenewalSeeder extends Seeder
     ];
 
     /**
-     * Approved by the CEO, still to submit to JIM, each of at least min workers (the user, 18 Dec 2026: for trying the
+     * Approved, still to submit to JIM, each of at least min workers (the user, 18 Dec 2026: for trying the
      * split submission to JIM), from the counter and from e-CLAB (when every permit has more than COUNTER_WITHIN_DAYS
      * days left). In PIPELINE, and added on their own by addApproved(). The first are of ten workers or more, as a
      * contractor sometimes sends (the user, 18 Dec 2026): few applications have that many due at once, so they take
@@ -155,10 +160,17 @@ class RenewalSeeder extends Seeder
     /** The real time: Carbon's test clock is moved to each action as it is replayed. */
     private Carbon $now;
 
-    /** @var array<string, User> the staff holding each position */
-    private array $staff;
+    /** Who ticks Processed: the first on its status list. */
+    private User $processor;
 
-    private User $ceo;
+    /** @var list<User> the staff who take renewals to JIM and back */
+    private array $officers;
+
+    /** @var Collection<int, ApprovalFlowStep> the approval steps of a PLKS renewal, in order, with their approvers */
+    private Collection $approvalSteps;
+
+    /** For an approval step with no approver yet: the app lets a Super Admin decide any step. */
+    private ?User $superAdmin;
 
     /** @var array<int, Contractor> */
     private array $contractors;
@@ -195,7 +207,7 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * Renewals approved by the CEO (APPROVED_CASES), added to those there are: no renewal is taken out. Nothing goes in
+     * Approved renewals (APPROVED_CASES), added to those there are: no renewal is taken out. Nothing goes in
      * the activity log, as for the rest of the sample data.
      *
      * @return int how many were added (fewer when not enough workers of one application are free)
@@ -223,23 +235,22 @@ class RenewalSeeder extends Seeder
 
     /**
      * The staff who do each step, and the workers renewals can be for: contractors' active Normal workers (not CLAB's
-     * own), as the renewal form takes them. A step nobody holds goes to a Super Admin. Null, with a warning, when a step
-     * still has nobody, or there is no Management user.
+     * own), as the renewal form takes them. Null, with a warning, when no one can tick Processed or decide a step.
      *
      * @return Collection<int, Worker>|null
      */
     private function prepare(): ?Collection
     {
-        // A position nobody holds is done by a Super Admin, as the app lets them do any step
-        $superAdmin = User::where('role', User::ROLE_SUPER_ADMIN)->orderBy('id')->first();
-        $this->staff = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, PermitRenewal::MODULE)->orderBy('id')->first() ?? $superAdmin)->filter()->all();
-        $ceo = User::approvers()->orderBy('id')->first();
-        if (count($this->staff) < count(User::POSITIONS) || ! $ceo) {
-            $this->command?->warn('RenewalSeeder needs a staff member in every position (or a Super Admin) and a Management user (see DatabaseSeeder).');
+        $this->superAdmin = User::where('role', User::ROLE_SUPER_ADMIN)->orderBy('id')->first();
+        $this->approvalSteps = ApprovalFlow::with('steps.approver')->where('type', 'permit_renewal')->sole()->steps;
+        $processor = StatusLists::members(PermitRenewal::processedList())->first() ?? $this->superAdmin;
+        if (! $processor || (! $this->superAdmin && $this->approvalSteps->contains(fn (ApprovalFlowStep $step) => ! $step->approver))) {
+            $this->command?->warn('RenewalSeeder needs someone on the Processed by Operation list and an approver on every step, or a Super Admin (see DatabaseSeeder).');
 
             return null;
         }
-        $this->ceo = $ceo;
+        $this->processor = $processor;
+        $this->officers = array_values(array_filter([$processor, User::where('role', User::ROLE_STAFF)->whereKeyNot($processor->id)->get()->first(fn (User $user) => $user->canEdit(PermitRenewal::MODULE))]));
 
         $workers = Worker::where('type', 'normal')->where('status', 'active')->orderBy('id')->get();
         $this->contractors = Contractor::whereKey($workers->pluck('contractor_id')->unique())->get()->keyBy('id')->all();
@@ -274,7 +285,7 @@ class RenewalSeeder extends Seeder
         DB::table('notifications')->whereIn('data->approval_request_id', $requests)->delete();
         DB::table('notifications')->where('type', PermitRenewalNotice::class)->delete();
         ApprovalRequest::whereKey($requests)->delete();
-        foreach (['permit_renewal_logs', 'permit_renewal_approval_steps', 'permit_renewal_workers', 'permit_renewals'] as $table) {
+        foreach (['permit_renewal_logs', 'old_permit_renewal_approval_steps', 'permit_renewal_workers', 'permit_renewals'] as $table) {
             DB::table($table)->delete();
         }
     }
@@ -640,15 +651,18 @@ class RenewalSeeder extends Seeder
             return;
         }
 
-        // The approval chain: a step may send it back once, and it goes round again
+        // Processed, then its approval: an approver may return it once, and it goes round again
         $returned = false;
         do {
             $again = false;
             $t = $returned ? $this->daysAfter($t, 1, 2) : $this->later($t);
             $this->reach($t, false);
-            $renewal->sendForApproval($this->staff['operation_assistant']);
+            if ($why = $renewal->markProcessed($this->processor)) {
+                throw new LogicException("Renewal {$renewal->workorder_no}: {$why}");
+            }
 
-            foreach (array_keys(PermitRenewal::APPROVAL_STEPS) as $step) {
+            foreach ($this->approvalSteps as $approvalStep) {
+                $step = (string) $approvalStep->legacy_key;
                 if ($plan['stop'] === $step) {
                     return;
                 }
@@ -656,18 +670,18 @@ class RenewalSeeder extends Seeder
                 $this->reach($t, false);
 
                 if (! $returned && $plan['return'] === $step) {
-                    $this->decideStep($renewal, $step, self::RETURNS[$step], returned: true);
+                    $this->decide($renewal, $approvalStep, self::RETURNS[$step], returned: true);
                     if ($plan['stop'] === 'returned') {
                         return;
                     }
                     $returned = $again = true;
                     break;
                 }
-                $this->decideStep($renewal, $step, $this->chance(15) ? (self::STEP_COMMENTS[$step] ?? null) : null, returned: false);
+                $this->decide($renewal, $approvalStep, $this->chance(15) ? (self::STEP_COMMENTS[$step] ?? null) : null, returned: false);
             }
         } while ($again);
 
-        // After the CEO's approval: each point is reached only if its time has come (for a natural plan)
+        // Once approved: each point is reached only if its time has come (for a natural plan)
         $natural = $plan['natural'];
         $t = $this->daysAfter($t, 1, 4);
         if ($plan['stop'] === 'approved' || ! $this->reach($t, $natural)) {
@@ -729,7 +743,8 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * To JIM: every worker, but one the plan has Immigration hold up, who waits on hold for the reason.
+     * To JIM: every worker, but one the plan has Immigration hold up, who waits on hold for the reason. One held for a
+     * Special Pass has one applied for, with the reason staff give on the renewal page.
      *
      * @param  array<string, mixed>  $plan
      */
@@ -740,7 +755,8 @@ class RenewalSeeder extends Seeder
         $held = $waiting->filter(fn (PermitRenewalWorker $w) => $holds->has($w->worker_id));
 
         $renewal->submitToJim($this->officer(), $on, $plan['jim_note'] ?? ($this->chance(10) ? 'Special pass issued by JIM, valid for one month.' : null),
-            $waiting->diff($held)->modelKeys(), $held->mapWithKeys(fn (PermitRenewalWorker $w) => [$w->id => $holds[$w->worker_id]])->all());
+            $waiting->diff($held)->modelKeys(), $held->mapWithKeys(fn (PermitRenewalWorker $w) => [$w->id => $holds[$w->worker_id]])->all(),
+            'Pending permit renewal');
     }
 
     /**
@@ -772,27 +788,16 @@ class RenewalSeeder extends Seeder
         $renewal->update(['workers_count' => count($entries)]);
     }
 
-    /** The waiting step done, or sent back, by whoever holds it: the CEO's in Notifications. */
-    private function decideStep(PermitRenewal $renewal, string $step, ?string $comment, bool $returned): void
+    /** The step it waits at approved, or the renewal returned for correction, by the step's approver. */
+    private function decide(PermitRenewal $renewal, ApprovalFlowStep $step, ?string $note, bool $returned): void
     {
-        if ($step === 'ceo_approved') {
-            $request = $renewal->approvalRequest()->firstOrFail();
-            if ($returned) {
-                $request->reject($this->ceo, (string) $comment);
-            } else {
-                $request->approve($this->ceo, $comment);
-            }
-            $renewal->refresh();
-
-            return;
+        $request = $renewal->approvalRequest()->firstOrFail();
+        $by = $step->approver ?? $this->superAdmin;
+        $why = $returned ? $request->returnForCorrection($by, (string) $note) : $request->approve($by, $note);
+        if ($why) {
+            throw new LogicException("Renewal {$renewal->workorder_no}: {$why}");
         }
-
-        $holder = $this->staff[PermitRenewal::APPROVAL_STEPS[$step]['position']];
-        if ($returned) {
-            $renewal->returnToOperation($holder, (string) $comment);
-        } else {
-            $renewal->completeStep($holder, $comment);
-        }
+        $renewal->refresh();
     }
 
     /**
@@ -971,10 +976,10 @@ class RenewalSeeder extends Seeder
         return $worker->entered_at ? (int) $worker->entered_at->diffInYears($lastPermit) + 1 : null;
     }
 
-    /** Operation or its assistant: they take renewals to JIM and back. */
+    /** One of those who take renewals to JIM and back. */
     private function officer(): User
     {
-        return $this->pick([$this->staff['operation'], $this->staff['operation_assistant']]);
+        return $this->pick($this->officers);
     }
 
     /** A made-up passport no. in the same form as $old, not anyone's yet. */

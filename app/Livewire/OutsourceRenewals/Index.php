@@ -2,15 +2,19 @@
 
 namespace App\Livewire\OutsourceRenewals;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\TagsListRows;
 use App\Models\OutsourceRenewal;
 use App\Models\PaymentRequest;
 use App\Models\Tag;
+use App\Support\Lists\OutsourceRenewalList;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection as BaseCollection;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -20,20 +24,15 @@ use Livewire\WithPagination;
 
 /**
  * Renewal > Outsource renewal: every renewal of outsource workers' permits, an arrival batch at a time, newest first.
- * Staff with a step of an approval chain (the renewal's or a payment request's) see what is waiting for them first. A
- * renewal opens on its own page (Show).
+ * Staff who mark renewals as processed or payments as paid, and approvers, see how many wait for them above it. A renewal
+ * opens on its own page (Show). The gear menu exports the list in the queue, or lets each user pick and arrange its
+ * columns (OutsourceRenewalList has the list's rules and columns).
  */
 #[Layout('layouts.app')]
-#[Title('Outsource renewal')]
+#[Title('Outsource Renewal')]
 class Index extends Component
 {
-    use SavesViews;
-    use TagsListRows;
-    use WithPagination;
-
-    private const SORTABLE = [
-        'workorder_no' => 'outsource_renewals.id', 'batch' => 'outsource_renewals.arrival_batch_no', 'submitted_at' => 'outsource_renewals.submitted_at',
-    ];
+    use ArrangesColumns, ExportsList, SavesViews, TagsListRows, WithPagination;
 
     private const FILTERS = ['search', 'stage', 'tag', 'followUp', 'waiting'];
 
@@ -74,7 +73,7 @@ class Index extends Component
 
     public function sort(string $column): void
     {
-        if (! array_key_exists($column, self::SORTABLE)) {
+        if (! array_key_exists($column, OutsourceRenewalList::SORTABLE)) {
             return;
         }
 
@@ -112,6 +111,17 @@ class Index extends Component
             || isset(OutsourceRenewal::FOLLOW_UPS[$this->followUp]) || $this->waiting;
     }
 
+    /** @return array<string, string> the filters set, besides the search: for the export's notice */
+    public function activeChips(): array
+    {
+        return array_filter([
+            'stage' => isset(OutsourceRenewal::STAGES[$this->stage]) ? 'Stage: '.OutsourceRenewal::STAGES[$this->stage]['label'] : null,
+            'tag' => isset(Tag::COLORS[$this->tag]) ? 'Tag: '.Tag::COLORS[$this->tag] : null,
+            'followUp' => OutsourceRenewal::FOLLOW_UPS[$this->followUp] ?? null,
+            'waiting' => $this->waiting ? 'Waiting for you' : null,
+        ]);
+    }
+
     /** The callout's button: only the renewals waiting for you. */
     public function showWaiting(): void
     {
@@ -120,23 +130,30 @@ class Index extends Component
         $this->resetPage();
     }
 
-    /** Renewals whose waiting step is the current user's, longest waiting first. */
+    /** Renewals with FOMEMA started for the current user to process, longest waiting first. */
     #[Computed]
     public function waitingForMe(): Collection
     {
-        return OutsourceRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no', 'approval_step']);
+        return OutsourceRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no']);
     }
 
-    /** Payment requests whose waiting step is the current user's, or approved and to pay for Finance. */
+    /** Payment requests approved, for the current user to mark paid, longest waiting first. */
     #[Computed]
     public function paymentsForMe(): Collection
     {
-        $user = auth()->user();
+        return PaymentRequest::toPayBy(auth()->user())->orderBy('updated_at')->get(['id', 'reference_no']);
+    }
 
-        return PaymentRequest::query()->with('renewal:id,workorder_no')
-            ->where(fn (Builder $q) => $q->waitingFor($user)
-                ->when($user->isSuperAdmin() || ($user->position === 'finance' && $user->canEdit('renewal')), fn (Builder $q) => $q->orWhere('payment_requests.status', 'approved')))
-            ->orderBy('updated_at')->get();
+    /**
+     * What is in approval at a step the current user decides, in Notifications, by reference: renewals, then payment requests.
+     *
+     * @return BaseCollection<int, string>
+     */
+    #[Computed]
+    public function waitingForDecision(): BaseCollection
+    {
+        return OutsourceRenewal::waitingForDecisionBy(auth()->user())->orderBy('processed_at')->pluck('workorder_no')->toBase()
+            ->concat(PaymentRequest::waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no'));
     }
 
     #[Computed]
@@ -150,30 +167,26 @@ class Index extends Component
         return $this->renewals;
     }
 
-    /** By workorder no., batch no. ("21" or "Batch 21"), nationality, or a worker's name or passport no. */
+    /** Every renewal the search and filters leave, in the list's order. */
     protected function filteredRecords(): Builder
     {
-        $column = self::SORTABLE[$this->sortBy] ?? 'outsource_renewals.submitted_at';
-        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
-        $term = trim($this->search);
-        $like = '%'.$term.'%';
-        $user = auth()->user();
+        return OutsourceRenewalList::query($this->listFilters(), auth()->user())->with(OutsourceRenewalList::relations($this->shownColumns));
+    }
 
-        return OutsourceRenewal::query()
-            ->withCount(['workers as held_count' => fn ($w) => $w->where('stage', 'approved')->whereNotNull('hold_reason')])
-            ->withMin('workers as permits_end_on', 'permit_expires_at')
-            ->when($term !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('outsource_renewals.workorder_no', 'like', $like)
-                ->orWhere('outsource_renewals.nationality', 'like', $like)
-                ->when(preg_match('/^(batch\s*)?(\d+)$/i', $term, $batch) === 1, fn ($q) => $q->orWhere('outsource_renewals.arrival_batch_no', (int) $batch[2]))
-                ->orWhereHas('workers', fn ($w) => $w->where('name', 'like', $like)->orWhere('passport_no', 'like', $like))))
-            ->when(isset(OutsourceRenewal::STAGES[$this->stage]), fn ($q) => $q->atStage($this->stage))
-            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy($user, $this->tag))
-            ->when(isset(OutsourceRenewal::FOLLOW_UPS[$this->followUp]), fn ($q) => $q->followUp($this->followUp))
-            ->when($this->waiting, fn ($q) => $q->where(fn ($q) => $q->waitingFor($user)
-                ->orWhereIn('outsource_renewals.id', $this->paymentsForMe->pluck('outsource_renewal_id'))))
-            ->orderBy($column, $direction)
-            ->orderByDesc('outsource_renewals.id');
+    // ----- Gear menu: Export and Edit columns -----
+
+    protected function listDefinition(): string
+    {
+        return OutsourceRenewalList::class;
+    }
+
+    /** @return array{search: string, stage: string, tag: string, followUp: string, waiting: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [
+            'search' => $this->search, 'stage' => $this->stage, 'tag' => $this->tag, 'followUp' => $this->followUp,
+            'waiting' => $this->waiting, 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection,
+        ];
     }
 
     /** @return array<string, int> renewals at each stage (for the stage filter): after the approval, any worker's stage */

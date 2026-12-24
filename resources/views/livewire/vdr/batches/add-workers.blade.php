@@ -9,14 +9,14 @@
         <x-breadcrumbs :items="[
             ['label' => 'VDR'],
             ['label' => 'All VDRs', 'href' => route('vdr.workorders.index')],
-            ['label' => 'Workorder details', 'href' => route('vdr.workorders.show', $workorder)],
-            ['label' => 'Batch details', 'href' => $backUrl],
-            ['label' => 'Add workers'],
+            ['label' => 'Workorder Details', 'href' => route('vdr.workorders.show', $workorder)],
+            ['label' => 'Batch Details', 'href' => $backUrl],
+            ['label' => 'Add Workers'],
         ]" />
     @endunless
 
     <div>
-        <flux:heading size="xl" level="1">Add workers</flux:heading>
+        <flux:heading size="xl" level="1">Add Workers</flux:heading>
         <div class="identity-line">
             <flux:text variant="strong">Batch {{ $batch->batch_no }}</flux:text>
             <flux:text class="identity-sep" aria-hidden="true">·</flux:text>

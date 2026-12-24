@@ -5,6 +5,7 @@ namespace App\Livewire\Labour;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\ActivityLog;
+use App\Models\ApprovalRequest;
 use App\Models\LeaveApplication;
 use Flux\Flux;
 use Illuminate\Support\Facades\Storage;
@@ -22,7 +23,7 @@ use Livewire\WithPagination;
  * Immigration. Any staff user may edit a pending application, mark a worker returned or cancel.
  */
 #[Layout('layouts.app')]
-#[Title('Leave applications')]
+#[Title('Leave Applications')]
 class LeaveApplications extends Component implements ViewOnlyInModule
 {
     use SavesViews;
@@ -164,7 +165,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
             ->select('leave_applications.*')
             ->join('workers', 'workers.id', '=', 'leave_applications.worker_id')
             ->join('contractors', 'contractors.id', '=', 'leave_applications.contractor_id')
-            ->with('worker', 'contractor')
+            ->with('worker', 'contractor', 'approvalRequest.steps') // whether a pending one can still be edited
             ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('leave_applications.reference_no', 'like', $term)
                 ->orWhere('workers.name', 'like', $term)
@@ -203,7 +204,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
     #[Computed]
     public function viewing(): ?LeaveApplication
     {
-        return $this->viewingId ? LeaveApplication::with('worker', 'contractor', 'approvalRequest.requester', 'approvalRequest.decider')->find($this->viewingId) : null;
+        return $this->viewingId ? LeaveApplication::with('worker', 'contractor', 'approvalRequest.requester')->find($this->viewingId) : null;
     }
 
     #[Computed]
@@ -247,8 +248,22 @@ class LeaveApplications extends Component implements ViewOnlyInModule
         abort_unless($application && $application->canCancel(), 400);
         $this->validate(['decisionNote' => ['required', 'string', 'max:500']], [], ['decisionNote' => 'reason']);
 
-        $application->update(['status' => 'cancelled', 'decided_by' => auth()->user()->name, 'decided_at' => now(), 'decision_note' => trim($this->decisionNote)]);
-        $application->approvalRequest?->withdraw();
+        // Under the lock, as a step may be decided meanwhile: then it stands as decided, and this says so
+        $cancelled = ApprovalRequest::locking($application, function (LeaveApplication $leave) {
+            if (! $leave->canCancel()) {
+                return false;
+            }
+            $leave->update(['status' => 'cancelled', 'decided_by' => auth()->user()->name, 'decided_at' => now(), 'decision_note' => trim($this->decisionNote)]);
+            ApprovalRequest::withdrawFor($leave);
+
+            return true;
+        });
+
+        if (! $cancelled) {
+            $this->addError('decisionNote', "Can't cancel: leave {$application->reference_no} was decided meanwhile.");
+
+            return;
+        }
         $this->closeAction('cancel', "Leave {$application->reference_no} cancelled.");
     }
 

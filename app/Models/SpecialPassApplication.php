@@ -2,19 +2,22 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\GoesForApproval;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\MorphOne;
 
 /**
- * A special pass application for one or more of a contractor's workers. The CEO approves it in SKIM (approval_status),
- * which issues the passes as of that day (the user, 19 Dec 2026: no signed letter to print and upload any more).
- * Applications approved before then may keep the letter that was uploaded (approval_letter_*).
+ * A special pass application for one or more of a contractor's workers. It goes through the Special Pass approval
+ * steps (Configuration > Approval Steps: the CEO's, as it starts), each decided in Notifications (approval_status);
+ * the last approval issues the passes as of that day (the user, 19 Dec 2026: no signed letter to print and upload any
+ * more). Applications approved before then may keep the letter that was uploaded (approval_letter_*).
  */
 class SpecialPassApplication extends Model
 {
+    use GoesForApproval;
+
     protected $guarded = [];
 
     protected function casts(): array
@@ -55,10 +58,21 @@ class SpecialPassApplication extends Model
         return $this->belongsTo(Contractor::class);
     }
 
-    /** The request to Management. */
-    public function approvalRequest(): MorphOne
+    /** Checked before each step's approval: not withdrawn meanwhile. */
+    public function approvalCheck(): ?string
     {
-        return $this->morphOne(ApprovalRequest::class, 'subject')->latestOfMany();
+        return $this->cancelled ? 'The application was withdrawn.' : null;
+    }
+
+    /** Approved at its last step: the passes are issued, valid from today. */
+    public function approvedByAll(User $by, ?string $note): void
+    {
+        $this->approve();
+    }
+
+    public function rejectedInApproval(User $by, string $note): void
+    {
+        $this->update(['approval_status' => 'rejected']);
     }
 
     public function passes(): HasMany
@@ -71,7 +85,7 @@ class SpecialPassApplication extends Model
         return $this->approved_at?->copy()->addDays(self::VALID_DAYS);
     }
 
-    /** pending (the CEO), rejected, active, expiring (7 days or less), expired or cancelled. */
+    /** pending (approval), rejected, active, expiring (7 days or less), expired or cancelled. */
     public function status(): string
     {
         $expires = $this->expiresAt();
@@ -102,7 +116,7 @@ class SpecialPassApplication extends Model
         return in_array($this->status(), ['pending', 'active', 'expiring'], true);
     }
 
-    /** Approved by the CEO in SKIM: every worker on the application gets a pass valid from $on (today). */
+    /** Approved in SKIM: every worker on the application gets a pass valid from $on (today). */
     public function approve(?CarbonInterface $on = null): void
     {
         $on = ($on ?? today())->copy()->startOfDay();

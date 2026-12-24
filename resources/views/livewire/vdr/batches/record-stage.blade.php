@@ -12,8 +12,8 @@
         <x-breadcrumbs :items="[
             ['label' => 'VDR'],
             ['label' => 'All VDRs', 'href' => route('vdr.workorders.index')],
-            ['label' => 'Workorder details', 'href' => route('vdr.workorders.show', $workorder)],
-            ['label' => 'Batch details', 'href' => $backUrl],
+            ['label' => 'Workorder Details', 'href' => route('vdr.workorders.show', $workorder)],
+            ['label' => 'Batch Details', 'href' => $backUrl],
             ['label' => $meta['title']],
         ]" />
     @endunless

@@ -29,7 +29,6 @@ trait ListsWorkers
     {
         return [
             'passport_no' => 'passport_no',
-            'permit_no' => 'permit_no',
             'name' => 'name',
             'nationality' => 'nationality',
             'entered_at' => 'entered_at',
@@ -99,12 +98,13 @@ trait ListsWorkers
         return $this->workersQuery()->paginate($this->workersPerPage(), pageName: 'workersPage');
     }
 
-    /** Download every matching worker (all pages) as CSV, in the current sort order. */
+    /** Download every matching worker (all pages) as CSV, in the current sort order; logged with the search. */
     public function exportWorkers(): StreamedResponse
     {
         $workers = $this->workersQuery()->get();
         $file = $this->contractor->clab_id.'-workers-'.today()->format('Y-m-d').'.csv';
-        ActivityLog::recordDownload('exported', "Contractor's workers: {$workers->count()} ".str('worker')->plural($workers->count()).' (CSV)', $this->contractor);
+        $search = trim($this->workerSearch);
+        ActivityLog::recordAction('exported', "Contractor's workers: {$workers->count()} ".str('worker')->plural($workers->count()).' (CSV)'.($search !== '' ? ", search “{$search}”" : ''), $this->contractor);
 
         return response()->streamDownload(function () use ($workers) {
             $out = fopen('php://output', 'w');

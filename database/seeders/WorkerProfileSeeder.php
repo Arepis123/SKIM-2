@@ -159,16 +159,10 @@ class WorkerProfileSeeder extends Seeder
             'next_of_kin_phone' => $this->chance(70) ? PhoneNumber::international('+'.self::KIN_MOBILE_PREFIXES[$w->nationality].mt_rand(10000000, 99999999), null) : null,
 
             'salary' => $this->pick([1700, 1700, 1800, 1900, 2000, 2200, 2500]),
-            'bank_name' => ($bank = $this->chance(72)) ? $this->pick(self::BANKS) : null,
-            'bank_account_no' => $bank ? (string) mt_rand(100000000, 999999999).mt_rand(100, 999) : null,
             'bank_draft_no' => $this->chance(25) ? 'BD'.mt_rand(100000, 999999) : null,
             'socso_no' => $this->chance(85) ? $entered->format('Ym').sprintf('%06d', mt_rand(0, 999999)) : null,
             'kwsp_no' => $this->chance(35) ? (string) mt_rand(10000000, 99999999) : null,
 
-            'work_trade' => $trade,
-            'scc_accredited_at' => $sccAt,
-            'scc_ref_no' => $sccAt ? sprintf('SKK/%s/%s/%05d', $trade, $sccAt->format('Y'), mt_rand(1, 99999)) : null,
-            'green_card_no' => $greenCardAt ? 'GC'.mt_rand(1000000000, 9999999999) : null,
             'green_card_expires_at' => $greenCardAt?->copy()->addYears(2),
 
             // Contracts run with the permit; a few were never extended on record.
@@ -178,6 +172,23 @@ class WorkerProfileSeeder extends Seeder
             'jtk_submitted' => $jtk = $this->chance(60),
             'jtk_reference_no' => $jtk ? sprintf('JTK/60K/%s/%05d', $entered->format('Y'), mt_rand(1, 99999)) : null,
         ] + $this->vdrApplication($w, $entered));
+
+        // Some have a second trade, now and then accredited too: each trade has its own skill certificate (SKK)
+        $certificate = fn (string $code, ?Carbon $at) => ['code' => $code, 'accredited_at' => $at?->toDateString(),
+            'certificate_no' => $at ? sprintf('SKK/%s/%s/%05d', $code, $at->format('Y'), mt_rand(1, 99999)) : null];
+        $trades = [$certificate($trade, $sccAt)];
+        if ($this->chance(12)) {
+            $trades[] = $certificate($this->pick($this->tradeCodes), $this->chance(30) ? $this->between($entered, today()->subDays(10)) : null);
+        }
+        $w->setTrades($trades);
+
+        // Most have a bank account; a few a second one
+        $account = fn () => ['bank_name' => $this->pick(self::BANKS), 'account_no' => (string) mt_rand(100000000, 999999999).mt_rand(100, 999)];
+        $w->setBankAccounts(match (true) {
+            ! $this->chance(72) => [],
+            $this->chance(6) => [$account(), $account()],
+            default => [$account()],
+        });
     }
 
     /**
@@ -320,11 +331,11 @@ class WorkerProfileSeeder extends Seeder
             }
         }
 
-        if ($w->green_card_no) {
+        if ($w->green_card_expires_at) {
             $add('green_card', $w->green_card_expires_at->copy()->subYears(2));
         }
-        if ($w->scc_ref_no) {
-            $add('skill', $w->scc_accredited_at);
+        foreach ($w->trades()->whereNotNull('certificate_no')->get() as $trade) {
+            $add('skill', $trade->accredited_at, $trade->certificate_no);
         }
 
         WorkerDocument::insert($rows);

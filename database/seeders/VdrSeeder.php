@@ -2,11 +2,12 @@
 
 namespace Database\Seeders;
 
+use App\Models\ApprovalFlow;
+use App\Models\ApprovalFlowStep;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\Recruiter;
 use App\Models\User;
-use App\Models\VdrApprovalStep;
 use App\Models\VdrBatch;
 use App\Models\VdrBiodata;
 use App\Models\VdrDocument;
@@ -20,6 +21,7 @@ use App\Notifications\VdrBatchNotice;
 use App\Support\OptionLists;
 use App\Support\OutsourceContract;
 use App\Support\PhoneNumber;
+use App\Support\StatusLists;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
@@ -44,15 +46,15 @@ use Illuminate\Support\Str;
  * Documents (samples, no file behind them): each workorder's letters, with its basic required documents ticked
  * off (the agreement with CLAB only from a new employer), and each batch's files as it reached each stage.
  *
- * Approval chain: every batch sent for approval has its steps, done by the staff holding each position (see
- * DatabaseSeeder) and the CEO's step by Management, through an approval request. Some batches were returned to
- * Operation once before going through; a few drafts have just been returned. Batches in approval wait at a step,
- * and the staff whose step it is have a notice. Each workorder and batch has its tracking log: what happened,
+ * Approval: every batch past its draft was ticked Received and Processed by the first member of each status list, and
+ * went through the approval steps of its setup, each decided by its approver (see DatabaseSeeder). Some batches were
+ * returned for correction once before going through; a few drafts have just been returned. Batches in approval wait at a
+ * step, and its approver has the request in their notifications. Each workorder and batch has its tracking log: what happened,
  * and a few notes to follow up, some marked done.
  *
  * Set cases: the first workorder repeats the legacy system's example (a quota of 5, used by a batch of 2 and
  * then a batch of 3, nothing left); one quota has expired with places unused; one expires within 60 days;
- * one workorder has a draft batch; seven workorders have a recent batch at each point of the approval chain
+ * one workorder has a draft batch; seven workorders have a recent batch at each point before, in and after approval
  * (RECENT_CASES). Runs after NotificationSeeder (which clears every approval request);
  * safe to run again on its own.
  */
@@ -131,8 +133,8 @@ class VdrSeeder extends Seeder
     private const ACCOMMODATION = ['Centralised labour quarters near the site.', 'Rented hostel, 10 minutes from the site.', "The contractor's own workers' quarters.", null, null];
 
     /**
-     * Set cases 4 to 10: a workorder with an older batch and a recent one, sent for approval $days ago and now
-     * waiting at a step, returned to Operation at a step, or approved.
+     * Set cases 4 to 10: a workorder with an older batch and a recent one, registered $days ago and now waiting to be
+     * received or processed, or at an approval step, returned at one, or approved.
      *
      * @var array<int, array{days: int, stop?: array{0: string, 1: string}, status?: string}>
      */
@@ -154,7 +156,7 @@ class VdrSeeder extends Seeder
         'The workers chose not to come. The contractor closed the batch.',
     ];
 
-    /** Why a step sent a batch back to Operation. */
+    /** Why an approver returned a batch for correction. */
     private const RETURN_REASONS = [
         "The sender's IC copy is missing.",
         'The official receipt does not match the levy for the number of workers.',
@@ -162,10 +164,8 @@ class VdrSeeder extends Seeder
         'The quota approval letter copy is not attached.',
     ];
 
-    /** What a step sometimes notes when it is done. */
+    /** What an approver sometimes notes when approving. */
     private const STEP_COMMENTS = [
-        'received' => ['Documents complete.', 'Received at the counter from the sender.'],
-        'processed' => ['Biodata checked against the passports.', 'Keyed in; levy worked out.'],
         'hou_verified' => ['Checked against the quota approval letter.'],
         'finance_verified' => ['Payment received.', 'Official receipt checked.'],
     ];
@@ -190,12 +190,13 @@ class VdrSeeder extends Seeder
 
     private int $biodataNo = 0;
 
-    /** @var array<string, ?User> The staff member holding each position. */
-    private array $holders = [];
+    /** @var array<string, ?User> Who ticks Received and Processed: the first on each status list. */
+    private array $tickers = [];
 
-    private ?User $ceo = null;
+    /** @var Collection<int, ApprovalFlowStep> The approval steps of a VDR batch, in order, with their approvers. */
+    private Collection $approvalSteps;
 
-    /** Anyone on staff, for a position nobody holds. */
+    /** Anyone on staff, for a status list or an approval step with no one. */
     private ?User $anyStaff = null;
 
     /** The real time: Carbon's test clock is moved while notifications are sent. */
@@ -220,18 +221,19 @@ class VdrSeeder extends Seeder
         $requests = ApprovalRequest::where('subject_type', 'vdr_batch')->pluck('id');
         DB::table('notifications')->whereIn('data->approval_request_id', $requests)->delete();
         DB::table('notifications')->where('type', VdrBatchNotice::class)->delete();
+        DB::table('approval_request_steps')->where('subject_type', 'vdr_batch')->delete();
         ApprovalRequest::whereKey($requests)->delete();
         // Workers handed over in an earlier run are in Labour: take them out again
         $handedOver = DB::table('vdr_batch_workers')->whereNotNull('worker_id')->pluck('worker_id');
         $contractorIds = Worker::whereKey($handedOver)->distinct()->pluck('contractor_id');
         Worker::whereKey($handedOver)->delete();
-        foreach (['vdr_documents', 'vdr_logs', 'vdr_approval_steps', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders', 'vdr_biodata'] as $table) {
+        foreach (['vdr_documents', 'vdr_logs', 'old_vdr_approval_steps', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders', 'vdr_biodata'] as $table) {
             DB::table($table)->delete();
         }
 
-        $this->holders = collect(User::POSITIONS)->map(fn (string $label, string $position) => User::inPosition($position, VdrBatch::MODULE)->orderBy('id')->first())->all();
-        $this->ceo = User::approvers()->orderBy('id')->first();
         $this->anyStaff = User::where('role', User::ROLE_STAFF)->orderBy('id')->first();
+        $this->tickers = array_map(fn (string $list) => StatusLists::members($list)->first() ?? $this->anyStaff, ['received' => 'vdr.received', 'processed' => 'vdr.processed']);
+        $this->approvalSteps = ApprovalFlow::with('steps')->where('type', 'vdr_batch')->sole()->steps;
 
         $plans = $this->workorderPlans(Contractor::where('status', 'active')->orderBy('id')->get());
         $this->createClabQuotas($plans);
@@ -544,8 +546,8 @@ class VdrSeeder extends Seeder
     }
 
     /**
-     * A batch registered on $at with $size workers. Its stage follows its age unless given. $stop: where its
-     * approval round stops, ['wait', step] or ['return', step].
+     * A batch registered on $at with $size workers. Its stage follows its age unless given. $stop: where it stops
+     * before it is approved, ['wait', status or step] or ['return', step].
      */
     private function batchPlan(CarbonInterface $at, int $size, string $country, ?string $status = null, ?array $stop = null): array
     {
@@ -565,7 +567,7 @@ class VdrSeeder extends Seeder
             $age >= 3 => $this->chance(25) ? 'returned' : 'in_approval',
             default => 'draft',
         };
-        // Returned: sent for approval, then sent back to Operation; a draft again
+        // Returned for correction by an approver: a draft again
         $returned = $status === 'returned';
         $status = $returned ? 'draft' : $status;
 
@@ -581,7 +583,7 @@ class VdrSeeder extends Seeder
             'at' => $at, 'size' => $size, 'country' => $country, 'status' => $status, 'ptm' => min($ptm, $size - 1),
             'returned' => $returned,
             'stop' => $stop,
-            // Went through, but was returned to Operation once on the way
+            // Went through, but was returned for correction once on the way
             'retry' => $age >= 25 && ! in_array($status, ['draft', 'in_approval'], true) && $this->chance(12),
         ];
     }
@@ -601,7 +603,7 @@ class VdrSeeder extends Seeder
             'branch' => $branch,
             'submitted_at' => $batch['at'],
             'receipt_no' => $rank > 0 || $this->chance(50) ? sprintf('OR%06d-%s', mt_rand(100000, 199999), $branch) : null,
-            // Whoever keyed it in at the counter; its person in charge is whoever processes it (step)
+            // Whoever keyed it in at the counter; its person in charge is whoever processes it (round)
             'attending_officer' => $this->pick(self::OFFICERS),
             'sender_name' => $contractor->pic_name,
             'sender_ic_no' => $this->chance(55) ? sprintf('%02d%02d%02d-%02d-%04d', mt_rand(60, 95), mt_rand(1, 12), mt_rand(1, 28), $this->pick([1, 8, 10, 14]), mt_rand(1000, 9999)) : null,
@@ -655,9 +657,8 @@ class VdrSeeder extends Seeder
     }
 
     /**
-     * What happened to a batch: registered, sent for approval, each step (with a return now and then), the CEO's
-     * approval through an approval request, and what came after. Recent steps also send the notices they would
-     * have sent, read once the next step was done.
+     * What happened to a batch: registered, received, processed, each approval step (with a return now and then), and
+     * what came after. Recent ones also send the notices they would have sent, read once someone acted.
      */
     private function history(VdrBatch $batch, array $plan): void
     {
@@ -675,18 +676,21 @@ class VdrSeeder extends Seeder
                 $at->addDays(mt_rand(1, 3))->setTime(mt_rand(9, 16), mt_rand(0, 59));
             }
 
-            // The last round: returned, waiting at a step, or approved
+            // The last time: returned, waiting for a tick or at a step, or approved
             $stop = $plan['stop'] ?? match (true) {
                 $plan['returned'] => $this->returnAt(),
-                $plan['status'] === 'in_approval' => ['wait', $this->pick(array_keys(VdrBatch::APPROVAL_STEPS))],
+                $plan['status'] === 'in_approval' => ['wait', $this->pick(['received', 'processed', 'hou_verified', 'finance_verified', 'ceo_approved'])],
                 default => null,
             };
-            [$at, $waiting] = $this->round($batch, ++$round, $this->later($at), $stop);
-            // A round that ran into today is still waiting, whatever the plan said
-            $batch->update(['approval_round' => $round, 'approval_step' => $waiting, ...($waiting ? ['status' => 'in_approval'] : [])]);
+            [$at, $status] = $this->round($batch, ++$round, $this->later($at), $stop);
 
-            if (! $waiting) {
+            if ($status === 'approved') {
+                // As planned: one returned on the way was a draft again meanwhile
+                $batch->update(['status' => $plan['status']]);
                 $this->afterApproval($batch, $plan, $at);
+            } else {
+                // One that ran into today is still waiting, whatever the plan said
+                $batch->update(['status' => $status]);
             }
         }
 
@@ -698,72 +702,83 @@ class VdrSeeder extends Seeder
         }
     }
 
-    /** Where a returned round stops: ['return', step], mostly early in the chain. */
+    /** Where a returned round stops: ['return', step], mostly at the first step. */
     private function returnAt(): array
     {
-        return ['return', $this->pick(['received', 'received', 'processed', 'processed', 'hou_verified', 'finance_verified', 'ceo_approved'])];
+        return ['return', $this->pick(['hou_verified', 'hou_verified', 'hou_verified', 'finance_verified', 'ceo_approved'])];
     }
 
     /**
-     * One round of the approval chain from $at: through every step, or until $stop (['wait', step] or
-     * ['return', step]). Steps take a few office hours each; a round that runs into the present waits.
+     * One time through a batch's approval from $at: Received and Processed ticked, then each approval step, all the way
+     * or until $stop (['wait', status or step] or ['return', step]). Each takes a few office hours; what runs into the
+     * present waits.
      *
-     * @return array{0: Carbon, 1: ?string} when the round ended, and the step left waiting
+     * @return array{0: Carbon, 1: string} when it ended, and the batch's status then
      */
     private function round(VdrBatch $batch, int $round, Carbon $at, ?array $stop): array
     {
-        $sender = $this->staffNamed($batch->attending_officer);
-        $this->log($batch, $at, $round > 1 ? "Sent for approval again (round {$round})." : 'Sent for approval.', $batch->attending_officer);
-        $previous = $sender;
+        $waits = fn (string $step, Carbon $next): bool => $stop === ['wait', $step] || $next->gt($this->now->copy()->subHour());
 
-        foreach (VdrBatch::APPROVAL_STEPS as $step => $info) {
-            $this->notice($batch, $step, $previous, $at);
+        $received = $this->later($at);
+        if ($waits('received', $received)) {
+            return [$at, 'draft'];
+        }
+        $by = $this->tickers['received'];
+        $batch->update(['received_at' => $received, 'received_by_id' => $by->id, 'received_by' => $by->name]);
+        $this->log($batch, $received, 'Received by Operation.', $by->name);
+        $this->readNotices($batch, $received);
+        $this->sendNotice($batch, 'vdr.processed', $received, "Batch {$batch->batch_no} is waiting for you: Processed by Operation Assistant",
+            $batch->summaryLine()." Received by {$by->name}.", 'amber', $by);
+
+        $at = $this->later($received);
+        if ($waits('processed', $at)) {
+            return [$received, 'received'];
+        }
+        $sender = $this->tickers['processed'];
+        $batch->update(['processed_at' => $at, 'processed_by_id' => $sender->id, 'processed_by' => $sender->name, 'person_in_charge' => $sender->name]);
+        $this->log($batch, $at, 'Processed by Operation Assistant. Sent for approval'.($round > 1 ? " again (round {$round})." : '.'), $sender->name);
+        $this->readNotices($batch, $at);
+        $request = $this->request($batch, $sender, $round, $at);
+
+        foreach ($request->steps as $step) {
+            $key = $step->flowStep->legacy_key;
+            $approver = $step->flowStep->approver ?? $this->anyStaff;
+            $step->update(['reached_at' => $at]);
+            $this->tell($approver, new ApprovalRequested($request, $step), $at);
+
             $next = $this->later($at);
-            if ($next->gt($this->now->copy()->subHour())) {
-                $stop = ['wait', $step]; // runs into today: still waiting here
+            if ($waits($key, $next)) {
+                return [$at, 'in_approval'];
             }
-            if ($stop === ['wait', $step]) {
-                if ($step === 'ceo_approved') {
-                    $this->approvalRequest($batch, $previous, $at, null, 'pending');
-                }
-
-                return [$at, $step];
-            }
-
-            $askedAt = $at;
             $at = $next;
-            $by = $step === 'ceo_approved' ? $this->ceo : $this->holder($info['position']);
-            if ($stop === ['return', $step]) {
-                $reason = $this->pick(self::RETURN_REASONS);
-                $this->step($batch, $round, $step, 'returned', $by, $reason, $at);
-                $this->log($batch, $at, 'Returned to Operation at “'.$info['label'].'”: '.$reason, $by->name);
-                if ($step === 'ceo_approved') {
-                    $this->approvalRequest($batch, $previous, $askedAt, $at, 'rejected', $reason);
-                }
-                $this->readNotices($batch, $at);
-                $this->sendNotice($batch, 'operation', $at, "Batch {$batch->batch_no} returned to Operation",
-                    'Returned by '.$by->name.' at “'.$info['label'].'”: '.$reason, 'red', $by, readAfterDays: 4);
+            $returns = $stop === ['return', $key];
+            $note = match (true) {
+                $returns => $this->pick(self::RETURN_REASONS),
+                isset(self::STEP_COMMENTS[$key]) && $this->chance(35) => $this->pick(self::STEP_COMMENTS[$key]),
+                default => null,
+            };
+            $step->update(['outcome' => $returns ? 'returned' : 'approved', 'decided_by_id' => $approver->id, 'decided_by_name' => $approver->name, 'capacity' => 'approver', 'note' => $note, 'decided_at' => $at]);
+            $this->log($batch, $at, $step->decisionLabel().($note ? ($returns ? ': ' : '. ').$note : '.'), $approver->name);
+            DB::table('notifications')->where('data->approval_request_id', $request->id)->whereNull('read_at')->update(['read_at' => $at]);
 
-                return [$at, null];
-            }
+            if ($returns) {
+                $this->decided($request, 'returned', $approver, $note, $at);
+                $batch->backToDraft();
+                $this->sendNotice($batch, 'vdr.received', $at, "Batch {$batch->batch_no} returned for correction",
+                    str("Returned by {$approver->name}: {$note}")->finish('.').' It is a draft again: '.$batch->howToSendAgain().'.', 'red', $sender, readAfterDays: 4);
 
-            $comment = isset(self::STEP_COMMENTS[$step]) && $this->chance(35) ? $this->pick(self::STEP_COMMENTS[$step]) : null;
-            $this->step($batch, $round, $step, 'done', $by, $comment, $at);
-            $this->log($batch, $at, $step === 'ceo_approved' ? 'Approved by CEO.'.($comment ? ' '.$comment : '') : $info['label'].'.'.($comment ? ' '.$comment : ''), $by->name);
-            $this->readNotices($batch, $at);
-            if ($step === 'ceo_approved') {
-                $this->approvalRequest($batch, $previous, $askedAt, $at, 'approved', $comment);
-                $this->sendNotice($batch, 'operation', $at, "Batch {$batch->batch_no} approved by the CEO",
-                    $batch->summaryLine().' Next: submit it to FWCMS.', 'green', readAfterDays: 2);
+                return [$at, 'draft'];
             }
-            $previous = $by;
         }
 
-        return [$at, null];
+        $this->decided($request, 'approved', $approver, $note, $at);
+        $this->sendNotice($batch, 'vdr.received', $at, "Batch {$batch->batch_no} approved", $batch->summaryLine().' Next: submit it to FWCMS.', 'green', $sender, readAfterDays: 2);
+
+        return [$at, 'approved'];
     }
 
     /**
-     * Events after the CEO approved: FWCMS under a CLAB quota, the Calling Visa, arrival, handover (the workers
+     * Events after it was approved: FWCMS under a CLAB quota, the Calling Visa, arrival, handover (the workers
      * who came join Labour) and the PLKS, or how it ended. Each also fills in the batch's date for it.
      */
     private function afterApproval(VdrBatch $batch, array $plan, Carbon $approvedAt): void
@@ -880,74 +895,60 @@ class VdrSeeder extends Seeder
                 'created_at' => $handedOver,
                 'updated_at' => $permitsIssued ?? $handedOver,
             ]);
+            $labour->setTrades($worker->labourTrades());
             $labour->employments()->create(['contractor_id' => $contractorId, 'started_at' => $handedOver->toDateString(), 'created_at' => $handedOver]);
             $worker->update(['worker_id' => $labour->id]);
         }
     }
 
-    private function step(VdrBatch $batch, int $round, string $step, string $outcome, User $by, ?string $comment, Carbon $at): void
-    {
-        VdrApprovalStep::create([
-            'vdr_batch_id' => $batch->id, 'round' => $round, 'step' => $step, 'outcome' => $outcome,
-            'user_id' => $by->id, 'by_name' => $by->name, 'comment' => $comment, 'acted_at' => $at,
-        ]);
-        // As VdrBatch::stepDone: whoever processed it is its person in charge
-        if ($step === 'processed' && $outcome === 'done') {
-            $batch->update(['person_in_charge' => $by->name]);
-        }
-    }
-
-    /** The CEO's step as Management saw it: an approval request, asked for by whoever verified for Finance. */
-    private function approvalRequest(VdrBatch $batch, User $by, Carbon $requestedAt, ?Carbon $decidedAt, string $status, ?string $note = null): void
+    /** The request of a batch's round, sent by $by (who processed it), with the steps of its setup, none reached yet. */
+    private function request(VdrBatch $batch, User $by, int $round, Carbon $sentAt): ApprovalRequest
     {
         $request = ApprovalRequest::create([
-            'subject_type' => $batch->getMorphClass(),
-            'subject_id' => $batch->id,
-            'requested_by' => $by->id,
-            'requested_at' => $requestedAt,
-            'status' => $status,
-            'decided_by' => $decidedAt ? $this->ceo->id : null,
-            'decided_at' => $decidedAt,
-            'decision_note' => $note,
+            'subject_type' => $batch->getMorphClass(), 'subject_id' => $batch->id, 'flow_type' => $batch->approvalFlowType(), 'round' => $round,
+            'requested_by' => $by->id, 'requested_by_name' => $by->name, 'requested_at' => $sentAt, 'status' => 'pending',
         ]);
-
-        if ($requestedAt->lt($this->now->copy()->subDays(21))) {
-            return;
+        foreach ($this->approvalSteps as $i => $step) {
+            $request->steps()->create([
+                'subject_type' => $request->subject_type, 'subject_id' => $request->subject_id, 'round' => $round,
+                'approval_flow_step_id' => $step->id, 'sort' => $i + 1, 'name' => $step->name,
+            ]);
         }
 
-        Carbon::setTestNow($requestedAt);
-        $this->ceo->notify(new ApprovalRequested($request));
-        if ($decidedAt) {
-            $this->ceo->unreadNotifications()->where('data->approval_request_id', $request->id)->update(['read_at' => $decidedAt]);
-            Carbon::setTestNow($decidedAt);
-            $by->notify(new ApprovalDecided($request));
-            if ($decidedAt->lt($this->now->copy()->subDays(2))) {
-                $by->unreadNotifications()->where('data->approval_request_id', $request->id)->update(['read_at' => $decidedAt->copy()->addHours(2)]);
-            }
-        }
-        Carbon::setTestNow();
+        return $request->load('steps.flowStep.approver');
     }
 
-    /** The notice to the staff whose step has come up (not for the CEO's step, which is an approval request). */
-    private function notice(VdrBatch $batch, string $step, User $by, Carbon $at): void
+    /** The request ends at $at, decided at its last step by $by, and whoever sent it is told. */
+    private function decided(ApprovalRequest $request, string $status, User $by, ?string $note, Carbon $at): void
     {
-        $info = VdrBatch::APPROVAL_STEPS[$step];
-        if ($info['position'] !== null) {
-            $this->sendNotice($batch, $info['position'], $at, "Batch {$batch->batch_no} is waiting for you: {$info['label']}",
-                $batch->summaryLine().' Sent on by '.$by->name.'.', 'amber', $by);
-        }
+        $request->update(['status' => $status, 'decided_by' => $by->id, 'decided_by_name' => $by->name, 'decided_at' => $at, 'decision_note' => $note]);
+        $this->tell($request->requester, new ApprovalDecided($request), $at, $at->lt($this->now->copy()->subDays(2)) ? $at->copy()->addHours(2) : null);
     }
 
-    /** Notices only for the last three weeks: older ones would have been cleared. Read after $readAfterDays if given. */
-    private function sendNotice(VdrBatch $batch, string $position, Carbon $at, string $title, string $text, string $color, ?User $except = null, ?int $readAfterDays = null): void
+    /** $notification as sent to $user at $at, read at $readAt if given; none older than three weeks. */
+    private function tell(User $user, ApprovalRequested|ApprovalDecided $notification, Carbon $at, ?Carbon $readAt = null): void
     {
         if ($at->lt($this->now->copy()->subDays(21))) {
             return;
         }
 
         Carbon::setTestNow($at);
-        $users = User::inPosition($position, VdrBatch::MODULE)->when($except, fn ($q) => $q->whereKeyNot($except->id))->get();
-        foreach ($users as $user) {
+        $user->notify($notification);
+        Carbon::setTestNow();
+        if ($readAt) {
+            $user->unreadNotifications()->where('data->approval_request_id', $notification->request->id)->update(['read_at' => $readAt]);
+        }
+    }
+
+    /** To the members of status list $list, only for the last three weeks: older ones would have been cleared. Read after $readAfterDays if given. */
+    private function sendNotice(VdrBatch $batch, string $list, Carbon $at, string $title, string $text, string $color, ?User $except = null, ?int $readAfterDays = null): void
+    {
+        if ($at->lt($this->now->copy()->subDays(21))) {
+            return;
+        }
+
+        Carbon::setTestNow($at);
+        foreach (StatusLists::members($list)->reject(fn (User $user) => $user->is($except)) as $user) {
             $user->notify(new VdrBatchNotice($batch, $title, $text, $color));
         }
         Carbon::setTestNow();
@@ -1014,18 +1015,6 @@ class VdrSeeder extends Seeder
     private function past(Carbon $at): Carbon
     {
         return $at->copy()->min($this->now->copy()->subMinutes(30));
-    }
-
-    /** The staff member holding $position, or anyone on staff if nobody does. */
-    private function holder(string $position): User
-    {
-        return $this->holders[$position] ?? $this->anyStaff;
-    }
-
-    /** The staff account with this name, or anyone on staff. */
-    private function staffNamed(string $name): User
-    {
-        return collect($this->holders)->filter()->first(fn (User $user) => $user->name === $name) ?? $this->anyStaff;
     }
 
     /** Candidates not applied for yet: CLAB's for any contractor, and each open workorder's own. */

@@ -20,9 +20,9 @@ use Throwable;
  * Super Admin > Users: everyone who signs in to SKIM, with their rank, role and modules, and when they last signed in.
  * Super Admin add a user (Form; they are emailed a link to set their password), edit one, email a new link, sign one out
  * everywhere, and deactivate one who has left: they can't sign in, and their name stays on what they did. Before that,
- * they see the approval steps the user holds and who else does. Only a user who has done nothing SKIM records is
- * deleted. Super Admin never deactivate or delete themselves, so there is always one. A change that leaves no one whose
- * position is CEO, or an approval step with no one holding it, is told to Super Admins in their notifications
+ * they see the approval steps the user is the approver of, their status lists, and whom they stand in for. Only a user
+ * who has done nothing SKIM records is deleted. Super Admin never deactivate or delete themselves, so there is always
+ * one. A change that leaves an approval step with no one to decide it is told to Super Admins in their notifications
  * (User::alertApprovalGaps).
  */
 #[Layout('layouts.app')]
@@ -81,7 +81,7 @@ class Index extends Component
             ->when($this->status === 'dormant', fn ($q) => $q->dormant())
             ->orderByRaw('deactivated_at is not null')
             ->orderBy('name')
-            ->paginate(25);
+            ->with('flowSteps')->paginate(25);
     }
 
     public function hasFilters(): bool
@@ -118,7 +118,7 @@ class Index extends Component
         Flux::toast(variant: 'success', text: "Emailed {$user->name} a link to set their password.");
     }
 
-    /** Asks first, with the approval steps they hold and who else holds them (deactivation). */
+    /** Asks first, with what they alone do (deactivation). */
     public function confirmDeactivate(int $id): void
     {
         $this->deactivatingId = $this->other($id, 'deactivate')->id;
@@ -128,10 +128,10 @@ class Index extends Component
     }
 
     /**
-     * What deactivating the user asked about leaves behind: each approval step they hold, with who else holds it (none:
-     * what reaches it waits until someone is given the step), and whether they are the only CEO.
+     * What deactivating the user asked about leaves behind: the steps they are the approver of (Configuration > Approval
+     * Steps), the statuses they tick and the periods they stand in for someone.
      *
-     * @return array{user: User, steps: list<array{label: string, actions: string, others: list<string>}>, onlyCeo: bool}|null
+     * @return array{user: User, approves: list<string>, ticks: list<string>, standsIn: list<string>}|null
      */
     #[Computed]
     public function deactivation(): ?array
@@ -142,20 +142,7 @@ class Index extends Component
             return null;
         }
 
-        $names = User::pluck('name', 'id');
-        $steps = collect(User::approvalStepCover())
-            ->filter(fn (array $step) => in_array($user->id, $step['holders'], true))
-            ->map(fn (array $step) => [
-                'label' => $step['label'],
-                'actions' => $step['actions'],
-                'others' => collect($step['holders'])->reject(fn (int $id) => $id === $user->id)->map(fn (int $id) => $names[$id])->values()->all(),
-            ])->values()->all();
-
-        return [
-            'user' => $user,
-            'steps' => $steps,
-            'onlyCeo' => $user->isCeo() && User::approvers()->count() === 1,
-        ];
+        return ['user' => $user] + $user->duties();
     }
 
     /** They can no longer sign in, and are signed out wherever they are; their name stays on what they did. */
@@ -172,9 +159,15 @@ class Index extends Component
         unset($this->users, $this->deactivation);
     }
 
+    /** Not a former CEO while someone else is the CEO: SKIM has one (User::secondCeoProblem). */
     public function reactivate(int $id): void
     {
         $user = User::findOrFail($id);
+        if ($user->rank === 'ceo' && ($problem = User::secondCeoProblem($user))) {
+            Flux::toast(variant: 'danger', text: "{$user->name} can't sign in again as CEO. {$problem}");
+
+            return;
+        }
         // An end date that has passed would deactivate them again: they get no end until a new one is set.
         $ended = $user->accessHasEnded();
         $user->update(['deactivated_at' => null] + ($ended ? ['access_until' => null] : []));

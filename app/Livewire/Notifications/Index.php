@@ -3,27 +3,32 @@
 namespace App\Livewire\Notifications;
 
 use App\Models\ActivityLog;
+use App\Models\ApprovalDelegation;
 use App\Models\ApprovalRequest;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
-use Livewire\Attributes\Title;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
- * Notifications ("View all" from the header bell), for every user.
- *  - Approvals: Management see every request from staff and approve or reject it here; staff see their own
- *    requests and where each stands. The CEO can tick several (or all) and approve or reject them at once.
- *  - Notifications: requests for approval (Management), decisions on your requests (staff), and alerts
- *    and messages from SKIM itself.
+ * Notifications ("View all" from the header bell), for every user but the CEO, whose page is Approval requests alone.
+ *  - Approvals: the requests each user has a hand in (ApprovalRequest::scopeVisibleTo), starting on those waiting for
+ *    their decision when there are any ("Waiting for me"). Whoever may decide one approves or rejects it here (or
+ *    returns it for correction, where it has a draft to go back to), ticking several (or all) to approve or reject them
+ *    at once: the approver of the step it waits at, their stand-in while they are away, a
+ *    Super Admin for any step (both marked so). Everyone else sees where each waits, or their own part
+ *    (ApprovalRequest::statusFor). Named My requests for those who only send them (User::sendsForApproval),
+ *    Approval requests for everyone else.
+ *  - Notifications: decisions on your requests, the steps waiting for you, and alerts and messages from SKIM itself.
  */
 #[Layout('layouts.app')]
-#[Title('Notifications')]
 class Index extends Component
 {
     use WithPagination;
@@ -46,9 +51,12 @@ class Index extends Component
     #[Url(except: 'all')]
     public string $show = 'all';
 
-    /** Approvals tab */
-    #[Url(as: 'status', except: 'pending')]
-    public string $requestStatus = 'pending';
+    /**
+     * Approvals tab: "waiting" (for my decision), how a request still to be decided stands for the user, slugged
+     * ("pending-ceo", "verified-by-you": statusOptions), or an ApprovalRequest::STATUSES key.
+     */
+    #[Url(as: 'status', except: '')]
+    public string $requestStatus = '';
 
     #[Url(as: 'type', except: '')]
     public string $requestType = '';
@@ -56,30 +64,43 @@ class Index extends Component
     #[Url(except: '')]
     public string $search = '';
 
-    /** Open in a flyout: an approval request, or an alert or message. */
+    /** Open in a flyout: an approval request (set by showRequest alone, which checks they may see it), or an alert or message. */
+    #[Locked]
     public ?int $requestId = null;
+
+    /** The step the opened request waited at when it was opened: a decision is on that one, not on one reached since. */
+    #[Locked]
+    public ?int $stepId = null;
 
     public ?string $notificationId = null;
 
     public string $decisionNote = '';
 
     /**
-     * Requests the CEO ticked, to decide at once (IDs, as the checkboxes give them).
+     * Requests ticked, to decide at once (IDs, as the checkboxes give them).
      *
      * @var array<int, string>
      */
     public array $selected = [];
 
-    /** What the CEO is deciding for the ticked requests: approve or reject. */
+    /** What is being decided for the ticked requests: approve or reject. */
     public string $bulkAction = '';
 
     public string $bulkNote = '';
 
-    /** The CEO and Management start on the approval list; everyone else on their notifications. A bell click arrives with ?open=ID, a search result with ?request=ID. */
+    /**
+     * The CEO has the approval list alone; everyone else starts on their notifications. The list starts on what waits
+     * for the user's decision, when anything does (always for the CEO); otherwise every request. A bell click arrives with ?open=ID, a
+     * search result with ?request=ID.
+     */
     public function mount(): void
     {
-        if (! in_array($this->tab, ['approvals', 'notifications'], true)) {
-            $this->tab = $this->startsOnApprovals() ? 'approvals' : 'notifications';
+        if (! in_array($this->tab, ['approvals', 'notifications'], true) || $this->seesApprovalsOnly()) {
+            $this->tab = $this->seesApprovalsOnly() ? 'approvals' : 'notifications';
+        }
+
+        if (! request()->has('status') && ($this->seesApprovalsOnly() || $this->waitingCount > 0)) {
+            $this->requestStatus = 'waiting';
         }
 
         if ($id = request()->query('open')) {
@@ -95,6 +116,9 @@ class Index extends Component
 
     public function updated(string $property): void
     {
+        if ($property === 'tab' && $this->seesApprovalsOnly()) {
+            $this->tab = 'approvals';
+        }
         if (in_array($property, ['kind', 'show'], true)) {
             $this->resetPage('page');
         }
@@ -109,16 +133,10 @@ class Index extends Component
         $this->reset('selected');
     }
 
-    /** Sees every request: the CEO decides them, Management and Super Admin follow them. Staff see their own. */
-    public function isApprover(): bool
+    /** The CEO: the approval list is all they have here, with no Notifications tab (and no header bell), named Approval requests. */
+    public function seesApprovalsOnly(): bool
     {
-        return ApprovalRequest::seesEveryRequest(auth()->user());
-    }
-
-    /** The CEO and Management, whose work here is the approval list. */
-    public function startsOnApprovals(): bool
-    {
-        return auth()->user()->isCeo() || auth()->user()->isManagement();
+        return auth()->user()->isCeo();
     }
 
     // ----- Notifications -----
@@ -155,11 +173,15 @@ class Index extends Component
         $notification->markAsRead();
         $this->refreshCounts();
 
-        // About an approval request: show the request itself, as it stands now.
+        // About an approval request: show the request itself, as it stands now, unless it is no longer theirs to see
+        // (another approver was picked for the step, or they no longer stand in for its approver).
         if ($requestId = $notification->data['approval_request_id'] ?? null) {
-            if (ApprovalRequest::whereKey($requestId)->exists()) {
-                $this->showRequest($requestId);
-            }
+            $request = ApprovalRequest::find($requestId);
+            match (true) {
+                $request === null => null,
+                $request->isVisibleTo(auth()->user()) => $this->showRequest($request->id),
+                default => Flux::toast(text: "{$request->title()} no longer waits for you."),
+            };
 
             return;
         }
@@ -192,19 +214,26 @@ class Index extends Component
             ->paginate(15, pageName: 'requests');
     }
 
-    /** The list as filtered: status, type and search. */
+    /** The list as filtered: status (or own part), type and search. */
     private function filteredRequests(): Builder
     {
-        return $this->visibleRequests()
-            ->when($this->requestStatus !== '', fn ($q) => $q->where('status', $this->requestStatus))
-            ->when($this->requestType !== '', fn ($q) => $q->where('subject_type', $this->requestType))
+        $status = $this->requestStatus;
+        $query = $this->visibleRequests()
+            ->when($this->requestType !== '', fn ($q) => $q->where('flow_type', $this->requestType))
             ->when(trim($this->search) !== '', fn ($q) => $q->search($this->search));
+
+        return match (true) {
+            $status === '' => $query,
+            $status === 'waiting' => $query->waitingForDecisionBy(auth()->user()),
+            isset(ApprovalRequest::STATUSES[$status]) && ! in_array($status, ApprovalRequest::OPEN, true) => $query->where('status', $status),
+            default => $query->whereKey(array_keys(array_filter($this->openStatuses, fn (string $label) => Str::slug($label) === $status))),
+        };
     }
 
-    /** The CEO, Management and Super Admin see every request; staff see their own. */
-    private function visibleRequests()
+    /** Those the user has a hand in (ApprovalRequest::scopeVisibleTo). */
+    private function visibleRequests(): Builder
     {
-        return ApprovalRequest::query()->unless($this->isApprover(), fn ($q) => $q->where('requested_by', auth()->id()));
+        return ApprovalRequest::visibleTo(auth()->user());
     }
 
     #[Computed]
@@ -213,12 +242,65 @@ class Index extends Component
         return $this->visibleRequests()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
     }
 
-    /** Waiting for the CEO's decision: everyone's but their own (who see every request), or their own (staff). */
+    /**
+     * How each request still to be decided stands for the user (ApprovalRequest::statusFor: "Pending" when it waits
+     * for them, "Pending CEO", "Pending HOU Operation", "Verified by you"), by request ID. It stands in for pending.
+     *
+     * @return array<int, string>
+     */
+    #[Computed]
+    public function openStatuses(): array
+    {
+        return $this->visibleRequests()->whereIn('status', ApprovalRequest::OPEN)
+            ->with(ApprovalRequest::WITH_APPROVERS)
+            ->get()->mapWithKeys(fn (ApprovalRequest $request) => [$request->id => $request->statusFor(auth()->user())[0]])->all();
+    }
+
+    /**
+     * The status filter, value => label with its count: what waits for the user's decision, for those who decide any,
+     * how their open requests stand (pending first, then their own parts), then returned and the decisions.
+     *
+     * @return array<string, string>
+     */
+    #[Computed]
+    public function statusOptions(): array
+    {
+        $statuses = collect(ApprovalRequest::STATUSES)->map(fn (array $meta, string $key) => $meta['label'].' ('.($this->statusCounts[$key] ?? 0).')');
+
+        return collect($this->decidesRequests() || $this->requestStatus === 'waiting' ? ['waiting' => "Waiting for me ({$this->waitingCount})"] : [])
+            ->merge(collect($this->openStatuses)->countBy()
+                ->sortBy(fn (int $count, string $label) => (str_starts_with($label, 'Pending') ? '0' : '1').$label)
+                ->mapWithKeys(fn (int $count, string $label) => [Str::slug($label) => "{$label} ({$count})"]))
+            ->merge($statuses->except(ApprovalRequest::OPEN))->all();
+    }
+
+    /** What waits for the user's decision (ApprovalRequest::scopeWaitingForDecisionBy). */
     #[Computed]
     public function waitingCount(): int
     {
-        return $this->visibleRequests()->where('status', 'pending')
-            ->when($this->isApprover(), fn ($q) => $q->where('requested_by', '!=', auth()->id()))->count();
+        return ApprovalRequest::waitingForDecisionBy(auth()->user())->count();
+    }
+
+    /**
+     * Above the list: each approver they stand in for today, and who stands in for them today; for the CEO, whose bell
+     * wouldn't say so, from when it is set.
+     *
+     * @return list<array{heading: string, text: string}>
+     */
+    #[Computed]
+    public function standInNotes(): array
+    {
+        $user = auth()->user();
+        $until = fn (ApprovalDelegation $period): string => ($period->isCurrent() ? 'until ' : 'from ').($period->isCurrent() ? $period->ends_on->format('d M Y') : $period->dates());
+
+        return $user->standInPeriods()->current()->get()->map(fn (ApprovalDelegation $period) => [
+            'heading' => "You stand in for {$period->approver_name} {$until($period)}",
+            'text' => "What waits at their approval steps is in this list too. The first decision counts, and yours is marked as their stand-in's.",
+        ])->concat($user->awayPeriods()->when($user->isCeo(), fn ($query) => $query->notOver(), fn ($query) => $query->current())->get()->map(fn (ApprovalDelegation $period) => [
+            'heading' => "{$period->stand_in_name} stands in for you {$until($period)}",
+            'text' => 'They can decide '.ApprovalDelegation::kindsOf($user).' waiting for you, as you can.'
+                .($period->set_by_id !== $user->id ? " Set by {$period->set_by_name}." : '').' You can end it in Settings > Away.',
+        ]))->values()->all();
     }
 
     public function showRequest(int $id): void
@@ -230,6 +312,7 @@ class Index extends Component
         $this->reset('decisionNote');
         $this->resetValidation();
         unset($this->openedRequest);
+        $this->stepId = $this->openedRequest?->currentStep()?->id;
         Flux::modal('approval-request')->show();
     }
 
@@ -242,6 +325,9 @@ class Index extends Component
     public function approve(): void
     {
         $request = $this->openedRequest;
+        if ($this->decidedMeanwhile($request)) {
+            return;
+        }
         abort_unless($request?->canBeDecidedBy(auth()->user()), 403);
         $this->validate(['decisionNote' => ['nullable', 'string', 'max:500']], [], ['decisionNote' => 'note']);
 
@@ -251,32 +337,91 @@ class Index extends Component
             return;
         }
 
-        $request->approve(auth()->user(), $this->decisionNote);
-        $this->closeRequest("{$request->title()} approved. {$request->requester->name} has been notified.");
+        $step = $request->currentStep()?->name;
+        if ($why = $request->approve(auth()->user(), $this->decisionNote)) {
+            $this->sayNotDecided($why);
+
+            return;
+        }
+
+        $this->closeRequest(in_array($request->status, ApprovalRequest::OPEN, true)
+            ? "{$request->title()}: “{$step}” approved. Next: {$request->sentToLabel()}, who has been notified."
+            : "{$request->title()} approved. {$request->requesterName()} has been notified.");
     }
 
     public function reject(): void
     {
+        $this->decideAgainst('rejected');
+    }
+
+    /** Back to whoever sent it, as a draft, with the reason: they put it right and send it again. */
+    public function returnForCorrection(): void
+    {
+        $this->decideAgainst('returned');
+    }
+
+    /** Rejected, or returned for correction: either needs the reason. */
+    private function decideAgainst(string $outcome): void
+    {
         $request = $this->openedRequest;
-        abort_unless($request?->canBeDecidedBy(auth()->user()), 403);
+        if ($this->decidedMeanwhile($request)) {
+            return;
+        }
+        abort_unless($request?->canBeDecidedBy(auth()->user()) && ($outcome !== 'rejected' || $request->canBeRejected()), 403);
         $this->validate(['decisionNote' => ['required', 'string', 'max:500']], [
             'decisionNote.required' => 'Give the reason, so staff know why.',
         ], ['decisionNote' => 'reason']);
 
-        $request->reject(auth()->user(), $this->decisionNote);
-        $this->closeRequest("{$request->title()} rejected. {$request->requester->name} has been notified.");
-    }
+        $user = auth()->user();
+        if ($why = $outcome === 'returned' ? $request->returnForCorrection($user, $this->decisionNote) : $request->reject($user, $this->decisionNote)) {
+            $this->sayNotDecided($why);
 
-    // ----- Deciding several at once (the CEO) -----
+            return;
+        }
 
-    /** The CEO decides requests here, so can tick them. */
-    public function decidesRequests(): bool
-    {
-        return auth()->user()->isCeo();
+        $done = $outcome === 'returned' ? 'returned for correction' : 'rejected';
+        $this->closeRequest("{$request->title()} {$done}. {$request->requesterName()} has been notified.");
     }
 
     /**
-     * Every request in the list (as filtered, on every page) that the CEO can decide: what "Select all" ticks.
+     * Whether the opened request no longer waits at the step it was opened at: someone else decided that step, or it was
+     * withdrawn. Says so, and shows it as it stands now, so no one decides a later step without having seen it.
+     */
+    private function decidedMeanwhile(?ApprovalRequest $request): bool
+    {
+        if (! $request || ($step = $request->currentStep()) && $step->id === $this->stepId) {
+            return false;
+        }
+        $this->sayNotDecided($request->alreadyDecidedMessage());
+
+        return true;
+    }
+
+    /** Why the decision wasn't made, with the opened request as it stands now. */
+    private function sayNotDecided(string $why): void
+    {
+        unset($this->openedRequest, $this->requests, $this->openStatuses, $this->statusCounts, $this->statusOptions, $this->waitingCount, $this->decidableIds);
+        $this->stepId = $this->openedRequest?->currentStep()?->id;
+        $this->addError('decisionNote', $why);
+        Flux::toast(variant: 'warning', text: $why);
+        $this->refreshCounts();
+    }
+
+    // ----- Deciding several at once -----
+
+    /**
+     * Whether the user decides requests here, so can tick them: a Super Admin, an approver of a step in Configuration >
+     * Approval Steps (the CEO, whether or not one is theirs), or someone standing in for one today.
+     */
+    public function decidesRequests(): bool
+    {
+        $user = auth()->user();
+
+        return $user->isCeo() || $user->isSuperAdmin() || $user->approvesAStep() || $user->isStandingIn();
+    }
+
+    /**
+     * Every request in the list (as filtered, on every page) that the user can decide: what "Select all" ticks.
      *
      * @return array<int, string>
      */
@@ -287,7 +432,7 @@ class Index extends Component
             return [];
         }
 
-        return $this->filteredRequests()->where('status', 'pending')->where('requested_by', '!=', auth()->id())
+        return $this->filteredRequests()->decidableBy(auth()->user())
             ->latest('requested_at')->pluck('id')->map(fn (int $id) => (string) $id)->all();
     }
 
@@ -301,7 +446,7 @@ class Index extends Component
         $this->reset('selected');
     }
 
-    /** The ticked requests the CEO can still decide (one may have been decided meanwhile), newest first. */
+    /** The ticked requests the user can still decide (one may have been decided meanwhile), newest first. */
     #[Computed]
     public function selectedRequests(): Collection
     {
@@ -321,9 +466,19 @@ class Index extends Component
         Flux::modal('bulk-decision')->show();
     }
 
+    /** Why a ticked request is left out of $bulkAction, still ticked, or null: it can't be approved as it stands, or its kind is never rejected. */
+    public function bulkProblem(ApprovalRequest $request): ?string
+    {
+        return match (true) {
+            $this->bulkAction === 'approve' => ($problem = $request->problem()) ? "Can't be approved yet, so it stays ticked: {$problem}" : null,
+            ! $request->canBeRejected() => 'Can only be returned for correction, so it stays ticked: open it to return it.',
+            default => null,
+        };
+    }
+
     /**
-     * One decision for every ticked request, with the same note (a rejection's reason goes to each requester). On
-     * approving, those that can't be approved yet (problem()) are left, still ticked, for the CEO to open one by one.
+     * One decision for every ticked request, with the same note (a rejection's reason goes to each requester). Those it
+     * can't be made for (bulkProblem) are left, still ticked, to open one by one.
      */
     public function decideSelected(): void
     {
@@ -335,21 +490,22 @@ class Index extends Component
 
         $decided = 0;
         $left = [];
+        // One by one, each checked again under its lock: one decided meanwhile by someone else is left
         foreach ($this->selectedRequests as $request) {
-            if ($approving && $request->problem()) {
+            $why = $this->bulkProblem($request) ?? ($approving ? $request->approve(auth()->user(), $this->bulkNote) : $request->reject(auth()->user(), $this->bulkNote));
+            if ($why !== null) {
                 $left[] = (string) $request->id;
 
                 continue;
             }
-            $approving ? $request->approve(auth()->user(), $this->bulkNote) : $request->reject(auth()->user(), $this->bulkNote);
             $decided++;
         }
 
         $done = $decided.' '.str('request')->plural($decided).' '.($approving ? 'approved' : 'rejected').'.';
         $this->closeBulk(match (count($left)) {
             0 => "{$done} Each requester has been notified.",
-            1 => "{$done} 1 can't be approved yet and is still ticked: open it to see why.",
-            default => "{$done} ".count($left)." can't be approved yet and are still ticked: open each to see why.",
+            1 => "{$done} 1 can't be ".($approving ? 'approved yet' : 'rejected').' and is still ticked: open it to see why.',
+            default => "{$done} ".count($left)." can't be ".($approving ? 'approved yet' : 'rejected').' and are still ticked: open each to see why.',
         }, $left);
     }
 
@@ -360,7 +516,7 @@ class Index extends Component
         Flux::toast(variant: $left === [] ? 'success' : 'warning', text: $message);
         $this->selected = $left;
         $this->reset('bulkAction', 'bulkNote');
-        unset($this->requests, $this->statusCounts, $this->waitingCount, $this->decidableIds, $this->selectedRequests);
+        unset($this->requests, $this->openStatuses, $this->statusCounts, $this->statusOptions, $this->waitingCount, $this->decidableIds, $this->selectedRequests);
         $this->refreshCounts();
     }
 
@@ -382,12 +538,12 @@ class Index extends Component
         Flux::modal('approval-request')->close();
         Flux::toast(variant: 'success', text: $message);
         $this->selected = array_values(array_diff($this->selected, [(string) $this->requestId]));
-        $this->reset('requestId', 'decisionNote');
-        unset($this->requests, $this->statusCounts, $this->waitingCount, $this->decidableIds);
+        $this->reset('requestId', 'stepId', 'decisionNote');
+        unset($this->openedRequest, $this->requests, $this->openStatuses, $this->statusCounts, $this->statusOptions, $this->waitingCount, $this->decidableIds);
         $this->refreshCounts();
     }
 
-    /** Keep the header bell in step. */
+    /** Keep the header bell, or the CEO's Approval requests in the menu, in step. */
     private function refreshCounts(): void
     {
         unset($this->unreadCount, $this->notifications);
@@ -396,6 +552,6 @@ class Index extends Component
 
     public function render()
     {
-        return view('livewire.notifications.index');
+        return view('livewire.notifications.index')->title($this->seesApprovalsOnly() ? 'Approval Requests' : 'Notifications');
     }
 }

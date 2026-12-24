@@ -2,14 +2,16 @@
 
 namespace App\Livewire\LocalTransfers;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\LocalTransferFigures;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\TagsListRows;
-use App\Models\ApprovalRequest;
 use App\Models\LocalTransfer;
 use App\Models\LocalTransferWorker;
 use App\Models\Tag;
 use App\Models\Worker;
+use App\Support\Lists\LocalTransferList;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -22,36 +24,39 @@ use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
- * Local Transfer > All local transfers: moving workers from one CLAB contractor to another, in three tabs.
- * Contractors: each transfer, from one contractor to another. Workers: every worker in a transfer.
- * Activity: what has happened to transfers, newest first. Each transfer opens on its own page (Show), where
- * staff do the handover or cancel it. The module on one screen is Local Transfer > Dashboard.
+ * Local Transfer > All local transfers: moving workers from one CLAB contractor to another, one row per transfer.
+ * Tabs keep Normal and Outsource transfers apart, as on All VDRs. Each transfer opens on its own page (Show), where
+ * staff do the handover or cancel it. The gear menu exports the list in the queue, or lets each user pick and arrange
+ * its columns (LocalTransferList has the list's rules and columns). The module on one screen is Local Transfer > Dashboard.
+ *
+ * The Workers tab (every worker in a transfer) and the Activity tab (what has happened to transfers) are hidden for
+ * now: their queries and views (tabs/workers, tabs/activity) stay, to show again by adding them to TABS.
  */
 #[Layout('layouts.app')]
-#[Title('All local transfers')]
+#[Title('All Local Transfers')]
 class Index extends Component
 {
-    use LocalTransferFigures, SavesViews, TagsListRows, WithPagination;
+    use ArrangesColumns, ExportsList, LocalTransferFigures, SavesViews, TagsListRows, WithPagination;
 
-    public const TABS = ['contractors', 'workers', 'activity'];
+    /** The tabs that can be open: 'workers' and 'activity' are hidden for now. */
+    public const TABS = ['contractors'];
 
-    private const SORTABLE = [
-        'reference_no' => 'local_transfers.reference_no', 'from' => 'from_contractors.name', 'to' => 'to_contractors.name',
-        'workers_count' => 'local_transfers.workers_count', 'submitted_at' => 'local_transfers.submitted_at', 'completed_at' => 'local_transfers.completed_at',
-    ];
-
-    /** Filters on each tab, and the paginator each one resets. */
     /** Rows on a page of the Workers tab. */
     private const WORKERS_PER_PAGE = 15;
 
+    /** Filters on each tab, and the paginator each one resets. */
     private const FILTERS = [
-        'page' => ['search', 'status', 'tag', 'workerType', 'overdue', 'dueBack'],
+        'page' => ['search', 'status', 'tag', 'overdue', 'dueBack'],
         'workersPage' => ['workerSearch', 'workerStatus'],
         'activityPage' => ['activitySearch', 'event'],
     ];
 
     #[Url(except: 'contractors')]
     public string $tab = 'contractors';
+
+    /** The worker type tab: "all", or a Worker::TYPES key. */
+    #[Url(as: 'worker_type', except: 'all')]
+    public string $workerType = 'all';
 
     // ----- Contractors tab -----
 
@@ -60,9 +65,6 @@ class Index extends Component
 
     #[Url(except: '')]
     public string $status = '';
-
-    #[Url(as: 'worker_type', except: '')]
-    public string $workerType = '';
 
     #[Url(except: false)]
     public bool $overdue = false;
@@ -99,6 +101,10 @@ class Index extends Component
             $this->tab = 'contractors';
         }
 
+        if (! isset(Worker::TYPES[$this->workerType])) {
+            $this->workerType = 'all';
+        }
+
         if (session()->has('toast')) {
             Flux::toast(variant: 'success', text: session('toast'));
         }
@@ -106,6 +112,14 @@ class Index extends Component
 
     public function updated(string $property): void
     {
+        if ($property === 'workerType') {
+            if (! isset(Worker::TYPES[$this->workerType])) {
+                $this->workerType = 'all';
+            }
+
+            $this->resetPage();
+        }
+
         foreach (self::FILTERS as $pageName => $filters) {
             if (in_array($property, $filters, true)) {
                 $this->resetPage($pageName);
@@ -115,7 +129,7 @@ class Index extends Component
 
     public function sort(string $column): void
     {
-        if (! array_key_exists($column, self::SORTABLE)) {
+        if (! array_key_exists($column, LocalTransferList::SORTABLE)) {
             return;
         }
 
@@ -146,17 +160,28 @@ class Index extends Component
         }
     }
 
-    /** @return list<string> the Contractors tab's filters: saved views are on that tab only */
+    /** @return list<string> the worker type tab and the Contractors tab's filters: saved views are on that tab only */
     protected function savedViewFields(): array
     {
-        return self::FILTERS['page'];
+        return ['workerType', ...self::FILTERS['page']];
     }
 
-    /** How many transfers are in each stage (for the status filters). */
+    /** @return array<string, int> transfers of each worker type, and in all (the worker type tabs) */
+    #[Computed]
+    public function typeCounts(): array
+    {
+        $counts = LocalTransfer::query()->selectRaw('worker_type, count(*) as total')->groupBy('worker_type')->pluck('total', 'worker_type')->all();
+
+        return ['all' => array_sum($counts)] + $counts;
+    }
+
+    /** @return array<string, int> transfers in the worker type tab at each stage (for the status filter) */
     #[Computed]
     public function statusCounts(): array
     {
-        return LocalTransfer::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
+        return LocalTransfer::query()
+            ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->where('worker_type', $this->workerType))
+            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
     }
 
     // ----- Contractors tab -----
@@ -169,7 +194,7 @@ class Index extends Component
     /** Filters set in the Filters popover (for its badge). */
     public function advancedFilterCount(): int
     {
-        return count(array_filter([isset(Worker::TYPES[$this->workerType]), $this->overdue, $this->dueBack]));
+        return count(array_filter([$this->overdue, $this->dueBack]));
     }
 
     public function activeChips(): array
@@ -177,7 +202,6 @@ class Index extends Component
         return array_filter([
             'status' => isset(LocalTransfer::STAGES[$this->status]) ? 'Status: '.LocalTransfer::STAGES[$this->status]['label'] : null,
             'tag' => isset(Tag::COLORS[$this->tag]) ? 'Tag: '.Tag::COLORS[$this->tag] : null,
-            'workerType' => isset(Worker::TYPES[$this->workerType]) ? 'Worker type: '.Worker::TYPES[$this->workerType] : null,
             'overdue' => $this->overdue ? 'Open over '.LocalTransfer::OVERDUE_AFTER.' days' : null,
             'dueBack' => $this->dueBack ? 'Due back to CLAB' : null,
         ]);
@@ -186,7 +210,7 @@ class Index extends Component
     /** The callout's button: show only the transfers whose workers are due back to CLAB. */
     public function showDueBack(): void
     {
-        $this->reset(...self::FILTERS['page']);
+        $this->reset('workerType', ...self::FILTERS['page']);
         $this->dueBack = true;
         $this->tab = 'contractors';
         $this->resetPage();
@@ -203,33 +227,31 @@ class Index extends Component
         return $this->transfers;
     }
 
-    /** Every transfer the search and filters leave, in the list's order. */
+    /** Every transfer the worker type tab, search and filters leave, in the list's order. */
     protected function filteredRecords(): Builder
     {
-        $column = self::SORTABLE[$this->sortBy] ?? 'local_transfers.submitted_at';
-        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
-        $term = '%'.trim($this->search).'%';
+        return LocalTransferList::query($this->listFilters(), auth()->user())->with([...LocalTransferList::relations($this->shownColumns), 'workers']);
+    }
 
-        return LocalTransfer::query()
-            ->select('local_transfers.*')
-            // Joined only to search or sort by the contractors: counting every transfer is quicker without them.
-            ->when(trim($this->search) !== '' || str_contains($column, '_contractors.'), fn ($q) => $q
-                ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
-                ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id'))
-            ->with('fromContractor', 'toContractor', 'workers')
-            ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('local_transfers.reference_no', 'like', $term)
-                ->orWhere('from_contractors.name', 'like', $term)
-                ->orWhere('from_contractors.clab_id', 'like', $term)
-                ->orWhere('to_contractors.name', 'like', $term)
-                ->orWhere('to_contractors.clab_id', 'like', $term)))
-            ->when(isset(LocalTransfer::STAGES[$this->status]), fn ($q) => $q->where('local_transfers.status', $this->status))
-            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
-            ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->where('local_transfers.worker_type', $this->workerType))
-            ->when($this->overdue, fn ($q) => $q->open()->whereDate('local_transfers.submitted_at', '<', today()->subDays(LocalTransfer::OVERDUE_AFTER)))
-            ->when($this->dueBack, fn ($q) => $q->dueBackToClab())
-            ->orderBy($column, $direction)
-            ->orderByDesc('local_transfers.id');
+    // ----- Gear menu: Export and Edit columns -----
+
+    protected function listDefinition(): string
+    {
+        return LocalTransferList::class;
+    }
+
+    /** @return array{workerType: string, search: string, status: string, tag: string, overdue: bool, dueBack: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [
+            'workerType' => $this->workerType, 'search' => $this->search, 'status' => $this->status, 'tag' => $this->tag,
+            'overdue' => $this->overdue, 'dueBack' => $this->dueBack, 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection,
+        ];
+    }
+
+    protected function exportTab(): string
+    {
+        return isset(Worker::TYPES[$this->workerType]) ? Worker::TYPES[$this->workerType].' tab' : 'All tab';
     }
 
     // ----- Workers tab -----
@@ -246,7 +268,7 @@ class Index extends Component
             ->select('local_transfer_worker.*')
             ->join('workers', 'workers.id', '=', 'local_transfer_worker.worker_id')
             ->join('local_transfers', 'local_transfers.id', '=', 'local_transfer_worker.local_transfer_id')
-            ->with('worker', 'transfer.fromContractor', 'transfer.toContractor')
+            ->with('worker', 'transfer.fromContractor', 'transfer.toContractor', 'transfer.approvalRequest.steps')
             ->when($search !== '', fn ($q) => $q
                 ->join('contractors as from_contractors', 'from_contractors.id', '=', 'local_transfers.from_contractor_id')
                 ->join('contractors as to_contractors', 'to_contractors.id', '=', 'local_transfers.to_contractor_id')
@@ -288,32 +310,23 @@ class Index extends Component
         $onPage = (clone $rows)->orderByDesc('day')->orderByDesc('time')->orderByDesc('step')->orderBy('transfer_id')
             ->forPage($page, 20)->get();
 
-        $transfers = LocalTransfer::with('requestedBy', 'fromContractor', 'toContractor', 'approvalRequest.requester', 'approvalRequest.decider')
+        $transfers = LocalTransfer::with('requestedBy', 'fromContractor', 'toContractor', 'approvalRequests.steps', 'doneMarks')
             ->findMany($onPage->pluck('transfer_id'))->keyBy('id');
-        $events = $onPage->map(fn (object $row) => collect($transfers[$row->transfer_id]->activity())->firstWhere('type', $row->type));
+        // One kind of event can happen more than once (returned, sent again): the one at that time
+        $events = $onPage->map(function (object $row) use ($transfers): array {
+            $same = collect($transfers[$row->transfer_id]->activity())->where('type', $row->type);
+
+            return $same->first(fn (array $event) => $event['at']->format('Y-m-d H:i:s') === "{$row->day} {$row->time}") ?? $same->first();
+        });
 
         return new LengthAwarePaginator($events, $rows->count(), 20, $page, ['pageName' => 'activityPage']);
     }
 
-    /** How many events of each kind (for the event filter): every transfer was requested once. */
+    /** @return array<string, int> how many events of each kind (for the event filter) */
     #[Computed]
     public function eventCounts(): array
     {
-        $decisions = ApprovalRequest::where('subject_type', 'local_transfer')->whereIn('status', ['approved', 'rejected'])
-            ->whereHasMorph('subject', [LocalTransfer::class])
-            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
-
-        $hou = LocalTransfer::whereNotNull('hou_outcome')->selectRaw('hou_outcome, count(*) as total')->groupBy('hou_outcome')->pluck('total', 'hou_outcome');
-
-        return [
-            'requested' => array_sum($this->statusCounts),
-            'verified' => $hou['verified'] ?? 0,
-            'approved' => $decisions['approved'] ?? 0,
-            'rejected' => ($decisions['rejected'] ?? 0) + ($hou['rejected'] ?? 0),
-            'contract' => LocalTransfer::whereNotNull('contract_generated_at')->count(),
-            'transferred' => $this->statusCounts['completed'] ?? 0,
-            'cancelled' => $this->statusCounts['cancelled'] ?? 0,
-        ];
+        return DB::query()->fromSub(LocalTransfer::eventRows(), 'events')->selectRaw('type, count(*) as total')->groupBy('type')->pluck('total', 'type')->all();
     }
 
     public function render()

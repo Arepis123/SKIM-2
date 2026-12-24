@@ -2,17 +2,23 @@
 
 namespace App\Livewire\Vdr\Batches;
 
+use App\Livewire\Concerns\ChangesPaymentAdvices;
 use App\Livewire\Concerns\KeepsVdrDocuments;
 use App\Livewire\Concerns\KeepsVdrLog;
+use App\Livewire\Concerns\ListsVdrBatchWorkers;
 use App\Livewire\Concerns\MarksDone;
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\ApprovalFlow;
+use App\Models\ApprovalRequest;
 use App\Models\VdrBatch;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
 use App\Support\OutsourceContract;
+use App\Support\StatusLists;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
@@ -22,19 +28,20 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
- * Batch details: the workorder's quota as it stood at this batch, the workers, the approval chain, the
- * batch's documents, the tracking log and the batch's details. While the batch is a draft, staff can add workers (within the quota,
- * on AddWorkers) or take them out, which gives the place back, then send it for approval. In approval, the staff member
- * whose step is waiting does it here, or returns the batch to Operation. The CEO's step is in Notifications.
+ * Batch details: the workorder's quota as it stood at this batch, the workers, the approval, the batch's documents, the
+ * tracking log and the batch's details. While the batch is a draft, staff can add workers (within the quota, on
+ * AddWorkers) or take them out, which gives the place back. Those on the status lists then tick Received, and Processed,
+ * which sends it for approval; until it is processed they can send it back to draft. It is approved in Notifications,
+ * step by step; meanwhile whoever ticked Processed can take it back to draft here.
  * Once approved, staff record each stage (VdrBatch::NEXT_ACTIONS): arrival and handover here, and FWCMS, the Calling
  * Visa and PLKS, with an entry for every worker, on RecordStage; an outsource batch's contract comes before its
  * handover. Until the workers arrive, they can close the batch. Its letters print from here too.
  */
 #[Layout('layouts.app')]
-#[Title('Batch details')]
+#[Title('Batch Details')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use KeepsVdrDocuments, KeepsVdrLog, MarksDone;
+    use ChangesPaymentAdvices, KeepsVdrDocuments, KeepsVdrLog, ListsVdrBatchWorkers, MarksDone;
 
     public const TABS = ['workers', 'approval', 'documents', 'log', 'details'];
 
@@ -46,9 +53,8 @@ class Show extends Component implements ViewOnlyInModule
     /** The worker to take out of the draft. */
     public ?int $removingId = null;
 
-    public string $stepComment = '';
-
-    public string $returnReason = '';
+    /** What must be put right in a received batch sent back to its draft. */
+    public string $sendBackReason = '';
 
     /** The date of the stage being recorded: arrived, handed over, rejected or closed, or the contract's start. */
     public string $actionDate = '';
@@ -69,12 +75,12 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyActions(): array
     {
-        return ['downloadDocument'];
+        return ['downloadDocument', 'sortWorkers', 'exportWorkers'];
     }
 
     public function viewOnlyProperties(): array
     {
-        return ['tab'];
+        return ['tab', 'workerSearch'];
     }
 
     public function mount(VdrBatch $batch): void
@@ -105,6 +111,12 @@ class Show extends Component implements ViewOnlyInModule
         return $this->batch;
     }
 
+    /** A payment advice issued to the contractor before there was a batch is for this one (ChangesPaymentAdvices). */
+    public function useAdvice(int $id): void
+    {
+        $this->useAdviceFor($this->batch, $id);
+    }
+
     // ----- Draft: workers -----
 
     public function confirmRemove(int $workerId): void
@@ -130,72 +142,95 @@ class Show extends Component implements ViewOnlyInModule
         $this->reset('removingId');
     }
 
-    // ----- Approval chain -----
+    // ----- Received and Processed -----
 
-    public function startSend(): void
+    /** Those who can tick the status waiting now, by name (StatusLists). */
+    #[Computed]
+    public function tickers(): SupportCollection
     {
-        abort_if((bool) $this->batch->sendProblem(), 400);
-        Flux::modal('batch-send')->show();
+        $next = $this->batch->nextTick();
+
+        return $next ? StatusLists::members("vdr.{$next['tick']}")->pluck('name') : collect();
     }
 
-    public function sendForApproval(): void
+    /** The approval steps the batch goes through once processed, as set up now: "Verified by Finance (Chong Mei Ling)". */
+    #[Computed]
+    public function stepsAhead(): SupportCollection
     {
-        $this->batch->sendForApproval(auth()->user());
-
-        Flux::modal('batch-send')->close();
-        Flux::toast(variant: 'success', text: "Batch {$this->batch->batch_no} sent for approval. Operation have been notified.");
-        $this->batch->refresh();
+        return ApprovalFlow::with('steps.approver')->firstWhere('type', 'vdr_batch')?->steps
+            ->map(fn ($step) => $step->name.($step->approver ? " ({$step->approver->name})" : ''))->toBase() ?? collect();
     }
 
-    public function startStep(): void
+    /** Asks first, before the status waiting now is ticked. */
+    public function startTick(): void
     {
-        abort_unless($this->batch->canActOnStep(auth()->user()), 403);
-        $this->reset('stepComment');
+        abort_unless($this->batch->canTick(auth()->user()), 403);
+        abort_if((bool) $this->batch->tickProblem(), 400);
+        Flux::modal('batch-tick')->show();
+    }
+
+    public function markReceived(): void
+    {
+        $this->ticked($this->batch->markReceived(auth()->user()), "Batch {$this->batch->batch_no} received.",
+            fn () => $this->tickers->isEmpty() ? '' : ' Next: '.$this->tickers->join(', ', ' or ').' to mark it as processed.');
+    }
+
+    /** Processed: whoever ticks it is the person in charge, and it is sent for approval in their name. */
+    public function markProcessed(): void
+    {
+        $this->ticked($this->batch->markProcessed(auth()->user()), "Batch {$this->batch->batch_no} processed and sent for approval.",
+            fn () => " Next: {$this->batch->approvalRequest->sentToLabel()}.");
+    }
+
+    public function startSendBack(): void
+    {
+        abort_unless($this->batch->canSendBack(auth()->user()), 403);
+        $this->reset('sendBackReason');
         $this->resetValidation();
-        Flux::modal('batch-step')->show();
+        Flux::modal('batch-send-back')->show();
     }
 
-    public function completeStep(): void
+    /** A received batch with something to put right goes back to its draft, before it is processed. */
+    public function sendBack(): void
     {
-        abort_unless($this->batch->canActOnStep(auth()->user()), 403);
-        $this->validate(['stepComment' => ['nullable', 'string', 'max:500']], [], ['stepComment' => 'comment']);
+        $this->validate(['sendBackReason' => ['required', 'string', 'max:500']], [
+            'sendBackReason.required' => 'Give the reason, so Operation know what to put right.',
+        ], ['sendBackReason' => 'reason']);
 
-        $done = VdrBatch::APPROVAL_STEPS[$this->batch->approval_step]['label'];
-        $this->batch->completeStep(auth()->user(), $this->stepComment);
-        $next = VdrBatch::APPROVAL_STEPS[$this->batch->approval_step];
+        $this->ticked($this->batch->sendBack(auth()->user(), $this->sendBackReason), "Batch {$this->batch->batch_no} sent back to draft.");
+        $this->reset('sendBackReason');
+    }
 
-        Flux::modal('batch-step')->close();
-        Flux::toast(variant: 'success', text: $this->batch->approval_step === 'ceo_approved'
-            ? "{$done}. Sent to the CEO for approval."
-            : "{$done}. Next: {$next['holder']}, who have been notified.");
-        $this->reset('stepComment');
+    // ----- In approval -----
+
+    public function startTakeBack(): void
+    {
+        abort_unless((bool) $this->batch->approvalRequest?->canBeTakenBackBy(auth()->user()), 403);
+        Flux::modal('batch-take-back')->show();
+    }
+
+    /** Whoever ticked Processed (or a Super Admin) takes it back before it is decided: a draft, to change and tick again. */
+    public function takeBack(): void
+    {
+        $request = $this->batch->approvalRequest;
+        abort_unless($request !== null, 403);
+        $this->ticked($request->takeBack(auth()->user()), "Batch {$this->batch->batch_no} taken back. It is a draft now: put it right, then tick Received and Processed again.");
+    }
+
+    /** Closes the question asked and says it is done, with what is $next, or $why it wasn't: someone else was first. */
+    private function ticked(?string $why, string $done, ?callable $next = null): void
+    {
+        foreach (['batch-tick', 'batch-send-back', 'batch-take-back'] as $modal) {
+            Flux::modal($modal)->close();
+        }
         $this->batch->refresh();
+        unset($this->tickers);
+        $why === null
+            ? Flux::toast(variant: 'success', text: $done.($next ? $next() : ''))
+            : Flux::toast(variant: 'warning', text: $why);
     }
 
-    public function startReturn(): void
-    {
-        abort_unless($this->batch->canActOnStep(auth()->user()), 403);
-        $this->reset('returnReason');
-        $this->resetValidation();
-        Flux::modal('batch-return')->show();
-    }
-
-    public function returnToOperation(): void
-    {
-        abort_unless($this->batch->canActOnStep(auth()->user()), 403);
-        $this->validate(['returnReason' => ['required', 'string', 'max:500']], [
-            'returnReason.required' => 'Give the reason, so Operation know what to put right.',
-        ], ['returnReason' => 'reason']);
-
-        $this->batch->returnToOperation(auth()->user(), $this->returnReason);
-
-        Flux::modal('batch-return')->close();
-        Flux::toast(variant: 'success', text: "Batch {$this->batch->batch_no} returned to Operation as a draft.");
-        $this->reset('returnReason');
-        $this->batch->refresh();
-    }
-
-    // ----- After the CEO's approval -----
+    // ----- Once approved -----
 
     /** CLAB quotas the batch can be submitted to FWCMS under: with none, the page says so before FWCMS is opened. */
     #[Computed]
@@ -322,7 +357,9 @@ class Show extends Component implements ViewOnlyInModule
 
     public function render()
     {
-        $this->batch->load('workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'clabQuota', 'approvalSteps', 'logs', 'documents', 'approvalRequest.requester', 'approvalRequest.decider', 'doneMarks');
+        $this->batch->load(['workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'clabQuota', 'logs', 'documents', 'doneMarks',
+            'approvalRequests.requester', ...array_map(fn (string $relation) => "approvalRequests.{$relation}", ApprovalRequest::WITH_APPROVERS)]);
+        $this->batch->setRelation('approvalRequest', $this->batch->approvalRequests->last());
 
         return view('livewire.vdr.batches.show', [
             'removing' => $this->removingId ? $this->batch->workers->firstWhere('id', $this->removingId) : null,

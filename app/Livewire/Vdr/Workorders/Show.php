@@ -21,7 +21,7 @@ use Livewire\Component;
  * batches from here.
  */
 #[Layout('layouts.app')]
-#[Title('Workorder details')]
+#[Title('Workorder Details')]
 class Show extends Component implements ViewOnlyInModule
 {
     use KeepsVdrDocuments;
@@ -102,7 +102,7 @@ class Show extends Component implements ViewOnlyInModule
     {
         $this->workorder->load([
             'contractor', 'quota', 'act446Quota', 'logs', 'documents',
-            'batches' => fn ($q) => $q->withCount(['workers', 'workers as own_count' => fn ($q) => $q->where('biodata_type', 'own'), 'workers as ptm_count' => fn ($q) => $q->where('is_ptm', true)]),
+            'batches' => fn ($q) => $q->with('approvalRequest.steps')->withCount(['workers', 'workers as own_count' => fn ($q) => $q->where('biodata_type', 'own'), 'workers as ptm_count' => fn ($q) => $q->where('is_ptm', true)]),
         ])->loadCount('workers');
 
         return view('livewire.vdr.workorders.show');

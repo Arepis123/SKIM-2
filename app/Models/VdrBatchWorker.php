@@ -43,7 +43,8 @@ class VdrBatchWorker extends Model
 
     /**
      * What the worker brings into Labour at handover: their biodata as the recruitment system supplied it, and their
-     * VDR application (quota approval, FWCMS reference, Calling Visa). Needs biodata and batch.
+     * VDR application (quota approval, FWCMS reference, Calling Visa). Needs biodata and batch. Their trade comes
+     * separately (labourTrades): a worker's trades are kept on their own rows.
      *
      * @return array<string, mixed>
      */
@@ -64,7 +65,6 @@ class VdrBatchWorker extends Model
             'next_of_kin_name' => $biodata?->next_of_kin_name,
             'next_of_kin_relationship' => $biodata?->next_of_kin_relationship,
             'salary' => $biodata?->salary,
-            'work_trade' => $biodata?->trade,
             'recruiter_id' => $this->recruiter_id,
             'biodata_type' => $this->biodata_type,
             'source_country' => $this->batch->country,
@@ -75,6 +75,16 @@ class VdrBatchWorker extends Model
             'cv_fee_paid_at' => $this->cv_fee_paid_at,
             'entered_at' => $this->entry_date,
         ];
+    }
+
+    /**
+     * The trade the worker brings into Labour at handover: the one on their biodata (a candidate has one), if any.
+     *
+     * @return list<string>
+     */
+    public function labourTrades(): array
+    {
+        return array_filter([$this->biodata?->trade]);
     }
 
     public function biodataTypeLabel(): string

@@ -15,7 +15,7 @@ use Livewire\Component;
  * All contractors (or the contractor), already filtered.
  */
 #[Layout('layouts.app')]
-#[Title('Contractor dashboard')]
+#[Title('Contractor Dashboard')]
 class Dashboard extends Component
 {
     /** @return array<string, int> contractors by status */

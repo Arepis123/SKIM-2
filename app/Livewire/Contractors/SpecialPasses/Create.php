@@ -12,7 +12,7 @@ use Livewire\Component;
 
 /** New special pass application for one or more of a contractor's workers. */
 #[Layout('layouts.app')]
-#[Title('New special pass application')]
+#[Title('New Special Pass Application')]
 class Create extends Component
 {
     public Contractor $contractor;
@@ -88,8 +88,8 @@ class Create extends Component
             ])->linkToRenewals(auth()->user()->name);
         }
 
-        ApprovalRequest::submit($application, auth()->user());
-        session()->flash('toast', "Special pass application {$application->fresh()->reference_no} sent to the CEO for approval.");
+        $request = ApprovalRequest::send($application, auth()->user());
+        session()->flash('toast', "Special pass application {$application->fresh()->reference_no} sent for approval: {$request->sentToLabel()}.");
 
         return $this->redirect(route('contractors.show', [$this->contractor, 'tab' => 'special-pass']), navigate: true);
     }

@@ -1,6 +1,7 @@
-{{-- Tracking log (KeepsVdrLog, KeepsRenewalLog): what happened, and notes to follow up. Needs $logs (newest first) and $what ("workorder", "batch" or "renewal").
+{{-- Tracking log (KeepsVdrLog, KeepsRenewalLog, KeepsLocalTransferLog): what happened, and notes to follow up. Needs $logs (newest first)
+     and $what ("workorder", "batch", "renewal" or "transfer"). $module: whose edit right adds notes (default VDR, or Renewal for a renewal).
      $locked: marked as done (CanBeMarkedDone), so no more notes; nor for those with the module view only (Super Admin > Users). --}}
-@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', $what === 'renewal' ? 'renewal' : 'vdr'); @endphp
+@php $locked = ($locked ?? false) || ! auth()->user()->can('edit-module', $module ?? ($what === 'renewal' ? 'renewal' : 'vdr')); @endphp
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
@@ -25,8 +26,9 @@
 
         <flux:table.rows>
             @forelse ($logs as $log)
-                <flux:table.row :key="'log-'.$log->id" class="hover-row">
-                    <flux:table.cell class="tabular">{{ $log->logged_at->format('d M Y, g:i a') }}</flux:table.cell>
+                {{-- A transfer's steps are shown in its log unsaved (LocalTransfer::trackingLog), some by their date alone --}}
+                <flux:table.row :key="$log->exists ? 'log-'.$log->id : 'step-'.$loop->index" class="hover-row">
+                    <flux:table.cell class="tabular">{{ $log->logged_at->format(($log->timed ?? true) ? 'd M Y, g:i a' : 'd M Y') }}</flux:table.cell>
                     <flux:table.cell>{{ $log->attend_by }}</flux:table.cell>
                     <flux:table.cell class="cell-wrap">
                         @if ($log->isOpen())

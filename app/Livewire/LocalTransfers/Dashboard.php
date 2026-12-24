@@ -3,7 +3,9 @@
 namespace App\Livewire\LocalTransfers;
 
 use App\Livewire\Concerns\LocalTransferFigures;
+use App\Models\Contractor;
 use App\Models\LocalTransfer;
+use App\Models\Worker;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Computed;
@@ -12,12 +14,12 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * Local Transfer > Dashboard: the module on one screen. The key figures, workers moved each month, the
- * contractors receiving the most and the outsource transfers due back to CLAB soonest. Each links to
- * All local transfers (or the transfer), already filtered.
+ * Local Transfer > Dashboard: the module on one screen. The key figures, workers moved each month, the workers
+ * held by CLAB and the outsource transfers due back to CLAB soonest. Each links to All local transfers (or the
+ * transfer), or for the workers held by CLAB to Labour > Workers, already filtered.
  */
 #[Layout('layouts.app')]
-#[Title('Local transfer dashboard')]
+#[Title('Local Transfer Dashboard')]
 class Dashboard extends Component
 {
     use LocalTransferFigures;
@@ -45,21 +47,28 @@ class Dashboard extends Component
         return array_values($months);
     }
 
-    /** @return list<array{label: string, count: int, url: string}> contractors that received the most workers, the last 12 months */
+    /**
+     * Active workers CLAB holds now (returned to CLAB, waiting for a new contractor), by worker type. Each row opens
+     * Labour > Workers with the same filters, for those who open Labour.
+     *
+     * @return list<array{label: string, count: int, url: ?string}>
+     */
     #[Computed]
-    public function topReceivers(): array
+    public function heldByClab(): array
     {
-        return LocalTransfer::where('local_transfers.status', 'completed')
-            ->where('local_transfers.completed_at', '>=', today()->startOfMonth()->subMonths(11))
-            ->join('contractors', 'contractors.id', '=', 'local_transfers.to_contractor_id')
-            ->selectRaw('contractors.name, sum(local_transfers.workers_count) as total')
-            ->groupBy('contractors.id', 'contractors.name')
-            ->orderByDesc('total')->orderBy('contractors.name')->limit(6)->get()
-            ->map(fn (LocalTransfer $row): array => [
-                'label' => $row->name,
-                'count' => (int) $row->total,
-                'url' => route('local-transfers.index', ['search' => $row->name]),
-            ])->all();
+        $counts = Worker::query()
+            ->join('contractors', 'contractors.id', '=', 'workers.contractor_id')
+            ->where('contractors.clab_id', Contractor::CLAB_ID)
+            ->where('workers.status', 'active')
+            ->selectRaw('workers.type, count(*) as total')->groupBy('workers.type')
+            ->pluck('total', 'type');
+        $opensLabour = auth()->user()->can('module', 'labour');
+
+        return collect(Worker::TYPES)->map(fn (string $label, string $type): array => [
+            'label' => $label,
+            'count' => (int) ($counts[$type] ?? 0),
+            'url' => $opensLabour ? route('labour.workers', ['clab' => 1, 'status' => 'active', 'type' => $type]) : null,
+        ])->values()->all();
     }
 
     /** @return Collection<int, LocalTransfer> the outsource transfers due back to CLAB soonest (overdue first) */

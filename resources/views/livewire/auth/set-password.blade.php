@@ -2,7 +2,7 @@
 <div>
     <div class="auth-title">
         <img src="{{ asset('images/clab-icon.png') }}" alt="CLAB" class="auth-icon">
-        <flux:heading size="xl" level="1">Set your password</flux:heading>
+        <flux:heading size="xl" level="1">Set Your Password</flux:heading>
         <flux:text>For {{ $email ?: 'your SKIM account' }}</flux:text>
     </div>
 

@@ -22,7 +22,7 @@ use Livewire\Component;
  * ?contractor=ID to start from a contractor.
  */
 #[Layout('layouts.app')]
-#[Title('New workorder')]
+#[Title('New Workorder')]
 class Create extends Component
 {
     use SearchesContractors;

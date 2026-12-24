@@ -1,7 +1,7 @@
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],
-        ['label' => 'All contractors', 'href' => route('contractors.index')],
+        ['label' => 'All Contractors', 'href' => route('contractors.index')],
     ]" />
 
     <div class="list-header">
@@ -102,43 +102,44 @@
         <flux:table :paginate="$this->contractors" bleed>
             <flux:table.columns>
                 <flux:table.column sticky class="sticky-col" :sortable="true" :sorted="$sortBy === 'clab_id'" :direction="$sortDirection" wire:click="sort('clab_id')">CLAB ID</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'name'" :direction="$sortDirection" wire:click="sort('name')">Company</flux:table.column>
-                <flux:table.column>SSM No.</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'state'" :direction="$sortDirection" wire:click="sort('state')">HQ location</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'pic_name'" :direction="$sortDirection" wire:click="sort('pic_name')">Person in charge</flux:table.column>
-                <flux:table.column>Phone</flux:table.column>
-                <flux:table.column align="end" :sortable="true" :sorted="$sortBy === 'workers'" :direction="$sortDirection" wire:click="sort('workers')">Workers</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'status'" :direction="$sortDirection" wire:click="sort('status')">Status</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'registered_at'" :direction="$sortDirection" wire:click="sort('registered_at')">Registered</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'cidb_grade'" :direction="$sortDirection" wire:click="sort('cidb_grade')">CIDB grade</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'cidb_expires_at'" :direction="$sortDirection" wire:click="sort('cidb_expires_at')">CIDB expiry</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'membership_status'" :direction="$sortDirection" wire:click="sort('membership_status')">Membership</flux:table.column>
-                <flux:table.column :sortable="true" :sorted="$sortBy === 'membership_expires_at'" :direction="$sortDirection" wire:click="sort('membership_expires_at')">Membership expiry</flux:table.column>
-                <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
+                {{-- After CLAB ID, the columns each user picked, in their order (Edit columns, in the gear menu) --}}
+                <x-list-headings :list="\App\Support\Lists\ContractorList::class" :columns="$this->shownColumns" :$sortBy :$sortDirection />
             </flux:table.columns>
 
             <flux:table.rows>
                 @forelse ($this->contractors as $contractor)
                     <flux:table.row :key="$contractor->id" class="hover-row">
                         <flux:table.cell sticky class="sticky-col">{{ $contractor->clab_id }}</flux:table.cell>
-                        <flux:table.cell variant="strong"><flux:link :href="route('contractors.show', $contractor)" variant="ghost" wire:navigate>{{ $contractor->name }}</flux:link></flux:table.cell>
-                        <flux:table.cell>{{ $contractor->ssm_no }}</flux:table.cell>
-                        <flux:table.cell>{{ $contractor->hqLocation() }}</flux:table.cell>
-                        <flux:table.cell>{{ $contractor->pic_name }}</flux:table.cell>
-                        <flux:table.cell>{{ $contractor->phone }}</flux:table.cell>
-                        <flux:table.cell align="end">{{ number_format($contractor->workers) }}</flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" :color="$contractor->statusColor()" inset="top bottom">{{ $contractor->statusLabel() }}</flux:badge>
-                        </flux:table.cell>
-                        <flux:table.cell>{{ $contractor->registered_at->format('d M Y') }}</flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" color="zinc" inset="top bottom">{{ $contractor->cidb_grade }}</flux:badge>
-                        </flux:table.cell>
-                        <flux:table.cell><x-expiry-date :date="$contractor->cidb_expires_at" /></flux:table.cell>
-                        <flux:table.cell>
-                            <flux:badge size="sm" :color="$contractor->membershipColor()" inset="top bottom">{{ $contractor->membershipLabel() }}</flux:badge>
-                        </flux:table.cell>
-                        <flux:table.cell><x-expiry-date :date="$contractor->membership_expires_at" :prefix="$contractor->membership_status !== 'expired'" /></flux:table.cell>
+                        @foreach ($this->shownColumns as $column)
+                            @switch ($column)
+                                @case ('name')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}" variant="strong"><flux:link :href="route('contractors.show', $contractor)" variant="ghost" wire:navigate>{{ $contractor->name }}</flux:link></flux:table.cell>
+                                    @break
+                                @case ('status')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}">
+                                        <flux:badge size="sm" :color="$contractor->statusColor()" inset="top bottom">{{ $contractor->statusLabel() }}</flux:badge>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('cidb_grade')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}">
+                                        <flux:badge size="sm" color="zinc" inset="top bottom">{{ $contractor->cidb_grade }}</flux:badge>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('cidb_expires_at')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}"><x-expiry-date :date="$contractor->cidb_expires_at" /></flux:table.cell>
+                                    @break
+                                @case ('membership_status')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}">
+                                        <flux:badge size="sm" :color="$contractor->membershipColor()" inset="top bottom">{{ $contractor->membershipLabel() }}</flux:badge>
+                                    </flux:table.cell>
+                                    @break
+                                @case ('membership_expires_at')
+                                    <flux:table.cell wire:key="{{ $contractor->id }}-{{ $column }}"><x-expiry-date :date="$contractor->membership_expires_at" :prefix="$contractor->membership_status !== 'expired'" /></flux:table.cell>
+                                    @break
+                                @default
+                                    <x-list-cell :list="\App\Support\Lists\ContractorList::class" :record="$contractor" :$column />
+                            @endswitch
+                        @endforeach
                         <flux:table.cell sticky align="end" class="sticky-col">
                             <flux:dropdown position="bottom" align="end">
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $contractor->name }}" />
@@ -154,7 +155,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="14">
+                        <flux:table.cell :colspan="count($this->shownColumns) + 2">
                             <div class="table-empty">
                                 <flux:heading>No contractors found</flux:heading>
                                 <flux:text>Try a different search or clear the filters.</flux:text>
@@ -168,4 +169,5 @@
     </flux:card>
 
     <x-save-view-modal example="Selangor G7 expiring" />
+    <x-arrange-columns-modal :list="\App\Support\Lists\ContractorList::class" :order="$arranging" />
 </div>

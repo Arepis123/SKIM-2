@@ -295,12 +295,12 @@ class ReportTest extends TestCase
 
         $page = Livewire::actingAs($staff)->test(Index::class, ['report' => 'worker-headcount'])->set('filters.group', 'nationality');
         $this->exported($page);
-        $this->assertSame('Worker headcount (LB01): 2 rows (CSV)', ActivityLog::where('action', 'exported')->latest('id')->value('description'));
+        $this->assertSame('Worker headcount (LB01): 2 rows (CSV), Active workers, as of '.today()->format('d M Y').', by nationality', ActivityLog::where('action', 'exported')->latest('id')->value('description'));
 
         $this->actingAs($staff)->get($page->instance()->printUrl())->assertOk()
             ->assertSeeInOrder(['Worker headcount', 'Data shown for', 'by nationality', 'No.', 'Nationality', 'Normal', '1', 'Bangladesh', '2', 'Nepal', 'Report code', 'LB01'])
             ->assertDontSee('Mega Bina Sdn. Bhd.');
-        $this->assertSame('Worker headcount (LB01): 2 rows (printed)', ActivityLog::where('action', 'exported')->latest('id')->value('description'));
+        $this->assertSame('Worker headcount (LB01): 2 rows (printed), Active workers, as of '.today()->format('d M Y').', by nationality', ActivityLog::where('action', 'exported')->latest('id')->value('description'));
 
         $this->get(route('reports.print', ['report' => 'worker-headcount', 'filters' => ['group' => 'nonsense']]))->assertOk()
             ->assertSee('by contractor')->assertSee('Mega Bina Sdn. Bhd.');

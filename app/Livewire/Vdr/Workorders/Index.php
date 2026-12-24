@@ -2,6 +2,8 @@
 
 namespace App\Livewire\Vdr\Workorders;
 
+use App\Livewire\Concerns\ArrangesColumns;
+use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\TagsListRows;
 use App\Livewire\Concerns\VdrFigures;
@@ -9,9 +11,11 @@ use App\Models\Tag;
 use App\Models\VdrBatch;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
+use App\Support\Lists\VdrList;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
@@ -21,23 +25,16 @@ use Livewire\WithPagination;
 
 /**
  * VDR > All VDRs: every workorder, each contractor's file for bringing in new foreign workers, with how much of its quota
- * is used. A workorder opens on its own page (Show), with its batches. Staff with a step of the approval chain
- * see the batches waiting for them first. Tabs keep Normal and Outsource workorders apart, as the legacy system's
- * separate modules did.
+ * is used. A workorder opens on its own page (Show), with its batches. Those who tick
+ * Received or Processed see the batches waiting for it first, and approvers those waiting for their decision. Tabs keep Normal and Outsource workorders apart, as the legacy system's
+ * separate modules did. The gear menu exports the list in the queue, or lets each user pick and arrange its columns
+ * (VdrList has the list's rules and columns).
  */
 #[Layout('layouts.app')]
 #[Title('All VDRs')]
 class Index extends Component
 {
-    use SavesViews;
-    use TagsListRows;
-    use VdrFigures;
-    use WithPagination;
-
-    private const SORTABLE = [
-        'workorder_no' => 'vdr_workorders.id', 'contractor' => 'contractors.name',
-        'submitted_at' => 'vdr_workorders.submitted_at', 'expires_at' => 'vdr_quotas.expires_at',
-    ];
+    use ArrangesColumns, ExportsList, SavesViews, TagsListRows, VdrFigures, WithPagination;
 
     private const FILTERS = ['search', 'quota', 'stage', 'tag', 'waiting', 'dueBack'];
 
@@ -56,7 +53,7 @@ class Index extends Component
     #[Url(except: '')]
     public string $stage = '';
 
-    /** Workorders with a batch waiting for the current user's step. */
+    /** Workorders with a batch waiting for a status the current user ticks: Received or Processed. */
     #[Url(except: false)]
     public bool $waiting = false;
 
@@ -94,7 +91,7 @@ class Index extends Component
 
     public function sort(string $column): void
     {
-        if (! array_key_exists($column, self::SORTABLE)) {
+        if (! array_key_exists($column, VdrList::SORTABLE)) {
             return;
         }
 
@@ -118,6 +115,26 @@ class Index extends Component
     protected function savedViewFields(): array
     {
         return ['workerType', ...self::FILTERS];
+    }
+
+    public function removeFilter(string $filter): void
+    {
+        if (in_array($filter, self::FILTERS, true)) {
+            $this->reset($filter);
+            $this->resetPage();
+        }
+    }
+
+    /** Chips shown under the filter bar: filter => label. */
+    public function activeChips(): array
+    {
+        return array_filter([
+            'stage' => isset(VdrBatch::STAGES[$this->stage]) ? 'Batch: '.VdrBatch::STAGES[$this->stage]['label'] : null,
+            'tag' => isset(Tag::COLORS[$this->tag]) ? 'Tag: '.Tag::COLORS[$this->tag] : null,
+            'quota' => isset(VdrWorkorder::QUOTA_STATES[$this->quota]) ? 'Quota: '.VdrWorkorder::QUOTA_STATES[$this->quota] : null,
+            'waiting' => $this->waiting ? 'Waiting for you' : null,
+            'dueBack' => $this->dueBack ? 'Due back to CLAB' : null,
+        ]);
     }
 
     /** Filters set in the Filters popover (for its badge). */
@@ -154,11 +171,26 @@ class Index extends Component
         return VdrBatch::dueBackToClab()->orderBy('contract_ends_at')->get(['id', 'batch_no', 'contract_ends_at']);
     }
 
-    /** Batches whose waiting step is the current user's, longest waiting first. */
+    /**
+     * Batches waiting for a status the current user ticks, by the stage they are at (VdrBatch::TICKS), longest waiting first.
+     *
+     * @return Collection<string, Collection<int, VdrBatch>>
+     */
     #[Computed]
-    public function waitingForMe()
+    public function waitingForMe(): Collection
     {
-        return VdrBatch::waitingFor(auth()->user())->with('workorder.contractor')->orderBy('updated_at')->get();
+        return VdrBatch::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'batch_no', 'status'])->groupBy('status')->toBase();
+    }
+
+    /**
+     * Batches in approval at a step the current user decides, in Notifications, longest waiting first.
+     *
+     * @return Collection<int, VdrBatch>
+     */
+    #[Computed]
+    public function waitingForDecision(): Collection
+    {
+        return VdrBatch::waitingForDecisionBy(auth()->user())->orderBy('processed_at')->get(['id', 'batch_no'])->toBase();
     }
 
     #[Computed]
@@ -175,29 +207,25 @@ class Index extends Component
     /** Every workorder the tab, search and filters leave, in the list's order. */
     protected function filteredRecords(): Builder
     {
-        $column = self::SORTABLE[$this->sortBy] ?? 'vdr_workorders.submitted_at';
-        $direction = $this->sortDirection === 'asc' ? 'asc' : 'desc';
-        $term = '%'.trim($this->search).'%';
+        return VdrList::query($this->listFilters(), auth()->user())->with(VdrList::relations($this->shownColumns))->withCount('workers', 'batches');
+    }
 
-        return VdrWorkorder::query()
-            ->select('vdr_workorders.*')
-            ->join('contractors', 'contractors.id', '=', 'vdr_workorders.contractor_id')
-            ->leftJoin('vdr_quotas', fn ($join) => $join->on('vdr_quotas.vdr_workorder_id', '=', 'vdr_workorders.id')->where('vdr_quotas.kind', 'client'))
-            ->with('contractor', 'quota', 'act446Quota', 'latestBatch')
-            ->withCount('workers', 'batches')
-            ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->where('vdr_workorders.worker_type', $this->workerType))
-            ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
-                ->where('vdr_workorders.workorder_no', 'like', $term)
-                ->orWhere('contractors.name', 'like', $term)
-                ->orWhere('contractors.clab_id', 'like', $term)
-                ->orWhere('vdr_quotas.approval_no', 'like', $term)))
-            ->when(isset(VdrWorkorder::QUOTA_STATES[$this->quota]), fn ($q) => $q->quotaState($this->quota))
-            ->when(isset(VdrBatch::STAGES[$this->stage]), fn ($q) => $q->whereHas('batches', fn ($q) => $q->where('status', $this->stage)))
-            ->when(isset(Tag::COLORS[$this->tag]), fn ($q) => $q->taggedBy(auth()->user(), $this->tag))
-            ->when($this->waiting, fn ($q) => $q->whereHas('batches', fn ($q) => $q->waitingFor(auth()->user())))
-            ->when($this->dueBack, fn ($q) => $q->whereHas('batches', fn ($q) => $q->dueBackToClab()))
-            ->orderBy($column, $direction)
-            ->orderByDesc('vdr_workorders.id');
+    // ----- Gear menu: Export and Edit columns -----
+
+    protected function listDefinition(): string
+    {
+        return VdrList::class;
+    }
+
+    /** @return array{workerType: string, search: string, quota: string, stage: string, tag: string, waiting: bool, dueBack: bool, sortBy: string, sortDirection: string} */
+    protected function listFilters(): array
+    {
+        return [...$this->only(['workerType', ...self::FILTERS]), 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection];
+    }
+
+    protected function exportTab(): string
+    {
+        return isset(Worker::TYPES[$this->workerType]) ? Worker::TYPES[$this->workerType].' tab' : 'All tab';
     }
 
     /** @return array<string, int> workorders of each worker type, and in all (the tabs) */

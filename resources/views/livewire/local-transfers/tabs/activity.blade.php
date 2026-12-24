@@ -33,13 +33,13 @@
 
         <flux:table.rows>
             @forelse ($this->activity as $item)
-                <flux:table.row :key="'ev-'.$item['transfer']->id.'-'.$item['type']" class="hover-row">
+                <flux:table.row :key="'ev-'.$item['transfer']->id.'-'.$item['type'].'-'.$item['at']->getTimestamp()" class="hover-row">
                     <flux:table.cell>{{ $item['at']->format($item['timed'] ? 'd M Y, g:i a' : 'd M Y') }}</flux:table.cell>
                     <flux:table.cell>
                         <flux:badge size="sm" :color="$item['color']" :icon="$item['icon']" inset="top bottom">{{ $item['label'] }}</flux:badge>
                     </flux:table.cell>
                     <flux:table.cell>
-                        <flux:link :href="route('local-transfers.show', ['transfer' => $item['transfer'], 'tab' => 'activity'])" variant="ghost" wire:navigate>{{ $item['transfer']->reference_no }}</flux:link>
+                        <flux:link :href="route('local-transfers.show', ['transfer' => $item['transfer'], 'tab' => 'log'])" variant="ghost" wire:navigate>{{ $item['transfer']->reference_no }}</flux:link>
                     </flux:table.cell>
                     <flux:table.cell class="cell-wrap">
                         <flux:text variant="strong">{{ $item['transfer']->fromContractor->name }} → {{ $item['transfer']->toContractor->name }}</flux:text>

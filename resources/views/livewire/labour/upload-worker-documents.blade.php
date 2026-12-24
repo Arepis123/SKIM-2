@@ -7,13 +7,13 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Labour'],
-        ['label' => 'All labours', 'href' => route('labour.workers')],
-        ['label' => 'Labour details', 'href' => $backUrl],
-        ['label' => 'Upload documents'],
+        ['label' => 'All Labours', 'href' => route('labour.workers')],
+        ['label' => 'Labour Details', 'href' => $backUrl],
+        ['label' => 'Upload Documents'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">Upload documents</flux:heading>
+        <flux:heading size="xl" level="1">Upload Documents</flux:heading>
         <div class="identity-line">
             <flux:text variant="strong">{{ $worker->name }}</flux:text>
             <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
@@ -30,7 +30,7 @@
             <flux:heading>Files</flux:heading>
             <flux:text class="card-header-text">
                 Each file is kept as the next version of its type and renamed, e.g. {{ $worker->passport_no }}-PLKS-{{ ($counts['permit'] ?? 0) + 1 }}.pdf.
-                A new work permit (PLKS) or passport also becomes the worker's current permit no. or passport no.; the previous passport no. is kept as the old passport no.
+                A PLKS or passport with a different no. also changes the worker's permit no. or passport no.: you'll be asked whether it is a new one or corrects the no. on record.
             </flux:text>
 
             <div class="card-form">
@@ -80,7 +80,7 @@
                                     </flux:select>
                                 </flux:table.cell>
                                 <flux:table.cell class="stage-entry-cell">
-                                    <flux:input wire:model="uploads.{{ $i }}.file_no" size="sm" :disabled="! isset(\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType])"
+                                    <flux:input wire:model.live.blur="uploads.{{ $i }}.file_no" size="sm" :disabled="! isset(\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType])"
                                         :placeholder="\App\Models\WorkerDocument::FILE_NO_HINTS[$rowType] ?? 'Not applicable'" :aria-label="'Document no. of '.$file->getClientOriginalName()" />
                                     <flux:error name="uploads.{{ $i }}.file_no" />
                                 </flux:table.cell>
@@ -104,6 +104,41 @@
                         @endforeach
                     </flux:table.rows>
                 </flux:table>
+            </flux:card>
+        @endif
+
+        {{-- A no. that changes the worker's: a new passport or permit (with its expiry), kept among the past ones once
+             replaced, or a mistake put right in place, as on Edit Worker --}}
+        @if ($toChoose)
+            <flux:card size="sm">
+                <flux:heading>Passport and permit</flux:heading>
+                <flux:text class="card-header-text">These uploads change the worker's no. on record. Say for each whether it is a new one or corrects a mistake.</flux:text>
+
+                @foreach ($toChoose as $type => $no)
+                    @php
+                        $isPassport = $type === 'passport';
+                        $now = $isPassport ? $worker->passport_no : $worker->permit_no;
+                    @endphp
+                    <div class="card-form number-choice" wire:key="number-choice-{{ $type }}">
+                        <flux:radio.group wire:model.live="numberChoices.{{ $type }}" :label="($isPassport ? 'Passport no. ' : 'Permit no. (PLKS) ').$now.' → '.$no">
+                            <flux:radio value="new" :label="$isPassport ? 'New passport' : 'New permit'"
+                                :description="$now.' is kept among the past '.($isPassport ? 'passports and becomes the old passport no.' : 'permits.')" />
+                            <flux:radio value="correction" label="Correcting a mistake" :description="$now.' was typed wrong: it is replaced, and nothing is kept.'" />
+                        </flux:radio.group>
+
+                        @if (($numberChoices[$type] ?? null) === 'new')
+                            <div class="form-grid">
+                                @if ($isPassport)
+                                    <flux:input wire:model="newDetails.passport.issue_place" label="Place of issue" />
+                                    <flux:date-picker wire:model="newDetails.passport.expires_at" label="Passport expiry" :min="today()->addDay()->toDateString()" selectable-header />
+                                @else
+                                    <flux:date-picker wire:model="newDetails.permit.expires_at" label="Permit expiry"
+                                        :max="\App\Models\Worker::latestPermitExpiry($worker->permit_expires_at)->toDateString()" selectable-header />
+                                @endif
+                            </div>
+                        @endif
+                    </div>
+                @endforeach
             </flux:card>
         @endif
 

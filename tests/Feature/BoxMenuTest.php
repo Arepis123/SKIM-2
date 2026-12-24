@@ -96,12 +96,13 @@ class BoxMenuTest extends TestCase
     public function test_a_ceo_in_management_sees_the_requests_to_approve_on_their_home_and_nothing_from_the_modules(): void
     {
         $contractor = $this->contractor(['membership_expires_at' => today()->addDays(30)]);
-        ApprovalRequest::submit(LeaveApplication::create([
+        ApprovalRequest::send(LeaveApplication::create([
             'worker_id' => $this->worker($contractor)->id, 'contractor_id' => $contractor->id, 'reason' => 'Wedding', 'destination' => 'Dhaka',
             'leave_from' => today()->addDays(5), 'return_by' => today()->addDays(30), 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
         ]), $this->user());
         $ceo = $this->user(User::ROLE_MANAGEMENT);
         $ceo->update(['rank' => 'ceo']);
+        $this->nameApprover('leave', $ceo);
 
         $this->actingAs($ceo)->get('/home')->assertOk()
             ->assertSee('1 thing needs attention')
@@ -139,7 +140,7 @@ class BoxMenuTest extends TestCase
         $response = $this->actingAs($this->user())->get('/home?group=labour')
             ->assertOk()
             ->assertSee('href="'.route('home').'"', false)
-            ->assertSeeInOrder(['Dashboard', 'All labours', 'Change Status', 'Leave application'])
+            ->assertSeeInOrder(['Dashboard', 'All Labours', 'Change Status', 'Leave Application'])
             ->assertSee('href="'.route('labour.dashboard').'"', false)
             ->assertSee('href="'.route('labour.workers').'"', false)
             ->assertSee('href="'.route('labour.change-status').'"', false)
@@ -224,37 +225,40 @@ class BoxMenuTest extends TestCase
         ]);
         $transfer->workers()->attach($this->worker($contractor, ['type' => 'outsource'])->id);
         $staff = $this->user();
-        ApprovalRequest::submit($leave, $staff);
+        ApprovalRequest::send($leave, $staff);
 
         $this->actingAs($staff)->get('/home')->assertOk()
             ->assertSee(now()->format('l, j F Y'))
-            ->assertSee('5 things need attention')
-            ->assertSeeInOrder(['1 worker not back from leave', '1 due back to CLAB, 1 overdue', '1 contractor expiring', '1 worker with permits expiring', '1 request awaiting approval'])
+            ->assertSee('4 things need attention')
+            ->assertSeeInOrder(['1 worker not back from leave', '1 due back to CLAB, 1 overdue', '1 contractor expiring', '1 worker with permits expiring'])
             ->assertSee('href="'.e(route('labour.leave', ['status' => 'overdue'])).'"', false)
             ->assertSee('href="'.e(route('local-transfers.index', ['due_back' => 1])).'"', false)
             ->assertSee('href="'.e(route('contractors.index', ['expiring' => 1])).'"', false)
             ->assertSee('href="'.e(route('labour.workers', ['status' => 'active', 'expiring' => 1])).'"', false)
-            ->assertSee('href="'.e(route('notifications', ['tab' => 'approvals'])).'"', false)
-            ->assertDontSee('All clear');
+            ->assertDontSee('awaiting approval')->assertDontSee('All clear');
 
+        // Only its approver's: their request to approve, linked to the list
         $ceo = $this->user(User::ROLE_SUPER_ADMIN);
         $ceo->update(['rank' => 'ceo']);
-        $this->actingAs($ceo)->get('/home')->assertSee('1 request to approve');
+        $this->nameApprover('leave', $ceo);
+        $this->actingAs($ceo)->get('/home')->assertSee('1 request to approve')
+            ->assertSee('href="'.e(route('notifications', ['tab' => 'approvals'])).'"', false);
         ApprovalRequest::query()->update(['status' => 'approved']);
-        $this->actingAs($staff)->get('/home')->assertDontSee('awaiting approval');
+        $this->actingAs($ceo)->get('/home')->assertDontSee('to approve');
     }
 
-    public function test_approvers_are_not_asked_to_approve_their_own_requests(): void
+    public function test_the_ceo_is_asked_to_approve_their_own_requests_too(): void
     {
         $superAdmin = $this->user(User::ROLE_SUPER_ADMIN);
         $superAdmin->update(['rank' => 'ceo']);
+        $this->nameApprover('leave', $superAdmin);
         $contractor = $this->contractor();
-        ApprovalRequest::submit(LeaveApplication::create([
+        ApprovalRequest::send(LeaveApplication::create([
             'worker_id' => $this->worker($contractor)->id, 'contractor_id' => $contractor->id, 'reason' => 'Wedding', 'destination' => 'Dhaka',
             'leave_from' => today()->addDays(5), 'return_by' => today()->addDays(30), 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
         ]), $superAdmin);
 
-        $this->actingAs($superAdmin)->get('/home')->assertOk()->assertDontSee('to approve')->assertSee('All clear: nothing needs attention today');
+        $this->actingAs($superAdmin)->get('/home')->assertOk()->assertSee('1 request to approve')->assertDontSee('All clear');
     }
 
     public function test_the_summary_is_only_on_the_top_level_boxes(): void

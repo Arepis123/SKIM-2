@@ -3,13 +3,13 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],
-        ['label' => 'All contractors', 'href' => route('contractors.index')],
-        ['label' => 'Contractor details', 'href' => $backUrl],
-        ['label' => 'New special pass application'],
+        ['label' => 'All Contractors', 'href' => route('contractors.index')],
+        ['label' => 'Contractor Details', 'href' => $backUrl],
+        ['label' => 'New Special Pass Application'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New special pass application</flux:heading>
+        <flux:heading size="xl" level="1">New Special Pass Application</flux:heading>
         <flux:subheading>Apply for one or more workers. Once approved, each worker's pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.</flux:subheading>
     </div>
 

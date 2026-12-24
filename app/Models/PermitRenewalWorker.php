@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * A worker in a PLKS renewal, as they stood when the application was made (the legacy "List of FCL"), with a new
  * passport if they brought one, the permit date applied for, and what JIM decided (outcome: renewed or not_renewed;
- * not_submitted for one who never went). After the CEO's approval each worker goes on alone (stage, a
+ * not_submitted for one who never went). After the approval each worker goes on alone (stage, a
  * PermitRenewal::WORKER_STAGES key), with each step's date and who did it, and a hold while Immigration hold them up
  * (hold_reason, kept once they are submitted).
  */
@@ -46,13 +46,13 @@ class PermitRenewalWorker extends Model
         return $this->belongsTo(Worker::class, 'worker_id');
     }
 
-    /** Their Special Pass: the one they had when keyed in, or the one applied for from the renewal. */
+    /** Their Special Pass, made in the contractor's Special Pass tab: the one they had when keyed in, or one made since. */
     public function specialPass(): BelongsTo
     {
         return $this->belongsTo(SpecialPass::class);
     }
 
-    /** Whether the Special Pass linked is pending or in force, so none is to be applied for. */
+    /** Whether the Special Pass linked is pending or in force, so a newer one isn't linked over it. */
     public function hasOpenSpecialPass(): bool
     {
         return (bool) $this->specialPass?->isOpen();
@@ -85,7 +85,7 @@ class PermitRenewalWorker extends Model
         return PermitRenewal::HOLD_REASONS[$this->hold_reason] ?? null;
     }
 
-    /** Where the worker stands after the CEO's approval: what is next for them, or Done. */
+    /** Where the worker stands after the approval: what is next for them, or Done. */
     public function progressLabel(): ?string
     {
         return match ($this->stage) {
@@ -93,7 +93,7 @@ class PermitRenewalWorker extends Model
             'approved' => $this->isOnHold() ? 'On hold · '.$this->holdLabel() : 'To submit to JIM',
             'submitted' => 'With JIM',
             'jim_received' => 'To record TP CIDB',
-            'tp_received' => $this->renewal->isFromEclab() ? 'To upload to e-CLAB' : 'To tell the contractor',
+            'tp_received' => $this->renewal->isFromEclab() ? 'To upload to e-CLAB' : 'To notify contractor',
             'contractor_told' => 'Passport to collect',
             default => 'Done',
         };
@@ -112,7 +112,7 @@ class PermitRenewalWorker extends Model
         return match ($this->stage) {
             'approved' => $this->isOnHold() ? $on($this->held_at, 'Since') : null,
             'submitted' => $on($this->jim_submitted_at, 'Since'),
-            'contractor_told' => $on($this->contractor_told_at, 'Told'),
+            'contractor_told' => $on($this->contractor_told_at, 'Notified'),
             'completed' => match (true) {
                 $this->renewal->isFromEclab() => $this->outcome === 'renewed' ? $on($this->completed_at, 'Uploaded') : null,
                 $this->handover_type === 'courier' => $on($this->completed_at, 'Sent by courier').($this->courier_tracking_no ? ' · '.$this->courier_tracking_no : ''),

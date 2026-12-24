@@ -6,6 +6,7 @@ use App\Livewire\Concerns\ListsWorkers;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Mail\MembershipRenewalReminder;
 use App\Models\ActivityLog;
+use App\Models\ApprovalRequest;
 use App\Models\Contractor;
 use App\Models\ContractorDocument;
 use App\Models\RecentView;
@@ -87,7 +88,10 @@ class Show extends Component implements ViewOnlyInModule
         Flux::modal('special-pass-application')->show();
     }
 
-    /** Email the contractor a membership renewal reminder. Renewal itself is done outside SKIM. */
+    /**
+     * Email the contractor a membership renewal reminder. Renewal itself is done outside SKIM. One entry in the Activity
+     * Logs, on the contractor: the email sent, not the record of it.
+     */
     public function sendRenewalEmail(): void
     {
         $c = $this->contractor;
@@ -95,11 +99,12 @@ class Show extends Component implements ViewOnlyInModule
 
         Mail::to($c->email)->send(new MembershipRenewalReminder($c));
 
-        $c->membershipReminders()->create([
+        ActivityLog::withoutRecording(fn () => $c->membershipReminders()->create([
             'sent_to' => $c->email,
             'sent_by' => auth()->user()->name,
             'sent_at' => now(),
-        ]);
+        ]));
+        ActivityLog::recordAction('emailed', "Membership renewal reminder to {$c->email}", $c);
         $c->unsetRelation('membershipReminders');
 
         Flux::modal('renewal-email')->close();
@@ -110,16 +115,18 @@ class Show extends Component implements ViewOnlyInModule
     {
         $application = $this->contractor->specialPassApplications()->findOrFail($id);
 
-        if ($application->isOpen()) {
-            $application->update(['cancelled' => true]);
-            $application->approvalRequest?->withdraw();
-        }
+        ApprovalRequest::locking($application, function (SpecialPassApplication $application) {
+            if ($application->isOpen()) {
+                $application->update(['cancelled' => true]);
+                ApprovalRequest::withdrawFor($application);
+            }
+        });
     }
 
     public function specialPassApplication(): ?SpecialPassApplication
     {
         return $this->viewingApplication
-            ? $this->contractor->specialPassApplications()->with('passes.application', 'passes.renewalWorkers.renewal', 'approvalRequest.decider')->find($this->viewingApplication)
+            ? $this->contractor->specialPassApplications()->with('passes.application', 'passes.renewalWorkers.renewal', 'approvalRequest')->find($this->viewingApplication)
             : null;
     }
 

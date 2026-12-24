@@ -5,7 +5,7 @@ namespace App\Models\Concerns;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
- * Used by local transfers (PLKS renewals have an approval chain of their own): a STAGES constant
+ * Used by local transfers (PLKS renewals have stages of their own): a STAGES constant
  * (key => label, color) ending with the closed stages: 'completed', 'rejected' and, where it applies, 'cancelled'.
  */
 trait HasOperationStages

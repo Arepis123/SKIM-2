@@ -5,7 +5,7 @@
 
     <div class="list-header">
         <div>
-            <flux:heading size="xl" level="1">VDR dashboard</flux:heading>
+            <flux:heading size="xl" level="1">VDR Dashboard</flux:heading>
             <flux:subheading>New foreign workers brought in for contractors at a glance, as of {{ today()->format('j F Y') }}.</flux:subheading>
         </div>
 

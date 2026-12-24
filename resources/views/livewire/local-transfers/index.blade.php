@@ -1,14 +1,14 @@
-{{-- Local Transfer > All local transfers: three tabs. Same layout as the other list pages. --}}
+{{-- Local Transfer > All local transfers: one row per transfer, in All, Normal and Outsource tabs. Same layout as the other list pages. --}}
 <div class="list-page">
     <x-breadcrumbs :items="[
         ['label' => 'Local Transfer'],
-        ['label' => 'All local transfers', 'href' => route('local-transfers.index')],
+        ['label' => 'All Local Transfers', 'href' => route('local-transfers.index')],
     ]" />
 
     <div class="list-header">
         <div>
             <flux:heading size="xl" level="1">All Local Transfers</flux:heading>
-            <flux:subheading>Move workers from one CLAB contractor to another. HOU Operation verify each transfer and the CEO approves it; staff then do the handover.</flux:subheading>
+            <flux:subheading>Move workers from one CLAB contractor to another. Each transfer is approved first, then staff do the handover.</flux:subheading>
         </div>
 
         @can('edit-module', 'local-transfer')
@@ -32,40 +32,28 @@
         </flux:callout>
     @endif
 
-    {{-- Tabs. The Contractors badge flags work waiting on staff: approved transfers waiting for handover. --}}
-    @php $toHandOver = $this->stats['approved']['count']; @endphp
-    <flux:tab.group class="detail-tabs">
-        <flux:tabs wire:model.live="tab" scrollable>
-            <flux:tab name="contractors">
-                Contractors
-                @if ($toHandOver)
-                    <flux:badge size="sm" color="amber" class="tab-count">{{ $toHandOver }}</flux:badge>
-                @endif
+    {{-- Normal and Outsource transfers never mix, as on All VDRs --}}
+    <div>
+        <flux:tabs wire:model.live="workerType" scrollable>
+            <flux:tab name="all">
+                All
+                <flux:badge size="sm" class="tab-count">{{ $this->typeCounts['all'] }}</flux:badge>
             </flux:tab>
-            <flux:tab name="workers">Workers</flux:tab>
-            <flux:tab name="activity">Activity</flux:tab>
+            @foreach (\App\Models\Worker::TYPES as $key => $label)
+                <flux:tab :name="$key">
+                    {{ $label }}
+                    <flux:badge size="sm" class="tab-count">{{ $this->typeCounts[$key] ?? 0 }}</flux:badge>
+                </flux:tab>
+            @endforeach
         </flux:tabs>
+        <div class="tab-note">
+            <flux:text>{{ \App\Models\LocalTransfer::WORKER_TYPE_NOTES[$workerType] ?? 'Each transfer is for Normal or Outsource workers, never both.' }}</flux:text>
+        </div>
+    </div>
 
-        {{-- Only the open tab is built, so each tab's queries run when it is shown --}}
-        <flux:tab.panel name="contractors" class="tab-panel">
-            @if ($tab === 'contractors')
-                @include('livewire.local-transfers.tabs.contractors')
-            @endif
-        </flux:tab.panel>
-
-        <flux:tab.panel name="workers" class="tab-panel">
-            @if ($tab === 'workers')
-                @include('livewire.local-transfers.tabs.workers')
-            @endif
-        </flux:tab.panel>
-
-        <flux:tab.panel name="activity" class="tab-panel">
-            @if ($tab === 'activity')
-                @include('livewire.local-transfers.tabs.activity')
-            @endif
-        </flux:tab.panel>
-
-    </flux:tab.group>
+    {{-- The Workers and Activity tabs (tabs/workers, tabs/activity) are hidden for now --}}
+    @include('livewire.local-transfers.tabs.transfers')
 
     <x-save-view-modal example="Outsource, due back" />
+    <x-arrange-columns-modal :list="\App\Support\Lists\LocalTransferList::class" :order="$arranging" />
 </div>

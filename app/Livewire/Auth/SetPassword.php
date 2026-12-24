@@ -20,7 +20,7 @@ use Livewire\Component;
  * an hour after that). Setting it also confirms their email, and signs them in.
  */
 #[Layout('layouts.auth')]
-#[Title('Set your password')]
+#[Title('Set Your Password')]
 class SetPassword extends Component
 {
     #[Locked]

@@ -10,7 +10,8 @@ use Livewire\Component;
 
 /**
  * Appearance and text size are device preferences handled in the browser
- * (localStorage). The menu layout and email notifications are saved to the user's account.
+ * (localStorage). The menu layout and email notifications are saved to the user's account. Approvers also have Away
+ * (Settings\Away): who stands in for them.
  */
 #[Layout('layouts.app')]
 #[Title('Settings')]

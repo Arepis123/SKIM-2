@@ -11,13 +11,13 @@
 
     <x-breadcrumbs :items="[
         ['label' => 'Renewal'],
-        ['label' => 'Outsource renewal', 'href' => route('outsource-renewals.index')],
-        ['label' => 'Renewal details', 'href' => $backUrl],
-        ['label' => 'Record ePass result'],
+        ['label' => 'Outsource Renewal', 'href' => route('outsource-renewals.index')],
+        ['label' => 'Renewal Details', 'href' => $backUrl],
+        ['label' => 'Record ePass Result'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">Record ePass result</flux:heading>
+        <flux:heading size="xl" level="1">Record ePass Result</flux:heading>
         <div class="identity-line">
             <flux:text variant="strong">{{ $renewal->workorder_no }}</flux:text>
             <flux:text class="identity-sep" aria-hidden="true">·</flux:text>
