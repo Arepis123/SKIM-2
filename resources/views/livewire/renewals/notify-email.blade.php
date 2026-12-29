@@ -1,6 +1,6 @@
 {{-- Renewal > PLKS renewal > Notify Contractor by Email: the email written from the template (passports on hold while the
-     contractor has Runaway workers, else ready), for staff to change, copy or open in their email app, with what to
-     attach; and each email's template, with its variables: everyone's, or the user's own version --}}
+     contractor has Runaway workers, else ready), for staff to change, with each worker's ePass and TP CIDB, then sent by
+     SKIM; and each email's template, with its variables: everyone's, or the user's own version --}}
 <div class="list-page">
     @php
         $contractor = $renewal->contractor;
@@ -29,34 +29,43 @@
             <flux:tab name="template">Template</flux:tab>
         </flux:tabs>
 
-        {{-- Copy and Open in email app take the email as it is in the page, changes included --}}
+        {{-- Copy message and Open in email app take the email as it is in the page, changes included --}}
         <flux:tab.panel name="email" class="tab-panel">
             <div x-data="{
-                copied: false,
                 copy() {
                     navigator.clipboard.writeText($wire.message);
-                    this.copied = true;
-                    setTimeout(() => this.copied = false, 2000);
+                    $flux.toast({ variant: 'success', text: 'Message copied.' });
                 },
                 open() {
-                    const to = $wire.to.split(/[\s,;]+/).filter(Boolean).map(encodeURIComponent).join(',');
-                    window.location.href = 'mailto:' + to + '?subject=' + encodeURIComponent($wire.subject) + '&body=' + encodeURIComponent($wire.message);
+                    const addresses = (typed) => typed.split(/[\s,;]+/).filter(Boolean).map(encodeURIComponent).join(',');
+                    const cc = addresses($wire.cc);
+                    window.location.href = 'mailto:' + addresses($wire.to) + '?' + (cc ? 'cc=' + cc + '&' : '') + 'subject=' + encodeURIComponent($wire.subject) + '&body=' + encodeURIComponent($wire.message);
                 },
             }" class="application-form">
+                @if ($mailProblem)
+                    <flux:callout color="amber" icon="triangle-exclamation-point" :heading="$canSend ? 'Emails don\'t go out from here yet' : 'SKIM can\'t send emails yet'"
+                        :text="$mailProblem.'. '.($canSend ? 'You can try it: SKIM records it as sent, but nobody gets it.' : 'Until it is set, send it from your own email app, then record it in Notify contractor.')" />
+                @endif
+                @error('send')
+                    <flux:callout color="red" icon="circle-x" :heading="$message" />
+                @enderror
+
                 <flux:card size="sm">
                     <div class="card-header">
                         <div>
                             <div class="heading-with-badge">
                                 <flux:heading>Email</flux:heading>
                                 <flux:badge size="sm" :color="$kind === 'hold' ? 'amber' : 'green'">{{ $kinds[$kind] }}</flux:badge>
+                                @if ($againId)
+                                    <flux:badge size="sm">Send again</flux:badge>
+                                @endif
                             </div>
                             <div class="card-header-text">
-                                <flux:text inline>Written from {{ $source === 'mine' ? 'your version of the template' : 'everyone\'s template' }}. Change it as you need, then open it in your email app, or copy it into one. Attach the files below before you send it.</flux:text>
+                                <flux:text inline>{{ $againId ? 'As it was sent before.' : 'Written from '.($source === 'mine' ? 'your version of the template' : 'everyone\'s template').' for '.$this->workers->count().' '.str('worker')->plural($this->workers->count()).'.' }} Change it as you need. Replies go to you, at {{ auth()->user()->email }}.</flux:text>
                                 <x-info about="this email">
                                     <p>{{ $kind === 'hold' ? $contractor->name.' has '.$runaways.' Runaway '.str('worker')->plural($runaways).', so the passports are on hold: it collects them once their permits are cancelled.' : 'The contractor has no Runaway workers, so the passports are ready to collect. With Runaway workers, the email says the passports are on hold until their permits are cancelled.' }}</p>
-                                    <p>It is written for the workers whose passport is ready.</p>
-                                    <p>Your changes here are for this email only, and aren't saved: Start again writes it from the template again. To change it for every email, change the template.</p>
-                                    <p>Once it's sent, record it on the renewal page with Notify contractor.</p>
+                                    <p>Your changes here are for this email only: Start again writes it from the template again. To change it for every email, change the template.</p>
+                                    <p>It comes from SKIM's address, {{ config('mail.from.address') }}. One that can't be delivered comes back there, not to SKIM.</p>
                                 </x-info>
                             </div>
                         </div>
@@ -72,10 +81,13 @@
 
                     <div class="form-grid card-form">
                         <div>
-                            <flux:input wire:model="to" label="To" :placeholder="$contractor->email ? null : 'No email on the contractor\'s record'" copyable />
+                            <flux:input wire:model="to" label="To" :placeholder="$contractor->email ? null : 'No email on the contractor\'s record'" />
                         </div>
                         <div class="span-2">
-                            <flux:input wire:model="subject" label="Subject" copyable />
+                            <flux:input wire:model="cc" label="CC" placeholder="Separate several emails with a comma" />
+                        </div>
+                        <div class="col-span-full">
+                            <flux:input wire:model="subject" label="Subject" />
                         </div>
                         <div class="col-span-full">
                             <flux:textarea wire:model="message" label="Message" rows="auto" resize="vertical" />
@@ -83,43 +95,147 @@
                     </div>
                 </flux:card>
 
-                {{-- Named by passport no., as CLAB saves them (A04103260.pdf, A04103260-TP.pdf) --}}
+                {{-- Each renewed worker's two files, told apart by their names (EpassFiles), then any other --}}
                 <flux:card size="sm">
-                    <flux:heading>Attach</flux:heading>
-                    <flux:text class="card-header-text">To the email, before you send it.</flux:text>
+                    <div class="card-header">
+                        <div>
+                            <flux:heading>Attachments</flux:heading>
+                            <div class="card-header-text">
+                                <flux:text inline>{{ $this->renewed->isEmpty() ? 'No ePass to send: JIM renewed none of these workers.' : 'Each worker\'s ePass and TP CIDB.' }}</flux:text>
+                                <x-info about="attachments">
+                                    <p>Name each file by the worker's passport no., and SKIM puts it with the right worker: A04103260.pdf is the ePass, A04103260-TP.pdf the TP CIDB.</p>
+                                    <p>Files uploaded here stay in the renewal's documents, even if the email is sent later.</p>
+                                    <p>All the files of an email can be up to {{ \Illuminate\Support\Number::fileSize($this::MAX_ATTACHED) }}. For more, notify the contractor about fewer workers at a time.</p>
+                                </x-info>
+                            </div>
+                        </div>
+                        @if ($this->renewed->isNotEmpty())
+                            <flux:badge size="sm" :color="$this->missing ? 'amber' : 'green'">{{ $this->missing ? count($this->missing).' missing' : 'All attached' }}</flux:badge>
+                        @endif
+                    </div>
+
+                    <div class="attach-drop">
+                        <flux:file-upload wire:model="incoming" multiple accept=".{{ implode(',.', \App\Support\EpassFiles::EMAIL_TYPES) }}">
+                            <flux:file-upload.dropzone heading="Drop files or click to browse" text="Named by passport no. Up to {{ \Illuminate\Support\Number::fileSize($this::MAX_FILE) }} each and {{ $this::MAX_UPLOADS }} files at a time" inline with-progress />
+                        </flux:file-upload>
+                        <flux:error name="incoming" />
+                        <flux:error name="incoming.*" />
+                        <flux:error name="attached" />
+                    </div>
+
                     <div class="item-list">
-                        @forelse ($renewed as $worker)
-                            <div class="item-row" wire:key="attach-{{ $worker->id }}">
+                        @foreach ($this->renewed as $worker)
+                            <div class="item-row attach-row" wire:key="attach-{{ $worker->id }}">
                                 <div class="item-row-text">
                                     <flux:text variant="strong">{{ $worker->name }}</flux:text>
-                                    <flux:text size="sm">ePass and TP CIDB · {{ \App\Support\NotifyContractorEmail::passportNo($worker) }}</flux:text>
+                                    <flux:text size="sm">{{ \App\Support\NotifyContractorEmail::passportNo($worker) }}</flux:text>
                                 </div>
+                                @foreach (\App\Support\EpassFiles::KINDS as $key => $file)
+                                    @php $document = $this->workerFiles[$worker->id][$key]; @endphp
+                                    <div class="attach-file">
+                                        <div class="min-w-0">
+                                            <flux:text size="sm">{{ $file['label'] }}</flux:text>
+                                            @if ($document)
+                                                <div class="truncate" title="{{ $document->file_name }}"><flux:text variant="strong">{{ $document->file_name }}</flux:text></div>
+                                            @else
+                                                <flux:text color="amber">Not uploaded yet</flux:text>
+                                            @endif
+                                        </div>
+                                        @if ($document)
+                                            <flux:button variant="ghost" size="sm" icon="x" inset="top bottom" wire:click="leaveOut({{ $document->id }})" aria-label="Leave out {{ $document->file_name }}" />
+                                        @endif
+                                    </div>
+                                @endforeach
                             </div>
-                        @empty
-                            <div class="item-row">
-                                <flux:text>No ePass: JIM renewed none of these workers.</flux:text>
+                        @endforeach
+
+                        @foreach ($this->otherFiles as $document)
+                            <div class="item-row attach-row" wire:key="other-{{ $document->id }}">
+                                <div class="item-row-text">
+                                    <flux:text variant="strong">{{ $document->file_name }}</flux:text>
+                                    <flux:text size="sm">{{ $document->sizeForHumans() }}</flux:text>
+                                </div>
+                                @if ($this->renewed->isNotEmpty() && \App\Models\RenewalDocument::suitsWorkerRecord($document->file_name))
+                                    <flux:select wire:model.live="fileIs.{{ $document->id }}" size="sm" class="attach-is" aria-label="What {{ $document->file_name }} is">
+                                        <flux:select.option value="">Another document</flux:select.option>
+                                        @foreach ($this->renewed as $worker)
+                                            @foreach (\App\Support\EpassFiles::KINDS as $key => $file)
+                                                <flux:select.option value="{{ $worker->id }}:{{ $key }}">{{ $file['label'] }} · {{ $worker->name }}</flux:select.option>
+                                            @endforeach
+                                        @endforeach
+                                    </flux:select>
+                                @endif
+                                <flux:button variant="ghost" size="sm" icon="x" inset="top bottom" wire:click="leaveOut({{ $document->id }})" aria-label="Leave out {{ $document->file_name }}" />
                             </div>
-                        @endforelse
+                        @endforeach
+
                         @if ($kind === 'hold')
                             <div class="item-row">
                                 <div class="item-row-text">
                                     <flux:text variant="strong">Borang Bayaran Atas Talian</flux:text>
-                                    <flux:text size="sm">CLAB's payment form, with its account no., for the Cancel Permit fee</flux:text>
+                                    <flux:text size="sm">CLAB's payment form, with its account no., for the Cancel Permit fee. Always attached.</flux:text>
                                 </div>
                                 <flux:button size="sm" variant="filled" wire:click="downloadPaymentForm">Download</flux:button>
                             </div>
                         @endif
                     </div>
+
+                    @if ($this->renewed->isNotEmpty())
+                        <div class="attach-records">
+                            <flux:checkbox wire:model="onRecords" label="Put each worker's ePass and TP CIDB on their record too" />
+                        </div>
+                    @endif
                 </flux:card>
 
                 <div class="settings-actions">
-                    <flux:button variant="filled" wire:click="startAgain" wire:confirm="Write the email from the template again? Your changes to it go.">Start again</flux:button>
-                    <flux:button variant="filled" x-on:click="copy()">
-                        <span x-text="copied ? 'Copied' : 'Copy message'">Copy message</span>
-                    </flux:button>
-                    <flux:button variant="primary" x-on:click="open()">Open in email app</flux:button>
+                    @unless ($againId)
+                        <flux:button variant="filled" wire:click="startAgain" wire:confirm="Write the email from the template again? Your changes to it go.">Start again</flux:button>
+                    @endunless
+                    <flux:dropdown position="top" align="end">
+                        <flux:button variant="filled" icon:trailing="chevron-down">Other ways</flux:button>
+                        <flux:menu>
+                            <flux:menu.item x-on:click="copy()">Copy message</flux:menu.item>
+                            <flux:menu.item x-on:click="open()">Open in email app</flux:menu.item>
+                        </flux:menu>
+                    </flux:dropdown>
+                    <flux:button variant="primary" wire:click="confirmSend" :disabled="! $canSend">Send email</flux:button>
                 </div>
             </div>
+
+            {{-- Asked once more: an email can't be called back --}}
+            <flux:modal name="send-email" class="save-view-modal">
+                <div class="modal-form">
+                    <div>
+                        <flux:heading size="lg">Send this email to {{ $contractor->name }}?</flux:heading>
+                        <flux:text class="card-header-text">
+                            {{ $againId ? 'It is sent again. Nothing else changes on the renewal.' : 'It can\'t be called back. SKIM then marks '.($this->workers->count() === 1 ? $this->workers->first()->name : $this->workers->count().' workers').' as Contractor notified.' }}
+                        </flux:text>
+                    </div>
+
+                    <div class="email-facts">
+                        <flux:text>To</flux:text>
+                        <flux:text variant="strong">{{ $to }}</flux:text>
+                        @if (trim($cc) !== '')
+                            <flux:text>CC</flux:text>
+                            <flux:text variant="strong">{{ $cc }}</flux:text>
+                        @endif
+                        <flux:text>Files</flux:text>
+                        <flux:text variant="strong">{{ $this->attached ? count($this->attached).' ('.\Illuminate\Support\Number::fileSize(array_sum(array_column($this->attached, 'size')), 1).')' : 'None' }}</flux:text>
+                    </div>
+
+                    @if ($this->missing)
+                        <flux:callout color="amber" icon="triangle-exclamation-point" heading="Going without {{ count($this->missing) }} {{ str('file')->plural(count($this->missing)) }}"
+                            :text="collect($this->missing)->take(4)->join(', ').(count($this->missing) > 4 ? ' and '.(count($this->missing) - 4).' more' : '').'.'" />
+                    @endif
+
+                    <div class="modal-actions">
+                        <flux:modal.close>
+                            <flux:button variant="filled">Cancel</flux:button>
+                        </flux:modal.close>
+                        <flux:button variant="primary" wire:click="send">Send email</flux:button>
+                    </div>
+                </div>
+            </flux:modal>
         </flux:tab.panel>
 
         {{-- A variable goes where the cursor last was, in the subject or the message; in the message each one is in bold (resources/js/template-editor.js) --}}
@@ -156,6 +272,10 @@
 
                     <div class="form-grid card-form">
                         <div class="span-2 template-fields" x-on:focusin="track($event)">
+                            {{-- Addresses only: a variable clicked still goes in the subject or the message --}}
+                            <div x-on:focusin.stop>
+                                <flux:input wire:model="templateCc" label="CC" badge="Optional" placeholder="Separate several emails with a comma" />
+                            </div>
                             <flux:input wire:model="templateSubject" label="Subject" />
                             <div class="template-editor">
                                 <flux:textarea wire:model="templateBody" x-ref="templateBody" label="Message" rows="auto" resize="vertical" spellcheck="false" />
@@ -175,7 +295,7 @@
                             <div class="item-list template-variables">
                                 @foreach (\App\Support\NotifyContractorEmail::VARIABLES as $variable => $meaning)
                                     <div class="item-row" wire:key="variable-{{ $loop->index }}">
-                                        <flux:button size="xs" variant="filled" x-on:click="insert(@js($variable))">{{ $variable }}</flux:button>
+                                        <flux:button size="xs" variant="filled" x-on:click="insert({{ \Illuminate\Support\Js::from($variable) }})">{{ $variable }}</flux:button>
                                         <flux:text size="sm">{{ $meaning }}</flux:text>
                                     </div>
                                 @endforeach
@@ -188,7 +308,7 @@
                     @if ($editing === 'mine' && $own)
                         <flux:button variant="filled" wire:click="deleteOwnTemplate" wire:confirm="Delete your version? Your emails are then written from everyone's template.">Delete my version</flux:button>
                     @endif
-                    <flux:button variant="filled" wire:click="restoreTemplate" wire:confirm="Put SKIM's own template back in the form? It is saved only once you save it.">Restore SKIM's template</flux:button>
+                    <flux:button variant="filled" wire:click="restoreTemplate" wire:confirm="Put SKIM's own subject and message back in the form? The CC stays. It is saved only once you save it.">Restore SKIM's template</flux:button>
                     <flux:button type="submit" variant="primary">{{ $editing === 'mine' ? 'Save my version' : 'Save everyone\'s template' }}</flux:button>
                 </div>
             </form>

@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * A quota approval: how many workers may be brought in, and until when (valid up to and including its expiry
  * date). Three kinds, as on the legacy Quota page:
  * - client: the contractor's own approval from KDN, one per workorder. Every worker in the workorder's batches
- *   uses one of its places for good.
+ *   uses one of its places for good, but for a batch rejected in approval whose places were given back.
  * - act446: the workorder's Act 446 approval, for the accommodation its workers will live in. It comes with the
  *   client quota (the same approval and count until staff change it); a workorder has the places both allow.
  * - clab: CLAB's own approval from KDN, which batches are submitted to FWCMS under. General ("CLAB", for any
@@ -45,7 +45,7 @@ class VdrQuota extends Model
     /** Workers using a quota's places, for queries on vdr_quotas: in its workorder's batches, or submitted under it. */
     private const USED_SQL = "(case when vdr_quotas.kind = 'clab'
         then (select count(*) from vdr_batch_workers inner join vdr_batches on vdr_batches.id = vdr_batch_workers.vdr_batch_id where vdr_batches.clab_quota_id = vdr_quotas.id)
-        else (select count(*) from vdr_batch_workers inner join vdr_batches on vdr_batches.id = vdr_batch_workers.vdr_batch_id where vdr_batches.vdr_workorder_id = vdr_quotas.vdr_workorder_id) end)";
+        else (select count(*) from vdr_batch_workers inner join vdr_batches on vdr_batches.id = vdr_batch_workers.vdr_batch_id where vdr_batches.vdr_workorder_id = vdr_quotas.vdr_workorder_id and vdr_batches.places_released_at is null) end)";
 
     protected function casts(): array
     {
@@ -106,6 +106,31 @@ class VdrQuota extends Model
             ->all();
     }
 
+    /** Not expired, used up or not. */
+    public function scopeValid(Builder $query): Builder
+    {
+        return $query->whereDate('vdr_quotas.expires_at', '>=', today()->toDateString());
+    }
+
+    /**
+     * The valid quotas of $kind (a KINDS key) added up: places approved, used and left.
+     *
+     * @return array{quotas: int, total: int, used: int, balance: int}
+     */
+    public static function totals(string $kind): array
+    {
+        $sums = static::ofKind($kind)->valid()->toBase()->selectRaw('count(*) as quotas, sum(vdr_quotas.approved_count) as total')->first();
+        // As USED_SQL, but counted once for all of them: far quicker than quota by quota
+        $used = static::ofKind($kind)->valid()->toBase()
+            ->when($kind === 'clab',
+                fn ($query) => $query->join('vdr_batches', 'vdr_batches.clab_quota_id', '=', 'vdr_quotas.id'),
+                fn ($query) => $query->join('vdr_batches', 'vdr_batches.vdr_workorder_id', '=', 'vdr_quotas.vdr_workorder_id')->whereNull('vdr_batches.places_released_at'))
+            ->join('vdr_batch_workers', 'vdr_batch_workers.vdr_batch_id', '=', 'vdr_batches.id')
+            ->count();
+
+        return ['quotas' => (int) $sums->quotas, 'total' => (int) $sums->total, 'used' => $used, 'balance' => max(0, $sums->total - $used)];
+    }
+
     /** With the number of places used, as used_count (see used()). */
     public function scopeWithUsed(Builder $query): Builder
     {
@@ -139,7 +164,7 @@ class VdrQuota extends Model
 
         return $this->isClab()
             ? VdrBatchWorker::whereHas('batch', fn ($q) => $q->where('clab_quota_id', $this->id))->count()
-            : VdrBatchWorker::whereHas('batch', fn ($q) => $q->where('vdr_workorder_id', $this->vdr_workorder_id))->count();
+            : VdrBatchWorker::whereHas('batch', fn ($q) => $q->where('vdr_workorder_id', $this->vdr_workorder_id)->whereNull('places_released_at'))->count();
     }
 
     /** Places still free. */

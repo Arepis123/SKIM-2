@@ -10,7 +10,7 @@ use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 
 /**
- * Choosing workers for a VDR batch from the recruitment system's biodata: from the batch's country, the
+ * Choosing workers for a VDR batch from the candidates (VDR > Candidates): from the batch's country, the
  * contractor's own (OWN) candidates and CLAB's, not applied for yet. No more than the quota has places for.
  * The list shows CANDIDATES_PAGE at a time ("Show more"), as a country can have thousands waiting.
  * Used by Register batch and by Add workers on a draft batch.
@@ -80,20 +80,57 @@ trait PicksVdrBiodata
                 ->orWhereRelation('recruiter', 'name', 'like', "%{$term}%")));
     }
 
+    /** Back from the Candidates page in the other tab: the list is read again. */
+    public function refreshCandidates(): void
+    {
+        $this->dropUnavailable();
+    }
+
+    public function updatedBiodataIds(): void
+    {
+        $this->resetValidation('biodataIds');
+    }
+
+    /**
+     * Takes off the selection whoever can no longer be applied for, as they are off the list too: put in a batch,
+     * changed or deleted by someone else meanwhile. Says who, above the list.
+     *
+     * @return bool whether anyone was
+     */
+    protected function dropUnavailable(): bool
+    {
+        $available = $this->availableSelected();
+        $gone = array_diff(array_map(intval(...), $this->biodataIds), $available);
+        if (! $gone) {
+            return false;
+        }
+
+        $this->biodataIds = array_map(strval(...), $available);
+        $names = VdrBiodata::whereKey($gone)->orderBy('name')->pluck('name');
+        if ($deleted = count($gone) - $names->count()) {
+            $names->push("{$deleted} deleted from Candidates");
+        }
+        $this->addError('biodataIds', 'Taken off the selection, as they can no longer be applied for here: '.$names->join(', ', ' and ').'. Check the list, then try again.');
+
+        return true;
+    }
+
+    /** @return list<int> the selected candidates that can still be picked. Only those are looked up: a country can have thousands. */
+    private function availableSelected(): array
+    {
+        return VdrBiodata::availableFor($this->pickingFor(), $this->pickingCountry())->whereKey(array_map(intval(...), $this->biodataIds))->orderBy('id')->pluck('id')->all();
+    }
+
     /** @return array<string, array<int, mixed>> */
     protected function biodataRules(): array
     {
-        // Only the selected ones are checked: a country can have thousands of candidates waiting.
-        $available = VdrBiodata::availableFor($this->pickingFor(), $this->pickingCountry())
-            ->whereKey(array_map('intval', $this->biodataIds))->pluck('id')->all();
-
         return [
             'biodataIds' => ['required', 'array', 'min:1', function (string $attribute, mixed $value, \Closure $fail) {
                 if ($problem = $this->pickingFor()->takeProblem(count($value))) {
                     $fail($problem);
                 }
             }],
-            'biodataIds.*' => [Rule::in($available)],
+            'biodataIds.*' => [Rule::in($this->availableSelected())],
         ];
     }
 

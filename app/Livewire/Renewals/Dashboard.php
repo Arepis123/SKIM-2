@@ -108,18 +108,18 @@ class Dashboard extends Component
         return PermitRenewal::stageCounts();
     }
 
-    /** @return list<array{label: string, count: int, url: string, badge: string}> renewals still being worked on, at each stage */
+    /** @return list<array{label: string, count: int, url: string, badge: string}> renewals still being worked on, at each stage; rejected ones to close off only while there are some */
     #[Computed]
     public function stageRows(): array
     {
         $counts = $this->stageCounts;
 
-        return collect(PermitRenewal::openStages())->map(fn (string $stage): array => [
+        return collect(PermitRenewal::openStages())->reject(fn (string $stage): bool => $stage === 'approval_rejected' && ! isset($counts[$stage]))->map(fn (string $stage): array => [
             'label' => PermitRenewal::STAGES[$stage]['label'],
             'count' => (int) ($counts[$stage] ?? 0),
             'url' => route('renewals.index', ['stage' => $stage]),
             'badge' => PermitRenewal::STAGES[$stage]['color'],
-        ])->all();
+        ])->values()->all();
     }
 
     /** @return list<array{label: string, count: int, url: string}> renewals to follow up (PermitRenewal::FOLLOW_UPS) */
@@ -142,7 +142,7 @@ class Dashboard extends Component
         // Counted per pair of dates in the database: a few hundred rows a year
         PermitRenewal::query()
             ->whereDate('submitted_at', '>=', today()->startOfYear()->toDateString())
-            ->where('status', '!=', 'closed')
+            ->whereNotIn('status', ['rejected', 'closed'])
             ->selectRaw('submitted_at, completed_at, count(*) as total')
             ->groupBy('submitted_at', 'completed_at')
             ->toBase()->get()
@@ -250,7 +250,7 @@ class Dashboard extends Component
 
     /**
      * Outsource workers at each step from due to their new contract (OutsourceRenewal::JOURNEY): each links to the
-     * renewals at that step, or, for those due, to opening one.
+     * renewals at that step, or, for those due, to opening one. Those in a rejected renewal show only while there are some.
      *
      * @return list<array{label: string, count: int, url: ?string}>
      */
@@ -263,6 +263,7 @@ class Dashboard extends Component
             'draft' => route('outsource-renewals.index', ['stage' => 'draft']),
             'fomema_started' => route('outsource-renewals.index', ['stage' => 'fomema']),
             'in_approval' => route('outsource-renewals.index', ['stage' => 'in_approval']),
+            'rejected' => route('outsource-renewals.index', ['stage' => 'approval_rejected']),
             'fomema' => route('outsource-renewals.index', ['followUp' => 'fomema']),
             'held' => route('outsource-renewals.index', ['stage' => 'approved']),
             'fwcms' => route('outsource-renewals.index', ['stage' => 'approved']),
@@ -273,7 +274,7 @@ class Dashboard extends Component
             'contract' => $edits ? route('outsource-renewals.contracts') : null,
         ];
 
-        return collect(OutsourceRenewal::journeyCounts())->map(fn (int $count, string $step): array => [
+        return collect(OutsourceRenewal::journeyCounts())->reject(fn (int $count, string $step): bool => $step === 'rejected' && $count === 0)->map(fn (int $count, string $step): array => [
             'label' => OutsourceRenewal::JOURNEY[$step],
             'count' => $count,
             'url' => $lists[$step],

@@ -13,7 +13,6 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
-use LogicException;
 
 /**
  * A payment request (the legacy "Payment request form for Immigration"): an outsource renewal's workers to pay for, a
@@ -21,11 +20,11 @@ use LogicException;
  * convenience fee a request; an appeal is each worker's own amount, by the tests FOMEMA ask for; Lanjutan is one amount
  * a worker, keyed in (the user, 23 Dec 2026); the checkup's amount and fee are kept in Configuration > Renewal > FOMEMA Fees. Each worker's amount is kept with them on the request (the pivot's
  * amount), the fee on the request. One request is at most LIMIT (CLAB's rule), so the workers are split over as many
- * as it takes (split()); a worker is never on two requests for one purpose (cancelled ones aside). Every approval is
+ * as it takes (split()); a worker is never on two requests for one purpose (those cancelled or rejected aside). Every approval is
  * in SKIM, with no printed sign-off (the user, 19 Dec 2026): asking for one sends it to its purpose's approval steps
  * (GoesForApproval; Configuration > Approval Steps has three kinds of payment). At first FOMEMA is approved by Finance,
  * Lanjutan by Operation, Finance, HOU Operation (the form's General Manager) and the CEO. One returned for correction
- * is sent again as it is, or cancelled for another. Once approved, Finance pay it and those on the Mark as paid list mark
+ * is sent again as it is, or cancelled for another; one rejected ends like one cancelled. Once approved, Finance pay it and those on the Mark as paid list mark
  * it paid (StatusLists); a paid Lanjutan moves its workers on to the ePass.
  */
 class PaymentRequest extends Model
@@ -67,11 +66,15 @@ class PaymentRequest extends Model
         'in_approval' => ['label' => 'In approval', 'color' => 'amber'],
         'approved' => ['label' => 'Approved, to pay', 'color' => 'teal'],
         'paid' => ['label' => 'Paid', 'color' => 'green'],
+        'rejected' => ['label' => 'Rejected', 'color' => 'red'],
         'cancelled' => ['label' => 'Cancelled', 'color' => 'zinc'],
     ];
 
     /** A request in these is still open: its workers can't be on another for the purpose. */
     public const OPEN_STAGES = ['draft', 'in_approval', 'approved'];
+
+    /** A request in these ended without being paid: as if it was never asked for, so its workers can be on another. */
+    public const DROPPED_STAGES = ['rejected', 'cancelled'];
 
     protected function casts(): array
     {
@@ -228,6 +231,12 @@ class PaymentRequest extends Model
         return in_array($this->status, self::OPEN_STAGES, true);
     }
 
+    /** Rejected or cancelled: its workers can go on another request. */
+    public function isDropped(): bool
+    {
+        return in_array($this->status, self::DROPPED_STAGES, true);
+    }
+
     /** Approved and not paid: the Mark as paid list's members (StatusLists), or a Super Admin, mark it paid once they pay it. */
     public function canMarkPaid(User $user): bool
     {
@@ -237,7 +246,7 @@ class PaymentRequest extends Model
     /** Paid on $on ($paymentRef: the FPX or bank ref., if any). A Lanjutan payment moves its workers on to the ePass. */
     public function markPaid(User $by, CarbonInterface $on, ?string $paymentRef): void
     {
-        abort_unless($this->canMarkPaid($by) && ! $this->renewal->isDone(), 403);
+        abort_unless($this->canMarkPaid($by) && $this->renewal->paymentsGoOn(), 403);
         $paymentRef = trim((string) $paymentRef) ?: null;
 
         DB::transaction(function () use ($by, $on, $paymentRef) {
@@ -253,7 +262,7 @@ class PaymentRequest extends Model
     /** Still open, by staff who may change the module. */
     public function canCancel(User $user): bool
     {
-        return $this->isOpen() && $user->canEdit(self::MODULE) && ! $this->renewal->isDone();
+        return $this->isOpen() && $user->canEdit(self::MODULE) && $this->renewal->paymentsGoOn();
     }
 
     /**
@@ -339,16 +348,16 @@ class PaymentRequest extends Model
             "{$this->summaryLine()} Next: ".($this->purpose === 'lanjutan' ? 'pay it by FPX on FWCMS' : 'pay it').', then mark it paid.', 'green'));
     }
 
-    /** Rejecting one for good comes with a later update: its approvers return it until then. */
+    /** It ends like one cancelled, with nothing to undo: its workers can go on another request. */
     public function rejectedInApproval(User $by, string $note): void
     {
-        throw new LogicException("A payment request can't be rejected in approval yet: it is returned for correction.");
+        $this->update(['status' => 'rejected']);
+        $this->closeNotices();
     }
 
-    /** One returned waits to be sent again, or cancelled. */
-    public function hasDraft(): bool
+    public function onceRejected(): ?string
     {
-        return true;
+        return $this->renewal->isOpen() ? "Its workers can go on another request, on the renewal's Payment Requests tab." : null;
     }
 
     /** Nothing in it can be changed, so one no longer wanted is cancelled instead. */
@@ -357,6 +366,7 @@ class PaymentRequest extends Model
         return false;
     }
 
+    /** One returned waits to be sent again, or cancelled. */
     public function backToDraft(): void
     {
         $this->update(['status' => 'draft']);
@@ -364,7 +374,7 @@ class PaymentRequest extends Model
 
     public function howToSendAgain(): string
     {
-        return "send it for approval again on the renewal's Payments tab, or cancel it and ask again";
+        return "send it for approval again on the renewal's Payment Requests tab, or cancel it and ask again";
     }
 
     public function approvalName(): string

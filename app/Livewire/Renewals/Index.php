@@ -128,11 +128,11 @@ class Index extends Component
         $this->resetPage();
     }
 
-    /** Drafts ready for the current user to process, longest waiting first. */
+    /** Drafts ready for the current user to process, and rejected ones for them to close off, longest waiting first. */
     #[Computed]
     public function waitingForMe(): Collection
     {
-        return PermitRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no']);
+        return PermitRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no', 'status']);
     }
 
     /** Renewals in approval at a step the current user decides, in Notifications, longest waiting first. */

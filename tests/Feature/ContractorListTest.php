@@ -894,7 +894,7 @@ class ContractorListTest extends TestCase
         $csv = ob_get_clean();
 
         $lines = array_values(array_filter(explode("\n", $csv)));
-        $this->assertStringStartsWith('"Passport no.","Permit no.",Worker,Nationality', $lines[0]);
+        $this->assertStringStartsWith("\xEF\xBB\xBF\"Passport no.\",\"Permit no.\",Worker,Nationality", $lines[0]);
         $this->assertCount(3, $lines);
         $this->assertStringContainsString('Bravo Worker', $lines[1]);
         $this->assertStringContainsString('Alpha Worker', $lines[2]);

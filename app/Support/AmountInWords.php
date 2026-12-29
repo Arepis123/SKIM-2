@@ -25,6 +25,18 @@ class AmountInWords
             .($sen === '' ? '' : ' point '.implode(' ', array_map(fn (string $digit): string => self::ONES[(int) $digit], str_split($sen))));
     }
 
+    /**
+     * As on a cheque, for the payment advice: "Ringgit Malaysia five thousand, two hundred and twenty and cents eighty only".
+     *
+     * @param  string  $rm  as a decimal column has it: "5220.80"
+     */
+    public static function ringgitAndCents(string $rm): string
+    {
+        [$ringgit, $sen] = explode('.', $rm) + [1 => '0'];
+
+        return 'Ringgit Malaysia '.self::whole((int) $ringgit).((int) $sen ? ' and '.((int) $sen === 1 ? 'cent' : 'cents').' '.self::whole((int) $sen) : '').' only';
+    }
+
     private static function whole(int $number): string
     {
         if ($number < 20) {

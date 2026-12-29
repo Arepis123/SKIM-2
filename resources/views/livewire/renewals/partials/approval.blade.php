@@ -30,8 +30,11 @@
     <x-approval-rounds :requests="$renewal->approvalRequests" what="renewal" />
 @endif
 
-@include('livewire.renewals.partials.steps-table', [
-    'heading' => 'After Approval',
-    'text' => 'Each worker goes on alone, so a step can be done for some of them first.',
-    'rows' => $after,
-])
+{{-- None follow once it is rejected for good --}}
+@unless (in_array($renewal->status, ['approval_rejected', 'rejected'], true))
+    @include('livewire.renewals.partials.steps-table', [
+        'heading' => 'After Approval',
+        'text' => 'Each worker goes on alone, so a step can be done for some of them first.',
+        'rows' => $after,
+    ])
+@endunless

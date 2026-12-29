@@ -16,6 +16,8 @@
         $pending = $renewal->pendingSteps();
         $first = collect($pending)->first(fn ($step) => $step['workers']->isNotEmpty()) ?? $pending[0] ?? null;
         $canMarkDone = $renewal->canMarkDone(auth()->user());
+        // Rejected in approval: whoever sent it chooses what to undo, and closes it off
+        $canCloseOff = $renewal->canCloseOff(auth()->user());
         $workers = $renewal->workers;
         $expired = $workers->filter->wasExpired()->count();
         $documentsIn = count(\App\Models\PermitRenewal::REQUIRED_DOCUMENTS) - count($renewal->missingDocuments());
@@ -90,6 +92,8 @@
                 <flux:button variant="primary" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
             @elseif ($editsRenewals && $first)
                 <flux:button variant="primary" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+            @elseif ($canCloseOff)
+                <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
             @elseif ($canMarkDone)
                 <flux:button variant="primary" wire:click="startMarkDone">Mark as done</flux:button>
             @endif
@@ -213,6 +217,8 @@
                         default => 'Passports handed back at the counter.',
                     }" />
             </div>
+        @elseif (in_array($renewal->status, ['approval_rejected', 'rejected'], true))
+            <x-rejection-callout :record="$renewal" what="renewal">Its workers can be in another renewal.</x-rejection-callout>
         @elseif ($renewal->status === 'closed')
             <div class="approval-callout is-info">
                 <flux:callout icon="circle-x" :heading="'Closed on '.$renewal->closed_at?->format('d M Y')" :text="'Reason: '.$renewal->close_reason" />
@@ -332,6 +338,7 @@
                             <flux:text class="card-header-text">
                                 {{ match (true) {
                                     $fromEclab => 'Paid in e-CLAB, which sends only the payment\'s ref. no.',
+                                    $editable && ! $renewal->receipt_no && $renewal->currentAdvice() => 'The official receipt no. and the fees it covers are filled in when Finance issue the receipt from payment advice '.$renewal->currentAdvice()->advice_no.'. The receipt no. is needed before sending for approval.',
                                     $editable => 'Key in the official receipt no. and tick the fees it covers. The receipt no. is needed before sending for approval.',
                                     default => 'As paid with the application.',
                                 } }}
@@ -456,6 +463,8 @@
 
         {{-- What happened to the renewal, and notes to follow up --}}
         <flux:tab.panel name="log" class="tab-panel">
+            @include('livewire.renewals.partials.emails')
+
             @include('livewire.vdr.partials.tracking-log', ['logs' => $renewal->logs, 'what' => 'renewal', 'locked' => $renewal->isDone()])
         </flux:tab.panel>
 
@@ -642,5 +651,6 @@
     @include('livewire.renewals.partials.progress-modals')
     @include('livewire.renewals.partials.runaway-answers-modal')
     @include('livewire.payment-advices.partials.withdraw-modal')
+    <x-close-off-modal :record="$renewal" what="renewal" />
     <x-done-modals :record="$renewal" what="renewal" locks="no more changes or tracking log notes" placeholder="e.g. Missing note added to the tracking log." />
 </div>

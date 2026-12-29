@@ -2,12 +2,13 @@
 
 namespace App\Livewire\Concerns;
 
+use App\Models\VdrBatchWorker;
 use Illuminate\Database\Eloquent\Model;
 
 /**
  * A VDR batch's worker list (ListsRecordWorkers): the Workers tab of the batch (Show, FullPage) and the list of its
- * workers opened in its own browser tab (Workers). Arrival sorts those not arrived yet first, then those arrived,
- * then PTM.
+ * workers opened in its own browser tab (Workers). Status sorts those furthest behind first, then those done, those with
+ * no PLKS to come, then PTM.
  */
 trait ListsVdrBatchWorkers
 {
@@ -15,15 +16,22 @@ trait ListsVdrBatchWorkers
 
     protected static function workerSorts(): array
     {
-        return ['passport_no', 'biodata_type', 'recruiter', 'fwcms_ref', 'quota_approval_no', 'cv_receipt_no', 'entry_date', 'arrival'];
+        return ['passport_no', 'biodata_type', 'recruiter', 'fwcms_ref', 'quota_approval_no', 'cv_receipt_no', 'cv_printed_at', 'evisa', 'entry_date', 'handed_over_at', 'plks_printed_at', 'standing'];
     }
 
     protected function workerSortKey(Model $worker, string $column): int|string
     {
         return match ($column) {
             'recruiter' => mb_strtolower((string) $worker->recruiter?->name),
-            'entry_date' => (string) $worker->entry_date?->format('Y-m-d'),
-            'arrival' => $worker->is_ptm ? 2 : ($worker->entry_date ? 1 : 0),
+            'entry_date', 'cv_printed_at', 'handed_over_at', 'plks_printed_at' => (string) $worker->{$column}?->format('Y-m-d'),
+            // Not submitted, submitted, then printed, each by date
+            'evisa' => $worker->evisa_printed_at ? '2'.$worker->evisa_printed_at->format('Y-m-d') : ($worker->evisa_submitted_at ? '1'.$worker->evisa_submitted_at->format('Y-m-d') : ''),
+            'standing' => match (true) {
+                $worker->is_ptm => 9,
+                $worker->no_plks_at !== null => 8,
+                ($at = $worker->stage()) === null => 7,
+                default => (int) array_search($at, VdrBatchWorker::STAGES, true),
+            },
             default => (string) $worker->{$column},
         };
     }
@@ -44,8 +52,15 @@ trait ListsVdrBatchWorkers
             'FWCMS ref.' => fn (Model $worker) => $worker->fwcms_ref,
             'Quota approval no.' => fn (Model $worker) => $worker->quota_approval_no,
             'CV receipt' => fn (Model $worker) => $worker->cv_receipt_no,
+            'CV printed' => fn (Model $worker) => $worker->cv_printed_at?->format('Y-m-d'),
+            'eVisa submitted' => fn (Model $worker) => $worker->evisa_submitted_at?->format('Y-m-d'),
+            'eVisa printed' => fn (Model $worker) => $worker->evisa_printed_at?->format('Y-m-d'),
             'Entry date' => fn (Model $worker) => $worker->entry_date?->format('Y-m-d'),
-            'Arrival' => fn (Model $worker) => $worker->is_ptm ? 'PTM' : ($worker->entry_date ? 'Arrived' : null),
+            'Handed over' => fn (Model $worker) => $worker->handed_over_at?->format('Y-m-d'),
+            'PLKS printed' => fn (Model $worker) => $worker->plks_printed_at?->format('Y-m-d'),
+            'No PLKS since' => fn (Model $worker) => $worker->no_plks_at?->format('Y-m-d'),
+            'No PLKS reason' => fn (Model $worker) => $worker->no_plks_reason,
+            'Status' => fn (Model $worker) => $worker->standing($this->batch)['label'] ?? null,
         ];
     }
 

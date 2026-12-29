@@ -25,7 +25,7 @@ class ApprovalDecided extends Notification
             'approved' => ['circle-check', 'green', 'approved', "Approved by {$by}. ".$request->approvedNote()],
             'returned' => ['undo-2', 'orange', 'returned for correction', 'Returned by '.str("{$by}: {$request->decision_note}")->finish('.')." {$sendAgain}"],
             'taken_back' => ['undo-2', 'zinc', 'taken back', "Taken back by {$by}. {$sendAgain}"],
-            default => ['circle-x', 'red', 'rejected', "Rejected by {$by}: {$request->decision_note}"],
+            default => ['circle-x', 'red', 'rejected', "Rejected by {$by}: ".(($then = $request->subject->onceRejected()) ? str((string) $request->decision_note)->finish('.')." {$then}" : $request->decision_note)],
         };
 
         return [

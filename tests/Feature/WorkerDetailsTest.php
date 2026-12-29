@@ -242,7 +242,7 @@ class WorkerDetailsTest extends TestCase
             ->set('uploads.0.file_no', 'b1')->call('submit')->assertHasErrors('uploads.0.file_no')
             ->assertSee('Another worker has this passport no.')
             ->set('uploads.0.file_no', '')->call('submit')->assertHasErrors('uploads.0.file_no')
-            ->set('uploads.0.file_no', 'c3194402')->set('numberChoices.passport', 'new')->call('submit')->assertHasErrors(['newDetails.passport.expires_at' => 'required'])
+            ->set('uploads.0.file_no', 'c 3194402')->set('numberChoices.passport', 'new')->call('submit')->assertHasErrors(['newDetails.passport.expires_at' => 'required'])
             ->set('newDetails.passport.issue_place', 'Medan')->set('newDetails.passport.expires_at', '2036-01-31')->call('submit')->assertHasNoErrors();
         $this->assertSame('1 document uploaded. New passport C3194402; E2087904 is now the old passport no.', session('toast'));
         $page->set('docType', 'passport')->assertSee('C3194402-PASS-1.pdf');
@@ -409,10 +409,12 @@ class WorkerDetailsTest extends TestCase
         $edit('passport')->set('form.passport_no', 'E3100201')->call('submit')->assertHasNoErrors();
         $this->assertSame(['E3100201', 'E2087904'], [$worker->fresh()->passport_no, $worker->fresh()->old_passport_no]);
 
-        // The permit no. must be EP + 18 letters or digits; it is saved in capitals.
-        foreach (['KDN/16031/EKAXT1458256', '900516228180525F09', 'EP900516228180525F0'] as $bad) {
+        // The permit no. must be EP + 18 letters or digits, or an old sticker's PF + 7 digits; it is saved in capitals.
+        foreach (['KDN/16031/EKAXT1458256', '900516228180525F09', 'EP900516228180525F0', 'PF123456', 'PF12345678', 'PA1234567', 'PF12345A7'] as $bad) {
             $edit('passport')->set('form.permit_no', $bad)->call('submit')->assertHasErrors('form.permit_no')->assertSee('The permit no. must start with EP');
         }
+        $edit('passport')->set('form.permit_no', 'pf1234567')->call('submit')->assertHasNoErrors();
+        $this->assertSame('PF1234567', $worker->fresh()->permit_no);
         $edit('passport')->set('form.permit_no', 'ep900516228180525f10')->call('submit')->assertHasNoErrors();
         $this->assertSame('EP900516228180525F10', $worker->fresh()->permit_no);
 
@@ -495,6 +497,44 @@ class WorkerDetailsTest extends TestCase
             ->assertSeeInOrder(['Passports', 'E2087904', 'Pematang Siantar', '11 Jan 2033', today()->format('d M Y'), 'Farah Aziz', 'Added in Edit Worker',
                 'A1234567', 'The old passport no. on the record', 'Work permits (PLKS)', 'EP900516228180525F09', $oldPermitExpiry->format('d M Y')]);
         $this->assertSame([], ActivityLog::whereIn('subject_type', [(new WorkerPastPassport)->getMorphClass(), (new WorkerPastPermit)->getMorphClass()])->pluck('id')->all());
+    }
+
+    public function test_a_worker_who_came_back_has_their_passport_on_both_records(): void
+    {
+        Storage::fake();
+        $now = $this->contractor()->workerRecords()->create(['name' => 'Riadi Siahaan', 'passport_no' => 'E2087904', 'nationality' => 'Indonesia', 'gender' => 'male', 'passport_expires_at' => '2033-01-11'])->fresh();
+        $before = $this->riadi($this->contractor(), $this->contractor());
+        $before->update(['status' => 'inactive', 'substatus' => 'Com/Deported', 'came_back_as_id' => $now->id]);
+        $other = $this->contractor()->workerRecords()->create(['name' => 'Budi Santoso', 'passport_no' => 'C1234567', 'nationality' => 'Indonesia']);
+        $staff = User::factory()->create();
+        $edit = fn (Worker $worker) => Livewire::actingAs($staff)->withQueryParams(['section' => 'passport'])->test(EditWorker::class, ['worker' => $worker->fresh()]);
+        $upload = fn (Worker $worker, string $passportNo) => Livewire::actingAs($staff)->test(UploadWorkerDocuments::class, ['worker' => $worker->fresh()])
+            ->set('incoming', [UploadedFile::fake()->create('passport.pdf', 200, 'application/pdf')])->set('uploads.0.type', 'passport')->set('uploads.0.file_no', $passportNo)->call('submit');
+
+        foreach ([$before, $now] as $worker) {
+            $edit($worker)->set('form.passport_issue_place', 'Medan')->call('submit')->assertHasNoErrors();
+            $this->assertSame('Medan', $worker->fresh()->passport_issue_place);
+        }
+        $upload($now, 'E2087904')->assertHasNoErrors();
+
+        // On a new passport since: a copy of the one before, still on the old record, is theirs and changes nothing
+        Worker::replacing('Edit Worker', fn () => $now->fresh()->update(['passport_no' => 'E7777777']));
+        $upload($now, 'e 2087904')->assertHasNoErrors();
+        $upload($before, 'E7777777')->assertHasNoErrors();
+        $this->assertSame(['E7777777', 'E2087904'], [$now->fresh()->passport_no, $before->fresh()->passport_no]);
+        $edit($before)->set('form.passport_no', 'E7777777')->call('submit')->assertHasNoErrors();
+
+        // So does a copy of a passport or permit the old record had before that
+        $before->pastPassports()->create(['passport_no' => 'E1000001', 'replaced_on' => '2020-01-01', 'replaced_by' => 'Aida']);
+        $before->pastPermits()->create(['permit_no' => 'EP900516228180525F01', 'replaced_on' => '2020-01-01', 'replaced_by' => 'Aida']);
+        $upload($now, 'E1000001')->assertHasNoErrors();
+        Livewire::test(UploadWorkerDocuments::class, ['worker' => $now->fresh()])->set('incoming', [UploadedFile::fake()->create('plks.pdf', 200, 'application/pdf')])
+            ->set('uploads.0.type', 'permit')->set('uploads.0.file_no', 'EP900516228180525F01')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['E7777777', null], [$now->fresh()->passport_no, $now->fresh()->permit_no]);
+
+        // Another worker's passport no. is still refused
+        $edit($now)->set('form.passport_no', $other->passport_no)->call('submit')->assertHasErrors(['form.passport_no' => 'unique']);
+        $this->assertSame('Another worker has this passport no.', $upload($now, 'C1234567')->errors()->first('uploads.0.file_no'));
     }
 
     public function test_phones_are_kept_international_and_one_that_cannot_be_told_is_refused(): void

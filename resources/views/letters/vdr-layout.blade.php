@@ -1,7 +1,7 @@
 {{--
     The frame shared by a VDR batch's letters (letters/vdr-*.blade.php), print-ready (A4): the screen-only toolbar,
-    CLAB's letterhead, our reference and the footnote. Each letter's wording is a prototype placeholder: replace it
-    with CLAB's official text.
+    CLAB's letterhead, our reference and the footnote. A letter kept to one page has fit 'is-one-page', one with a wide
+    list 'is-landscape'. Each letter's wording is a prototype placeholder: replace it with CLAB's official text.
 --}}
 <!DOCTYPE html>
 <html lang="en">
@@ -18,7 +18,7 @@
         </div>
     </div>
 
-    <article class="letter">
+    <article class="letter @yield('fit')">
         <header class="letter-head">
             <img src="{{ asset('images/clab-logo.png') }}" alt="Construction Labour Exchange Centre Berhad (CLAB)" class="letter-logo">
         </header>

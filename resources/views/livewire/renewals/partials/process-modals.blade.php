@@ -22,17 +22,10 @@
 
 <flux:modal name="renewal-take-back" class="save-view-modal">
     @if ($canTakeBack)
-        @php $doneSteps = $renewal->approvalRequest->steps->filter->isDecided()->pluck('name'); @endphp
         <form wire:submit="takeBack" class="modal-form">
-            <div>
-                <flux:heading size="lg">Take back renewal {{ $renewal->workorder_no }}?</flux:heading>
-                <flux:text class="card-header-text">
-                    It can then be changed. Mark it as processed again to send it for approval.
-                    @if ($doneSteps->isNotEmpty())
-                        It then starts again from the first step, so {{ $doneSteps->join(', ', ' and ') }} {{ $doneSteps->count() === 1 ? 'is' : 'are' }} done again.
-                    @endif
-                </flux:text>
-            </div>
+            <x-take-back-text :request="$renewal->approvalRequest" :what="'renewal '.$renewal->workorder_no">
+                It can then be changed. Mark it as processed again to send it for approval.
+            </x-take-back-text>
 
             <div class="modal-actions">
                 <flux:modal.close>

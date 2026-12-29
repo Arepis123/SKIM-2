@@ -52,7 +52,7 @@ class PermitRenewalWorker extends Model
         return $this->belongsTo(SpecialPass::class);
     }
 
-    /** Whether the Special Pass linked is pending or in force, so a newer one isn't linked over it. */
+    /** Whether the Special Pass linked is open (SpecialPass::isOpen), so a newer one isn't linked over it. */
     public function hasOpenSpecialPass(): bool
     {
         return (bool) $this->specialPass?->isOpen();

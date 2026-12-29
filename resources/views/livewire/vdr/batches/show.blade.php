@@ -20,13 +20,26 @@
         $canSendBack = $batch->canSendBack(auth()->user());
         $request = $batch->approvalRequest;
         $canTakeBack = $editsVdr && $request?->canBeTakenBackBy(auth()->user());
-        $next = $batch->nextAction();
+        // Each worker goes on alone, so several steps can wait at once: the first is the header's button, the others have theirs beside them
+        $steps = $batch->pendingSteps();
+        $next = collect($steps)->first();
         $letters = collect(\App\Models\VdrBatch::LETTERS)->filter(fn ($letter, $key) => $batch->hasLetter($key));
+        // "Aung Min and Kyaw Zin", or "5 workers"; after a step or a period, nothing when it is every worker
+        $named = fn ($some) => $some->count() <= 3 ? $some->pluck('name')->join(', ', ' and ') : $some->count().' workers';
+        $whom = fn ($some) => $some->count() === $batch->workers->count() ? '' : ' · '.$named($some);
         $noClabQuota = $batch->status === 'approved' && $this->clabQuotas->isEmpty()
             ? "No CLAB quota has {$batch->workers->count()} places left for workers from {$batch->country}. Add one on the Quota page."
             : null;
+        // The other kind of visa than the one the batch's workers come on, or one that no longer holds a worker back: recorded alongside
+        $evisaOpen = $editsVdr && ($batch->evisaWaiting('submitted')->isNotEmpty() || $batch->evisaWaiting('printed')->isNotEmpty());
+        $evisaAlongside = $evisaOpen && ($steps['visa']['modal'] ?? null) !== 'batch-evisa';
+        $cvAlongside = $editsVdr && $batch->cvWaiting()->isNotEmpty() && ($steps['visa']['page'] ?? null) !== 'calling-visa';
+        $toArrive = in_array($batch->status, ['arrived', 'handed_over'], true) ? $batch->toArrive()->count() : 0;
+        $plksPrinted = $batch->workers->whereNotNull('plks_printed_at')->count();
         $standalone ??= false;
         $canMarkDone = $batch->canMarkDone(auth()->user());
+        // Rejected in approval: whoever sent it chooses what to undo, and closes it off
+        $canCloseOff = $batch->canCloseOff(auth()->user());
         // Pages opened from here (Add workers, a stage's form) go back to the batch page on its own when opened from it
         $fromHere = $standalone ? ['full-page' => 1] : [];
     @endphp
@@ -52,6 +65,9 @@
                 <flux:text variant="strong">{{ $contractor->name }}</flux:text>
                 <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }} workers</flux:badge>
                 <flux:badge size="sm" :color="$batch->stageColor()">{{ $batch->stageLabel() }}</flux:badge>
+                @if ($toArrive)
+                    <flux:badge size="sm" color="amber" icon="clock">{{ $toArrive }} still to arrive</flux:badge>
+                @endif
                 <x-done-badge :record="$batch" />
                 @if ($batch->is_replacement)
                     <flux:badge size="sm" color="sky">Replacement</flux:badge>
@@ -59,14 +75,21 @@
             </div>
         </div>
 
-        @if ($editable || $myTick || $canSendBack || $canTakeBack || ($editsVdr && ($next || $batch->canClose())) || $canMarkDone || $letters->isNotEmpty() || $standalone)
+        @if ($editable || $myTick || $canSendBack || $canTakeBack || ($editsVdr && ($next || $batch->canClose())) || $canMarkDone || $canCloseOff || $letters->isNotEmpty() || $standalone)
             <div class="detail-actions">
                 @if ($letters->isNotEmpty())
                     <flux:dropdown position="bottom" align="end">
                         <flux:button icon:trailing="chevron-down">Print</flux:button>
                         <flux:menu>
                             @foreach ($letters as $key => $letter)
-                                <flux:menu.item :icon="$letter['icon']" :href="route('vdr.batches.letter', [$batch, $key])" target="_blank">{{ $letter['label'] }}</flux:menu.item>
+                                {{-- One for each date its workers' visas were printed, or they were handed over or go on contract from, when there are several --}}
+                                @if (($parts = $batch->letterParts($key)) && $parts->count() > 1)
+                                    @foreach ($parts as $part => $paper)
+                                        <flux:menu.item :icon="$letter['icon']" :href="route('vdr.batches.letter', [$batch, $key, 'part' => $part])" target="_blank">{{ $letter['label'] }}, {{ $paper['label'] }}</flux:menu.item>
+                                    @endforeach
+                                @else
+                                    <flux:menu.item :icon="$letter['icon']" :href="route('vdr.batches.letter', [$batch, $key])" target="_blank">{{ $letter['label'] }}</flux:menu.item>
+                                @endif
                                 @if ($key === 'lampiran-a')
                                     <flux:menu.item icon="file-spreadsheet" :href="route('vdr.batches.lampiran-a-excel', $batch)">Lampiran A (Excel)</flux:menu.item>
                                 @endif
@@ -105,6 +128,9 @@
                     @if ($batch->status === 'submitted')
                         <flux:button wire:click="startReject">Rejected by FWCMS</flux:button>
                     @endif
+                    @if ($evisaAlongside)
+                        <flux:button wire:click="startEvisa">Record eVisa</flux:button>
+                    @endif
                     @if ($noClabQuota)
                         <flux:tooltip :content="$noClabQuota">
                             <div>
@@ -114,17 +140,24 @@
                     @elseif (isset($next['page']))
                         <flux:button variant="primary" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => $next['page'], ...$fromHere])" wire:navigate>{{ $next['action'] }}</flux:button>
                     @else
-                        <flux:button variant="primary" wire:click="startProgress">{{ $next['action'] }}</flux:button>
+                        <flux:button variant="primary" wire:click="startProgress('{{ array_key_first($steps) }}')">{{ $next['action'] }}</flux:button>
                     @endif
+                @elseif ($canCloseOff)
+                    <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
                 @elseif ($canMarkDone)
                     <flux:button variant="primary" wire:click="startMarkDone">Mark as done</flux:button>
                 @endif
 
-                @if ($editsVdr && $batch->canClose())
+                @if ($editsVdr && ($batch->canClose() || $cvAlongside))
                     <flux:dropdown position="bottom" align="end">
                         <flux:button icon="ellipsis" aria-label="More actions" />
                         <flux:menu>
-                            <flux:menu.item icon="archive" variant="danger" wire:click="startClose">Close batch</flux:menu.item>
+                            @if ($cvAlongside)
+                                <flux:menu.item icon="stamp" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => 'calling-visa', ...$fromHere])" wire:navigate>Record Calling Visa</flux:menu.item>
+                            @endif
+                            @if ($batch->canClose())
+                                <flux:menu.item icon="archive" variant="danger" wire:click="startClose">Close batch</flux:menu.item>
+                            @endif
                         </flux:menu>
                     </flux:dropdown>
                 @endif
@@ -147,7 +180,7 @@
         </x-stat>
 
         <x-stat label="In this batch" icon="user-plus" color="blue" :value="$snapshot['this']">
-            OWN {{ $types['own'] }} · CLAB {{ $types['clab'] }}{{ $ptm ? ' · '.$ptm.' did not turn up' : '' }}
+            {{ $batch->places_released_at ? $batch->workers->count().' given back' : 'OWN '.$types['own'].' · CLAB '.$types['clab'].($ptm ? ' · '.$ptm.' did not turn up' : '') }}
         </x-stat>
 
         <x-stat label="Left after this batch" icon="calendar-clock" color="amber" :value="$snapshot['left']" :tone="$quota?->expiryTone()">
@@ -191,31 +224,51 @@
         @elseif ($request && in_array($batch->status, ['in_approval', 'approved'], true))
             {{-- Decided in Notifications, step by step --}}
             <x-approval-callout :request="$request" :next="$batch->status === 'approved'" />
-        @elseif ($next)
-            <div class="approval-callout">
-                <flux:callout color="sky" :icon="$next['icon']" :heading="'Next: '.$next['action']">
-                    <flux:callout.text>
-                        {{ $next['text'] }}
-                        @isset($next['info'])
-                            <x-info :about="$next['action']">
-                                @foreach ($next['info'] as $point)
+        @elseif (in_array($batch->status, ['approval_rejected', 'rejected_in_approval'], true))
+            <x-rejection-callout :record="$batch" what="batch">
+                {{ $batch->places_released_at ? 'Its quota places were given back.' : 'The workers in it still use their quota places.' }}
+            </x-rejection-callout>
+        @elseif ($steps)
+            @foreach ($steps as $key => $step)
+                <div class="approval-callout" wire:key="next-{{ $key }}">
+                    <flux:callout color="sky" :icon="$step['icon']" :heading="'Next: '.$step['action'].$whom($step['workers'])" inline>
+                        <flux:callout.text>
+                            {{ $step['text'] }}
+                            @if ($key === 'plks' && $plksPrinted)
+                                {{ $plksPrinted }} issued so far, {{ $step['workers']->count() }} to go.
+                            @endif
+                            <x-info :about="$step['action']">
+                                @foreach ($step['info'] as $point)
                                     <p>{{ $point }}</p>
                                 @endforeach
                             </x-info>
-                        @endisset
-                    </flux:callout.text>
-                </flux:callout>
-            </div>
+                        </flux:callout.text>
+                        @if ($editsVdr && ! $loop->first)
+                            <x-slot name="actions">
+                                @if (isset($step['page']))
+                                    <flux:button size="sm" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => $step['page'], ...$fromHere])" wire:navigate>{{ $step['action'] }}</flux:button>
+                                @else
+                                    <flux:button size="sm" wire:click="startProgress('{{ $key }}')">{{ $step['action'] }}</flux:button>
+                                @endif
+                            </x-slot>
+                        @endif
+                    </flux:callout>
+                </div>
+            @endforeach
         @elseif ($batch->status === 'rejected')
             <div class="approval-callout is-info">
                 <flux:callout color="red" icon="circle-x" :heading="'Rejected by FWCMS on '.$batch->rejected_at?->format('d M Y')"
                     :text="'Reason: '.$batch->reject_reason.' The workers in it still use their quota places.'" />
             </div>
         @elseif ($batch->status === 'completed')
-            @php $inLabour = $batch->workers->whereNotNull('worker_id')->count(); @endphp
+            @php
+                $noPlks = $batch->workers->whereNotNull('no_plks_at')->count();
+                $inLabour = $batch->workers->whereNotNull('worker_id')->whereNull('no_plks_at')->count();
+            @endphp
             <div class="approval-callout is-info">
                 <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$batch->completed_at?->format('d M Y')"
-                    :text="$inLabour.' '.str('worker')->plural($inLabour).' now in Labour with their work permits (PLKS).'" />
+                    :text="$noPlks && ! $plksPrinted ? 'None of its workers got a work permit (PLKS).'
+                        : $inLabour.' '.str('worker')->plural($inLabour).' now in Labour with their work permits (PLKS).'.($noPlks ? ' '.$noPlks.' left without one.' : '')" />
             </div>
         @elseif ($editable)
             <div class="approval-callout is-info" x-data="{ open: true }" x-show="open">
@@ -246,13 +299,18 @@
         {{-- Once it has ended: marked as done for audit, or to mark --}}
         <x-done-callout :record="$batch" what="batch" />
 
-        {{-- Outsource: the workers must come back to CLAB when the contract ends --}}
+        {{-- Outsource: the workers must come back to CLAB when their contract ends, those whose ends first here --}}
         @if ($returnTone = $batch->returnTone())
-            @php $onContract = $batch->workersOnContract(); @endphp
+            @php
+                $dueBackAt = $batch->returnDueAt();
+                $onContract = $batch->placedContracts;
+                $later = $onContract->reject(fn ($contract) => $contract->ends_at->equalTo($dueBackAt))->count();
+                $firstBack = $onContract->count() - $later;
+            @endphp
             <div class="approval-callout" x-data="{ open: true }" x-show="open">
                 <flux:callout :color="$returnTone === 'overdue' ? 'red' : 'amber'" icon="calendar"
-                    :heading="($returnTone === 'overdue' ? 'Overdue: workers were due back to CLAB on ' : 'Workers due back to CLAB by ').$batch->contract_ends_at->format('d M Y')"
-                    :text="$onContract->count().' outsourced '.str('worker')->plural($onContract->count()).' still with '.$contractor->name.' on the contract. Arrange their return to CLAB.'">
+                    :heading="($returnTone === 'overdue' ? 'Overdue: workers were due back to CLAB on ' : 'Workers due back to CLAB by ').$dueBackAt->format('d M Y')"
+                    :text="$firstBack.' outsourced '.str('worker')->plural($firstBack).' still with '.$contractor->name.' on the contract. Arrange their return to CLAB.'.($later ? ' '.$later.' more '.($later === 1 ? 'is' : 'are').' due back later.' : '')">
                     <x-slot name="controls">
                         <flux:button size="sm" variant="ghost" icon="x" aria-label="Close" x-on:click="open = false" />
                     </x-slot>
@@ -261,7 +319,7 @@
         @endif
 
         {{-- Workers who did not turn up: their places stay used, and a replacement batch can apply for others --}}
-        @if ($ptm && in_array($batch->status, ['arrived', 'handed_over', 'completed'], true))
+        @if ($ptm && in_array($batch->status, ['visa_approved', 'arrived', 'handed_over', 'completed'], true))
             <div class="approval-callout" x-data="{ open: true }" x-show="open">
                 <flux:callout color="amber" icon="user-x" :heading="$ptm.' '.str('worker')->plural($ptm).' did not turn up (PTM)'"
                     :text="'Their places stay used. A replacement batch applies for other workers'.($quotaProblem ? ', once the workorder has places: '.lcfirst($quotaProblem) : ' in their place, using places of its own.')" inline>
@@ -425,6 +483,11 @@
 
                 <flux:card size="sm">
                     <flux:heading>Progress</flux:heading>
+                    @php
+                        // "12 Dec 2026", or "12 Dec 2026 to 28 Dec 2026" when its workers' dates differ
+                        $dates = fn (string $column) => ($on = $batch->workers->pluck($column)->filter())->isEmpty() ? '—'
+                            : $on->min()->format('d M Y').($on->min()->equalTo($on->max()) ? '' : ' to '.$on->max()->format('d M Y')).' · '.$on->count().' of '.$batch->workers->count();
+                    @endphp
                     <div>
                         @foreach (\App\Models\VdrBatch::TICKS as $step)
                             <div>
@@ -445,21 +508,35 @@
                             <flux:heading>{{ $batch->clabQuota?->approval_no ?? '—' }}</flux:heading>
                         </div>
                         <div>
-                            <flux:text>Calling Visa approved</flux:text>
+                            <flux:text>Visa approved</flux:text>
                             <flux:heading>{{ $batch->visa_approved_at?->format('d M Y') ?? '—' }}</flux:heading>
                         </div>
                         <div>
+                            <flux:text>Calling Visa printed</flux:text>
+                            <flux:heading>{{ $dates('cv_printed_at') }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>eVisa</flux:text>
+                            <flux:heading>{{ ($evisas = $batch->workers->whereNotNull('evisa_submitted_at'))->isNotEmpty() ? $evisas->count().' submitted · '.$evisas->whereNotNull('evisa_printed_at')->count().' printed' : '—' }}</flux:heading>
+                        </div>
+                        <div>
                             <flux:text>Arrived</flux:text>
-                            <flux:heading>{{ $batch->arrived_at ? $batch->arrived_at->format('d M Y').' · '.$batch->workers->where('is_ptm', false)->count().' of '.$batch->workers->count() : '—' }}</flux:heading>
+                            <flux:heading>{{ $dates('entry_date') }}</flux:heading>
                         </div>
                         <div>
                             <flux:text>Handed over</flux:text>
-                            <flux:heading>{{ $batch->handed_over_at?->format('d M Y') ?? '—' }}</flux:heading>
+                            <flux:heading>{{ $dates('handed_over_at') }}</flux:heading>
                         </div>
                         <div>
                             <flux:text>PLKS issued</flux:text>
-                            <flux:heading>{{ $batch->completed_at?->format('d M Y') ?? '—' }}</flux:heading>
+                            <flux:heading>{{ $dates('plks_printed_at') }}</flux:heading>
                         </div>
+                        @if ($batch->workers->whereNotNull('no_plks_at')->isNotEmpty())
+                            <div>
+                                <flux:text>No PLKS will come</flux:text>
+                                <flux:heading>{{ $dates('no_plks_at') }}</flux:heading>
+                            </div>
+                        @endif
                         @if ($batch->rejected_at)
                             <div>
                                 <flux:text>Rejected by FWCMS</flux:text>
@@ -480,14 +557,20 @@
                     <flux:card size="sm">
                         <flux:heading>Outsource contract</flux:heading>
                         <div>
-                            <div>
-                                <flux:text>Generated</flux:text>
-                                <flux:heading>{{ $batch->contract_generated_at ? $batch->contract_generated_at->format('d M Y').' · '.$batch->contract_generated_by : 'Not generated yet' }}</flux:heading>
-                            </div>
-                            <div>
-                                <flux:text>{{ $batch->handed_over_at ? 'Contract period' : 'Planned period' }}</flux:text>
-                                <flux:heading>{{ $batch->contract_starts_at ? $batch->contract_starts_at->format('d M Y').' to '.$batch->contract_ends_at->format('d M Y') : '—' }}</flux:heading>
-                            </div>
+                            @forelse ($batch->letterParts('contract') as $paper)
+                                {{-- Generated on different days, maybe: the last one's --}}
+                                @php $one = $paper['workers']->sortBy('contract_generated_at')->last(); @endphp
+                                <div>
+                                    <flux:text>{{ $one->handed_over_at ? 'Contract period' : 'Planned period' }}{{ $whom($paper['workers']) }}</flux:text>
+                                    <flux:heading>{{ $one->contract_starts_at->format('d M Y') }} to {{ $one->contractEndsAt()->format('d M Y') }}</flux:heading>
+                                    <flux:text size="sm">Generated {{ $one->contract_generated_at->format('d M Y') }} · {{ $one->contract_generated_by }}</flux:text>
+                                </div>
+                            @empty
+                                <div>
+                                    <flux:text>Contract</flux:text>
+                                    <flux:heading>Not generated yet</flux:heading>
+                                </div>
+                            @endforelse
                             <div>
                                 <flux:text>Due back to CLAB</flux:text>
                                 <flux:heading>
@@ -588,17 +671,10 @@
     {{-- In approval: taken back by whoever ticked Processed, or a Super Admin --}}
     <flux:modal name="batch-take-back" class="save-view-modal">
         @if ($canTakeBack)
-            @php $doneSteps = $request->steps->filter->isDecided()->pluck('name'); @endphp
             <form wire:submit="takeBack" class="modal-form">
-                <div>
-                    <flux:heading size="lg">Take back batch {{ $batch->batch_no }}?</flux:heading>
-                    <flux:text class="card-header-text">
-                        It becomes a draft, so its workers can change. Tick Received and Processed again to send it for approval.
-                        @if ($doneSteps->isNotEmpty())
-                            It then starts again from the first step, so {{ $doneSteps->join(', ', ' and ') }} {{ $doneSteps->count() === 1 ? 'is' : 'are' }} done again.
-                        @endif
-                    </flux:text>
-                </div>
+                <x-take-back-text :request="$request" :what="'batch '.$batch->batch_no">
+                    It becomes a draft, so its workers can change. Tick Received and Processed again to send it for approval.
+                </x-take-back-text>
 
                 <div class="modal-actions">
                     <flux:modal.close>
@@ -630,5 +706,6 @@
     </flux:modal>
     @include('livewire.vdr.batches.partials.progress-modals')
     @include('livewire.payment-advices.partials.withdraw-modal')
+    <x-close-off-modal :record="$batch" what="batch" />
     <x-done-modals :record="$batch" what="batch" locks="no more changes, documents or tracking log notes" placeholder="e.g. Missing FCL copies uploaded." />
 </div>

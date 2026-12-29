@@ -23,7 +23,7 @@ class DatabaseSeeder extends Seeder
     {
         // User::factory(10)->create();
 
-        // Demo accounts (password: "password") — handy for trying the account switcher.
+        // Demo accounts (password: "password"), listed in the header's menu on test copies (config/prototype.php).
         foreach ([
             ['name' => 'Redzuan', 'email' => 'test@example.com', 'role' => User::ROLE_SUPER_ADMIN],
             // Management who follow every approval request but don't decide them.

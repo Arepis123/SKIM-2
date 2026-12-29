@@ -106,8 +106,8 @@ class ApprovalSetupTest extends TestCase
 
         $this->actingAs($this->superAdmin())->get(route('configuration', 'approval-steps'))->assertOk()
             ->assertSeeInOrder(['Approvals', 'Approval Steps', 'Status Lists'])
-            ->assertSeeInOrder(['Special Pass application', 'Reject On', 'Approved by CEO', 'No one picked yet'])
-            ->assertSeeInOrder(['VDR batch', 'Reject Off', 'Verified by HOU Operation', 'Lim Siew Peng', 'Lim Siew Peng', 'Verified by Finance', 'No one picked yet'])
+            ->assertSeeInOrder(['Special Pass application', 'Approvers may reject', 'Approved by CEO', 'No one picked yet'])
+            ->assertSeeInOrder(['VDR batch', 'Approvers may reject', 'Verified by HOU Operation', 'Lim Siew Peng', 'Lim Siew Peng', 'Verified by Finance', 'No one picked yet'])
             ->assertSeeInOrder(['FOMEMA checkup payment', 'Approved by Finance', 'Chong Mei Ling', 'Chong Mei Ling is deactivated.']);
     }
 

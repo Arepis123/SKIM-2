@@ -285,7 +285,7 @@ class RenewalSeeder extends Seeder
         DB::table('notifications')->whereIn('data->approval_request_id', $requests)->delete();
         DB::table('notifications')->where('type', PermitRenewalNotice::class)->delete();
         ApprovalRequest::whereKey($requests)->delete();
-        foreach (['permit_renewal_logs', 'old_permit_renewal_approval_steps', 'permit_renewal_workers', 'permit_renewals'] as $table) {
+        foreach (['permit_renewal_logs', 'permit_renewal_workers', 'permit_renewals'] as $table) {
             DB::table($table)->delete();
         }
     }
@@ -617,7 +617,7 @@ class RenewalSeeder extends Seeder
             'receipt_no' => match (true) {
                 ! $paid => null,
                 (bool) $eclabNo => sprintf('OR-L-%06d-%d', mt_rand(100000, 999999), mt_rand(1000, 99999)),
-                default => 'OR'.mt_rand(100000, 199999).'-'.$branch,
+                default => 'OR'.mt_rand(100000, 199999).'-KL',
             },
             'fees' => $paid && ! $eclabNo ? array_keys(PermitRenewal::FEES) : null,
         ]);

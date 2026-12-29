@@ -45,9 +45,7 @@
                     @endforeach
                 </flux:select>
                 <flux:date-picker wire:model="date" label="Date" :max="today()->toDateString()" />
-                @if ($action === 'registered')
-                    <flux:input wire:model="clinic" label="Clinic" badge="Optional" />
-                @elseif ($action === 'unfit')
+                @if ($action === 'unfit')
                     <flux:field>
                         <flux:label>Reason</flux:label>
                         <flux:autocomplete wire:model="unfitReason" placeholder="Choose or type a reason">

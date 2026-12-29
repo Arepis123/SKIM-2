@@ -6,6 +6,7 @@ use App\Livewire\Reports\Index;
 use App\Models\ActivityLog;
 use App\Models\Contractor;
 use App\Models\PermitRenewal;
+use App\Models\Receipt;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
@@ -14,6 +15,7 @@ use App\Models\VdrQuota;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use Carbon\Carbon;
+use Database\Factories\ReceiptFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
@@ -80,7 +82,7 @@ class ReportTest extends TestCase
         Livewire::withQueryParams(['module' => 'vdr'])->actingAs($labour)->test(Index::class)->assertViewHas('current', 'vdr');
         Livewire::withQueryParams(['module' => 'vdr'])->actingAs($labour)->test(Index::class, ['report' => 'worker-headcount'])->assertViewHas('current', 'labour'); // the open report's
         $this->get(route('reports.index', ['module' => 'contractor']))->assertForbidden();
-        $this->get(route('reports.index', ['module' => 'finance']))->assertNotFound(); // no reports yet
+        $this->get(route('reports.index', ['module' => 'local-transfer']))->assertNotFound(); // no reports yet
         $this->get(route('reports.index', ['module' => 'nonsense']))->assertNotFound();
 
         $this->get(route('reports.index', 'worker-headcount'))->assertOk()->assertSee('Data shown for')
@@ -284,6 +286,45 @@ class ReportTest extends TestCase
 
         $page->set('filters.kind', 'client');
         $this->assertSame(['KDN/CLIENT/1'], array_column(array_slice($this->exported($page), 1), 0));
+    }
+
+    public function test_payments_received_lists_a_days_receipts_for_the_payment_types_picked(): void
+    {
+        $this->travelTo('2026-12-28 10:00');
+        $of = fn (int $number, string $type, string $on, array $fees): ReceiptFactory => Receipt::factory()->paying($fees)->state(['number' => $number, 'payment_type' => $type, 'received_on' => $on, 'received_from' => "Payer {$number}"]);
+        $of(3, 'fomema', '2026-12-28', ['fomema_medical' => [200.50], 'fomema_processing' => [20, 1.60]])->create();
+        $of(2, 'sicw', '2026-12-28', ['sicw_class' => [1040]])->create();
+        $of(4, 'sicw', '2026-12-28', ['sicw_class' => [999]])->cancelled()->create();
+        $of(1, 'fomema', '2026-12-26', ['fomema_medical' => [100]])->create();
+        $staff = User::factory()->create(['modules' => ['finance']]);
+
+        // Today's, in the order issued; a cancelled one has no amounts, so the columns add up to the figures
+        $page = Livewire::actingAs($staff)->test(Index::class, ['report' => 'daily-receipts'])->assertSee('28 Dec 2026, all payment types')->assertSee('1,040.00');
+        $rows = $this->exported($page);
+        $this->assertSame(['Receipt no.', 'Date', 'Received from', 'Payment type', 'Amount (RM)', 'SST (RM)', 'Total (RM)', 'Status'], array_values(array_intersect_key($rows[0], array_flip($shown = [0, 1, 2, 3, 4, 5, 6, 7]))));
+        $this->assertSame([
+            ['OR000002-KL', '2026-12-28', 'Payer 2', 'SICW', '1040', '0', '1040', 'Issued'],
+            ['OR000003-KL', '2026-12-28', 'Payer 3', 'Fomema', '220.5', '1.6', '222.1', 'Issued'],
+            ['OR000004-KL', '2026-12-28', 'Payer 4', 'SICW', '', '', '', 'Cancelled'],
+        ], array_map(fn (array $row): array => array_values(array_intersect_key($row, array_flip($shown))), array_slice($rows, 1)));
+        $this->assertSame(['Receipts issued' => 2, 'Before service tax' => 'RM 1,260.50', 'Service tax' => 'RM 1.60', 'Total received' => 'RM 1,262.10', 'Cancelled' => 1], $this->figures($page));
+        $this->assertSame(['SICW' => 1040.0, 'Fomema' => 222.1], array_column($this->chartRows($page), 'total', 'label'));
+
+        // Several payment types at once, for more days: a day without receipts is a gap in the chart
+        $page->set('filters.period', ['start' => '2026-12-26', 'end' => '2026-12-28'])->set('filters.types', ['fomema', 'cancel_permit', 'nonsense'])
+            ->assertSet('filters.types', ['cancel_permit', 'fomema'])->assertSee('Payer 1')->assertSee('Payer 3')->assertDontSee('Payer 2');
+        $this->assertSame(['26 Dec' => 100.0, '27 Dec' => 0.0, '28 Dec' => 222.1], array_column($this->chartRows($page, 1), 'total', 'label'));
+        $this->get($page->instance()->printUrl())->assertOk()->assertSeeInOrder(['Cancel Permit, Fomema', 'Payer 1', 'Payer 3', 'FN01'])->assertDontSee('Payer 2');
+
+        // A discount has its own column only when there is one
+        $this->assertNotContains('Discount (RM)', $rows[0]);
+        $of(5, 'sicw', '2026-12-28', ['sicw_class' => [100]])->create(['discount' => 10, 'total' => 90]);
+        $page->set('filters.types', ['sicw']);
+        $this->assertSame(['Discount (RM)' => '10', 'Total (RM)' => '90'], array_intersect_key(array_combine($this->exported($page)[0], $this->exported($page)[3]), ['Discount (RM)' => 0, 'Total (RM)' => 0]));
+        $this->assertSame('RM 1,130.00', $this->figures($page)['Total received']);
+
+        $page->set('filters.types', [])->set('filters.status', 'cancelled')->assertSee('Payer 4')->assertDontSee('Payer 3');
+        $this->assertSame(['Receipts issued' => 0, 'Total received' => 'RM 0.00', 'Cancelled' => 1], array_intersect_key($this->figures($page), ['Receipts issued' => 0, 'Total received' => 0, 'Cancelled' => 0]));
     }
 
     public function test_reports_are_exported_and_printed_with_their_filters_and_logged(): void

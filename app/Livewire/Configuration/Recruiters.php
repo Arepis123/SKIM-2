@@ -16,8 +16,8 @@ use Livewire\WithPagination;
 
 /**
  * Configuration > Labour > Recruiters: the recruitment agencies on workers and VDR biodata. Super Admin add one,
- * correct its name or country, and hide one from a worker's details. Records link to a recruiter, so a rename shows
- * on them all; only one no record has is deleted. The recruitment system may still name a hidden one on new biodata.
+ * correct its name or country, and hide one from a worker's or a VDR candidate's details. Records link to a recruiter,
+ * so a rename shows on them all; only one no record has is deleted.
  */
 class Recruiters extends Component
 {

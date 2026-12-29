@@ -141,13 +141,6 @@ class Index extends Component
         return collect(VdrQuota::STATES)->map(fn ($label, string $state) => $this->query()->inState($state)->count())->all();
     }
 
-    /** @return array<string, int> quotas of each kind (the tabs) */
-    #[Computed]
-    public function kindCounts(): array
-    {
-        return VdrQuota::query()->selectRaw('kind, count(*) as total')->groupBy('kind')->pluck('total', 'kind')->all();
-    }
-
     /**
      * The figures above the tabs: places left in valid quotas of each kind, and quotas expiring with places unused.
      *

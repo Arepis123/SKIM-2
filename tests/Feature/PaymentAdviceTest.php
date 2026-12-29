@@ -82,7 +82,7 @@ class PaymentAdviceTest extends TestCase
     public function test_an_advice_without_a_payer_or_fees_or_with_a_wrong_phone_is_not_issued(): void
     {
         Livewire::actingAs($this->staff())->test(Form::class)->set('paymentType', 'others')->set('phone', '12')->call('submit')
-            ->assertHasErrors(['issuedTo' => 'required', 'lines' => 'required', 'phone' => 'regex']);
+            ->assertHasErrors(['issuedTo' => 'required', 'phone' => 'regex'])->assertSee('Key in the amount of at least one fee.');
 
         $this->assertSame(0, PaymentAdvice::count());
     }
@@ -129,11 +129,11 @@ class PaymentAdviceTest extends TestCase
         $this->renewalAdvice($staff, $this->contractor())->call('submit')->assertHasNoErrors();
         $advice = PaymentAdvice::sole();
 
-        $this->receiptFrom($staff, $advice)->assertSee('For payment advice P/EXT/000001')->assertSet('receivedFrom', 'Bina Jaya Sdn. Bhd.')->call('submit')->assertHasNoErrors();
+        $this->receiptFrom($staff, $advice)->assertSee('For payment advice P/EXT/000001')->call('submit')->assertHasNoErrors();
 
         $receipt = Receipt::sole();
-        $this->assertSame([$advice->id, 'renewal_permit', $advice->contractor_id, 3, 'Myanmar', '7792.70'],
-            [$receipt->payment_advice_id, $receipt->payment_type, $receipt->contractor_id, $receipt->workers_count, $receipt->country, $receipt->total]);
+        $this->assertSame([$advice->id, 'Bina Jaya Sdn. Bhd.', 'renewal_permit', $advice->contractor_id, 3, 'Myanmar', '7792.70'],
+            [$receipt->payment_advice_id, $receipt->received_from, $receipt->payment_type, $receipt->contractor_id, $receipt->workers_count, $receipt->country, $receipt->total]);
         $this->assertSame($advice->lines->pluck('amount', 'fee')->all(), $receipt->lines->pluck('amount', 'fee')->all());
         $this->assertSame('paid', $advice->fresh()->status());
         Livewire::actingAs($staff)->test(Show::class, ['advice' => $advice->fresh()])->assertSee($receipt->receipt_no)->assertDontSee('Issue receipt')->assertDontSee('Withdraw');
@@ -153,8 +153,10 @@ class PaymentAdviceTest extends TestCase
         $staff = $this->staff();
         $paid = PaymentAdvice::factory()->asking(['transit_fees' => [100, 8]])->create(['payment_type' => 'others']);
         $withdrawn = PaymentAdvice::factory()->asking(['transit_fees' => [100, 8]])->create(['payment_type' => 'others']);
-        $open = $this->receiptFrom($staff, $paid);
-        $openToo = $this->receiptFrom($staff, $withdrawn);
+        // To someone who is no contractor: their name comes from the advice, their TIN and ROC are keyed in
+        $numbers = ['payerTin' => 'C2088005', 'payerRoc' => '202001012345'];
+        $open = $this->receiptFrom($staff, $paid)->assertSet('payerIs', 'other')->assertSet('receivedFrom', $paid->issued_to)->set($numbers);
+        $openToo = $this->receiptFrom($staff, $withdrawn)->set($numbers);
         $page = Livewire::actingAs($staff)->test(Show::class, ['advice' => $paid]);
 
         $receipt = Receipt::factory()->create(['payment_advice_id' => $paid->id]);
@@ -183,7 +185,7 @@ class PaymentAdviceTest extends TestCase
 
     public function test_a_receipt_has_todays_sst_when_the_rate_changed_after_the_advice(): void
     {
-        $advice = PaymentAdvice::factory()->asking(['transportation' => [200, 16]])->create(['payment_type' => 'others']);
+        $advice = PaymentAdvice::factory()->asking(['transportation' => [200, 16]])->create(['payment_type' => 'others', 'contractor_id' => $this->contractor()->id]);
         ReceiptFees::setRates(['sst_percent' => 10]);
 
         $this->receiptFrom($this->staff(), $advice)->call('submit')->assertHasNoErrors();
@@ -198,13 +200,42 @@ class PaymentAdviceTest extends TestCase
         $this->renewalAdvice($this->staff(), $this->contractor())->set('remarks', 'Batch 7')->call('submit')->assertHasNoErrors();
 
         $this->get(route('finance.advices.print', PaymentAdvice::sole()))->assertOk()->assertSeeInOrder([
-            'PAYMENT ADVICE', 'Bina Jaya Sdn. Bhd.', 'P/EXT/000001', 'Encik Salleh', 'RENEWAL PERMIT', '3 - MYANMAR',
-            'RENEWAL PERMIT', 'ADMIN FEE EXT', '300.00', '900.00', 'GREEN CARD', '60.00', '180.00', 'JIM', 'PLKS', 'LEVY (NORMAL)', '1,850.00', '5,550.00', 'INSURANCE', 'IG', '64.00', 'FWHS', '398.80',
-            'Total Before Service Tax (RM)', '7,706.30', 'Add Service Tax @ 8% on 1,080.00', '86.40', 'Total to Pay (RM)', '7,792.70',
-            'SEVEN THOUSAND, SEVEN HUNDRED AND NINETY-TWO POINT SEVEN RINGGIT MALAYSIA ONLY', 'Batch 7',
-            'CONSTRUCTION LABOUR EXCHANGE CENTRE BERHAD', '8600055032', 'P/EXT/000001', 'fin_payment@clab.com.my', 'Chong Mei Ling',
-        ])->assertDontSee('WITHDRAWN');
+            'PAYMENT ADVICE', 'Bina Jaya Sdn. Bhd.', 'Encik Salleh', 'P/EXT/000001', 'Renewal Permit', '3 (Myanmar)',
+            'CLAB', 'Admin fee (renewal)', '300.00', '900.00', 'Green card', '60.00', '180.00', 'Immigration (JIM)', 'PLKS', 'Processing fee', 'Levy (normal)', '1,850.00', '5,550.00',
+            'Insurance', 'Insurance Guarantee (IG)', 'Group premium', '64.00', 'Hospital insurance (FWHS)', 'Group premium', '398.80',
+            'Total before service tax', '7,706.30', "Service tax 8% on CLAB's fees (RM 1,080.00)", '86.40', 'Total to pay (RM)', '7,792.70',
+            'Ringgit Malaysia seven thousand, seven hundred and ninety-two and cents seventy only', 'Batch 7',
+            'How to pay', 'RM 7,792.70', 'CONSTRUCTION LABOUR EXCHANGE CENTRE BERHAD', '8600055032', 'P/EXT/000001', 'After you pay',
+            'Please email your proof of payment to', 'fin_payment@clab.com.my', 'once payment has been made.',
+            'An official receipt will be issued upon confirmation of payment and receipt of all required documents.', 'Chong Mei Ling',
+        ])->assertDontSee('WITHDRAWN')->assertDontSee('Pay the total to CLAB');
         $this->assertSame(['viewed', 'P/EXT/000001'], array_values(ActivityLog::latest('id')->first()->only(['action', 'subject_name'])));
+    }
+
+    public function test_the_printed_advice_lists_clabs_own_fees_together_before_those_it_collects_for_others(): void
+    {
+        $advice = PaymentAdvice::factory()->create(['payment_type' => 'vdr_outsource', 'workers_count' => 2, 'country' => 'Bangladesh']);
+        foreach (['fomema_medical', 'salary_deposit', 'fomema_processing', 'jim_fees', 'transit_fees', 'renewal_green_card', 'contractor_renewal_1', 'insurance_ig'] as $fee) {
+            $advice->lines()->create(['fee' => $fee, 'amount' => 100, 'sst' => 0]);
+        }
+
+        $rows = collect($advice->printedRows())->mapWithKeys(fn (array $group): array => [$group['for'] => array_column($group['fees'], 'unit', 'label')])->all();
+
+        $this->assertSame([
+            'CLAB' => ['FOMEMA processing fees' => '50.00', 'Green card' => '50.00', 'Contractor renewal (1 year)' => '50.00', 'Transit centre' => '50.00'],
+            'Immigration (JIM)' => ['Processing fee' => '50.00'],
+            'FOMEMA' => ['Medical' => '50.00'],
+            'Insurance' => ['Insurance Guarantee (IG)' => null],
+            'Others' => ['Salary deposit' => '50.00'],
+        ], $rows);
+    }
+
+    public function test_an_advice_with_no_service_tax_says_so(): void
+    {
+        $advice = PaymentAdvice::factory()->asking(['jim_cancel_permit' => [500]])->create(['payment_type' => 'cancel_permit', 'workers_count' => 1, 'country' => 'Nepal']);
+
+        $this->actingAs($this->staff())->get(route('finance.advices.print', $advice))
+            ->assertSeeInOrder(['Service tax 8% (not charged on these fees)', '0.00', 'Ringgit Malaysia five hundred only']);
     }
 
     public function test_the_list_filters_by_status_and_adds_up_what_waits_and_what_was_paid(): void

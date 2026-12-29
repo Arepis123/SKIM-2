@@ -26,7 +26,7 @@
             <flux:heading>Payment advice</flux:heading>
             <div class="form-grid card-form">
                 <flux:select wire:model.live="paymentType" variant="listbox" searchable label="Payment type" placeholder="What it is for" :disabled="$editing !== null">
-                    @foreach (\App\Models\Receipt::TYPES as $key => $meta)
+                    @foreach ($this->paymentTypes() as $key => $meta)
                         <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                     @endforeach
                 </flux:select>

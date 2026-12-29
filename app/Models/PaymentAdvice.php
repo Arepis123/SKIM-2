@@ -42,7 +42,7 @@ class PaymentAdvice extends Model
     ];
 
     /** The middle of an advice no., as legacy's (P/EXT/038154); any other payment type has its own code (Receipt::TYPES). */
-    private const CODES = ['renewal_permit' => 'EXT', 'vdr' => 'VDR', 'local_worker' => 'LOCAL'];
+    private const CODES = ['renewal_permit' => 'EXT', 'vdr_outsource' => 'VDR', 'vdr_case' => 'VDR', 'local_worker' => 'LOCAL'];
 
     /** Days an advice may wait before it is counted as late. */
     public const LATE_DAYS = 30;
@@ -138,7 +138,7 @@ class PaymentAdvice extends Model
         }, 3));
     }
 
-    /** Issued before there was an application: used for this one from now. */
+    /** Issued before there was an application: used for this one from now, with its receipt no. if it is paid already. */
     public function useFor(PermitRenewal|VdrBatch $subject, User $by): void
     {
         DB::transaction(function () use ($subject, $by): void {
@@ -147,6 +147,9 @@ class PaymentAdvice extends Model
 
             $this->subject()->associate($subject)->save();
             $this->tellSubject("Payment advice {$this->advice_no}, issued before the application, is used for it.", $by);
+            if ($advice->receipt) {
+                $subject->fillInReceipt($advice->receipt, $this->advice_no, $by);
+            }
         });
     }
 
@@ -207,7 +210,7 @@ class PaymentAdvice extends Model
     /** Whether $user sees and prints it: in Finance, or in the module its payment type belongs to. */
     public function canBeSeenBy(User $user): bool
     {
-        $module = array_search($this->payment_type, AdvisedWork::PAYMENT_TYPES, true);
+        $module = array_find_key(AdvisedWork::PAYMENT_TYPES, fn (array $types): bool => in_array($this->payment_type, $types, true));
 
         return $user->canOpen('finance') || ($module && $user->canOpen($module));
     }
@@ -261,24 +264,28 @@ class PaymentAdvice extends Model
     }
 
     /**
-     * Printed: a row a fee, under whom it is paid to. Before CLAB's service tax, which has its own row below, but with an
-     * insurer's SST in it, as on the receipt. A unit price is given where the workers divide the fee to the sen.
+     * Printed: a row a fee, under whose it is, CLAB's own first. Before CLAB's service tax, which has its own row below, but
+     * with an insurer's SST in it, as on the receipt. A unit price is given where the workers divide the fee to the sen;
+     * an insurance premium is for them all together.
      *
-     * @return list<array{payee: string, fees: list<array{label: string, unit: ?string, total: string}>}>
+     * @return list<array{for: string, fees: list<array{label: string, premium: bool, unit: ?string, total: string}>}>
      */
     public function printedRows(): array
     {
-        return array_map(fn (array $group): array => [
-            'payee' => mb_strtoupper($group['payee']),
-            'fees' => array_map(function (PaymentAdviceLine $line): array {
+        return collect($this->linesByPayee())->flatMap(fn (array $group): array => $group['lines'])
+            ->groupBy(fn (PaymentAdviceLine $line): string => ReceiptFees::collectedFor($line->fee))
+            ->sortBy(fn ($lines, string $for): int => $for === 'CLAB' ? 0 : 1)
+            ->map(fn ($lines, string $for): array => ['for' => $for, 'fees' => $lines->map(function (PaymentAdviceLine $line): array {
                 $total = ReceiptFees::sen(self::totals([$line->fee => $line->only(['amount', 'sst'])])['amount']);
+                $isPremium = ! ReceiptFees::sstIsClabs($line->fee);
 
                 return [
                     'label' => $line->printed(),
-                    'unit' => ReceiptFees::sstIsClabs($line->fee) ? $this->unitPrice($total) : null,
+                    'premium' => $isPremium,
+                    'unit' => $isPremium ? null : $this->unitPrice($total),
                     'total' => ReceiptFees::rm($total),
                 ];
-            }, $group['lines']),
-        ], $this->linesByPayee());
+            })->values()->all()])
+            ->values()->all();
     }
 }

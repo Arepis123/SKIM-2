@@ -56,6 +56,9 @@
                                     <flux:input wire:model="lines.{{ $fee }}.description" size="sm" placeholder="What it is for" :aria-label="'What '.$about['label'].' are for'" />
                                     <flux:error name="lines.{{ $fee }}.description" />
                                 @endif
+                                @if ($this->isLeftOut($fee) && ! ($about['describe'] ?? false))
+                                    <flux:text size="sm">Leave it empty if it isn't charged.</flux:text>
+                                @endif
                                 {{-- Keyed over: what SKIM works out, to go back to --}}
                                 @if ($usual && \App\Support\ReceiptFees::sen($usual['amount']) !== \App\Support\ReceiptFees::sen($line['amount']))
                                     <flux:text size="sm">

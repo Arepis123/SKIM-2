@@ -29,4 +29,21 @@ class AmountInWordsTest extends TestCase
             'millions' => ['1200300.10', 'one million, two hundred thousand, three hundred point one'],
         ];
     }
+
+    #[DataProvider('ringgitAndCents')]
+    public function test_an_advice_words_ringgit_and_sen_apart(string $rm, string $words): void
+    {
+        $this->assertSame($words, AmountInWords::ringgitAndCents($rm));
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function ringgitAndCents(): array
+    {
+        return [
+            'no sen' => ['5000.00', 'Ringgit Malaysia five thousand only'],
+            'tens of cents' => ['5220.80', 'Ringgit Malaysia five thousand, two hundred and twenty and cents eighty only'],
+            'under ten cents' => ['12.05', 'Ringgit Malaysia twelve and cents five only'],
+            'one cent' => ['12.01', 'Ringgit Malaysia twelve and cent one only'],
+        ];
+    }
 }

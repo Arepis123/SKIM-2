@@ -6,8 +6,8 @@
     $first = $employments->sortBy('started_at')->first();
     $previous = $employments->reject(fn ($e) => $e->isCurrent())->sortByDesc('started_at')->first();
     // An outsourced worker placed by local transfer or brought in by VDR goes back to CLAB when the contract ends.
-    $placement = $worker->outsourcePlacement();
-    $backTone = \App\Models\Contractor::expiryTone($placement?->contract_ends_at);
+    $dueBackAt = $worker->dueBackAt();
+    $backTone = \App\Models\Contractor::expiryTone($dueBackAt);
 @endphp
 
 <flux:card size="sm">
@@ -42,12 +42,12 @@
             <x-expiry-date :date="$worker->contract_expires_at" field />
         </div>
 
-        @if ($placement)
+        @if ($dueBackAt)
             <div>
                 <flux:text>Due back to CLAB</flux:text>
                 <flux:heading>
                     <span @class(['tabular', 'expiry-'.$backTone => $backTone])>
-                        @if ($backTone === 'expired') Overdue @endif {{ $placement->contract_ends_at->format('d M Y') }}
+                        @if ($backTone === 'expired') Overdue @endif {{ $dueBackAt->format('d M Y') }}
                     </span>
                 </flux:heading>
             </div>

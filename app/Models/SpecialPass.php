@@ -44,7 +44,7 @@ class SpecialPass extends Model
 
     /**
      * Made in the contractor's Special Pass tab: linked to the worker in a renewal they haven't gone to JIM in yet,
-     * unless a pass pending or in force is linked there already, and noted in that renewal's tracking log.
+     * unless an open pass (isOpen) is linked there already, and noted in that renewal's tracking log.
      */
     public function linkToRenewals(string $by): void
     {
@@ -60,6 +60,17 @@ class SpecialPass extends Model
             });
     }
 
+    /** Left out of its application's draft, so never issued: deleted, and noted in the tracking log of each renewal it was linked to. */
+    public function leaveOut(string $by): void
+    {
+        foreach ($this->renewalWorkers()->with('renewal')->get() as $line) {
+            $line->update(['special_pass_id' => null]);
+            PermitRenewalLog::event($line->renewal, "{$line->name} was left out of Special Pass {$this->application->reference_no}, so it is no longer linked here.", $by);
+        }
+
+        $this->delete();
+    }
+
     /** Same statuses as an application; a pass can also be cancelled on its own. */
     public function status(): string
     {
@@ -69,7 +80,7 @@ class SpecialPass extends Model
 
         $appStatus = $this->application->status();
 
-        if (in_array($appStatus, ['pending', 'cancelled'], true) || ! $this->expires_at) {
+        if (in_array($appStatus, ['draft', 'pending', 'cancelled'], true) || ! $this->expires_at) {
             return $appStatus;
         }
 
@@ -90,14 +101,14 @@ class SpecialPass extends Model
         return SpecialPassApplication::STATUSES[$this->status()]['color'];
     }
 
-    /** Pending or in force, so the worker can't be put on another application. */
+    /** On a draft, pending or in force, so the worker can't be put on another application. */
     public function isOpen(): bool
     {
-        return in_array($this->status(), ['pending', 'active', 'expiring'], true);
+        return in_array($this->status(), SpecialPassApplication::OPEN_STATUSES, true);
     }
 
     /**
-     * The open pass (pending or in force) of each of these workers: the latest, if a worker has more than one.
+     * The open pass (isOpen) of each of these workers: the latest, if a worker has more than one.
      *
      * @param  iterable<?int>  $workerIds  Labour worker IDs
      * @return Collection<int, self> by worker ID

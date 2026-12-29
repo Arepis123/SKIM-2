@@ -7,6 +7,7 @@ use App\Models\SignIn;
 use App\Models\TrustedBrowser;
 use App\Models\User;
 use App\Notifications\SignInCode;
+use App\Support\SignedInAccounts;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
@@ -14,6 +15,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Validate;
 use Livewire\Component;
@@ -28,6 +30,9 @@ use Throwable;
  * the user yet is followed by a 6-digit code, emailed to them (SignInCode) and good for CODE_MINUTES. "Trust this
  * browser" spares them the code there for TrustedBrowser::DAYS. WRONG_CODES wrong codes and they start again from
  * the password; WRONG_CODES_PER_HOUR across sign-ins and no more codes are sent for that account until the hour is up.
+ *
+ * Opened by someone signed in (accounts.add, in the header's menu), it signs in to a second account on the same browser,
+ * the same way (SignedInAccounts): two at most.
  */
 #[Layout('layouts.auth')]
 #[Title('Sign In')]
@@ -69,6 +74,20 @@ class Login extends Component
     /** Said under the code once another is sent. */
     public ?string $notice = null;
 
+    /** The account in use here, when this signs in to a second one. */
+    #[Locked]
+    public ?string $signedInAs = null;
+
+    public function mount(): void
+    {
+        $this->signedInAs = Auth::user()?->name;
+
+        // No room for a third: the menu doesn't offer it
+        if ($this->signedInAs !== null && SignedInAccounts::other()) {
+            $this->redirectRoute(Auth::user()->homeRoute());
+        }
+    }
+
     public function login(): void
     {
         $this->validate();
@@ -77,6 +96,10 @@ class Login extends Component
 
         // Deactivated in Super Admin > Users, or its access ended: told so, once the password is right.
         $this->refuseIfDeactivated($user);
+
+        if (Auth::check() && ($problem = SignedInAccounts::problemAdding($user))) {
+            throw ValidationException::withMessages(['email' => $problem]);
+        }
 
         if (Setting::valueOf(Setting::TWO_STEP_SIGN_IN) && ! TrustedBrowser::trusts($user, request())) {
             $this->sendCode($user, $this->remember);
@@ -277,8 +300,12 @@ class Login extends Component
 
     private function signIn(User $user, bool $remember): void
     {
-        Auth::login($user, $remember);
-        session()->regenerate();
+        if (Auth::check()) {
+            SignedInAccounts::add($user, $remember);
+        } else {
+            Auth::login($user, $remember);
+            session()->regenerate();
+        }
 
         $this->redirectIntended(route($user->homeRoute()), navigate: true);
     }

@@ -9,23 +9,23 @@ use App\Support\StatusLists;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Notifications\Notification;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Notification as Notifier;
-use LogicException;
 
 /**
  * A renewal (PLKS or outsource): Operation tick Processed on its draft, which sends it for approval (GoesForApproval).
  * Those on its Processed list tick it (StatusLists), and whoever does is its person in charge, sends it in their name,
  * and makes its workers Renewal In-Progress. Its approvers decide it step by step in Notifications. Returned for
  * correction, or taken back by whoever ticked it, it is a draft again with Processed no longer ticked: ticking it again
- * starts a new round. Once its last step is approved, each worker goes on alone.
+ * starts a new round. Once its last step is approved, each worker goes on alone. Rejected for good, whoever ticked
+ * Processed chooses what to undo, and it ends as Rejected (ClosesOffRejection).
  *
- * The model has STAGES (with draft, in_approval and approved), status, person_in_charge, and processed_at, _by_id and
+ * The model has STAGES (with draft, in_approval, approval_rejected, approved and rejected), status, person_in_charge, and processed_at, _by_id and
  * _by, and says below what is particular to it.
  */
 trait ProcessedThenApproved
 {
-    use GoesForApproval;
+    use ClosesOffRejection;
 
     /** Why its draft can't be processed as it stands, or null. */
     abstract public function processProblem(): ?string;
@@ -45,12 +45,6 @@ trait ProcessedThenApproved
     /** What Operation do once it is approved, in the notice: "Next: submit it to JIM." */
     abstract protected function approvedNext(): string;
 
-    /** Record an event in its tracking log. */
-    abstract protected function logEvent(string $remarks, string $by): void;
-
-    /** A notice to staff about it (kind "task"). */
-    abstract protected function approvalNotice(string $title, string $text, string $color): Notification;
-
     /**
      * The notices sent about it, to mark them read once someone acts.
      *
@@ -64,10 +58,14 @@ trait ProcessedThenApproved
         return (string) StatusLists::keyFor(static::class, 'processed');
     }
 
-    /** Drafts ready to process (scopeReadyToProcess), for $user to tick Processed: on the Processed list, or a Super Admin. */
+    /**
+     * Renewals waiting for $user: drafts ready to process (scopeReadyToProcess), when they are on the Processed list or a
+     * Super Admin, and rejected ones to close off.
+     */
     public function scopeWaitingFor(Builder $query, User $user): Builder
     {
-        return StatusLists::allows(static::processedList(), $user) ? $query->readyToProcess() : $query->whereRaw('1 = 0');
+        return $query->where(fn (Builder $q) => $q->toCloseOffBy($user)
+            ->when(StatusLists::allows(static::processedList(), $user), fn (Builder $q) => $q->orWhere(fn (Builder $q) => $q->readyToProcess())));
     }
 
     /** Renewals in approval that wait for $user's decision, as an approver or their stand-in. */
@@ -146,6 +144,24 @@ trait ProcessedThenApproved
         return $why;
     }
 
+    /**
+     * As the renewal ends without a new permit for anyone: each worker still Renewal In-Progress has the status from
+     * before it again, with $reason on their status history. One staff changed since keeps theirs.
+     *
+     * @return int how many were put back
+     */
+    protected function putStatusesBack(string $reason, User $by): int
+    {
+        $workers = $this->workersToRenew()->with('labourWorker')->get()->filter->canBePutBack();
+        $workers->each(fn (Model $worker) => $worker->putBackStatus($reason, $by->name));
+
+        if ($workers->isNotEmpty()) {
+            $this->logEvent('Status from before the renewal put back for '.$workers->count().' '.str('worker')->plural($workers->count()).'.', $by->name);
+        }
+
+        return $workers->count();
+    }
+
     // ----- Approval (GoesForApproval) -----
 
     public function approvalCheck(): ?string
@@ -172,17 +188,6 @@ trait ProcessedThenApproved
         $this->notifyProcessors("{$this->approvalName()} approved", "{$this->summaryLine()} {$this->approvedNext()}", 'green', $by->id, $this->processed_by_id);
     }
 
-    /** Rejecting a renewal for good comes with closing it off (its workers' status): its approvers return it until then. */
-    public function rejectedInApproval(User $by, string $note): void
-    {
-        throw new LogicException("A renewal can't be rejected in approval yet: it is returned for correction.");
-    }
-
-    public function hasDraft(): bool
-    {
-        return true;
-    }
-
     /** Its workers stay Renewal In-Progress, and its person in charge the same, until it is processed again. */
     public function backToDraft(): void
     {
@@ -199,15 +204,62 @@ trait ProcessedThenApproved
         return 'put it right, then mark it as processed again';
     }
 
+    // ----- Rejected in approval (ClosesOffRejection) -----
+
+    protected function rejectedStatus(): string
+    {
+        return 'rejected';
+    }
+
+    /** Putting each worker's status back, while some are still Renewal In-Progress with an earlier status kept. */
+    public function undoChoices(): array
+    {
+        $workers = $this->inProgressWorkers()->filter->canBePutBack();
+
+        return $workers->isEmpty() ? [] : ['statuses' => [
+            'label' => "Put each worker's status back",
+            'text' => ($workers->count() === 1 ? $workers->first()->name.' is' : $workers->count().' workers are').' still Renewal In-Progress: '
+                .($workers->count() === 1 ? 'they get' : 'each gets').' the status from before the renewal again.',
+            'otherwise' => 'Its workers stay Renewal In-Progress.',
+        ]];
+    }
+
+    /** @return list<string> */
+    public function undoNotes(): array
+    {
+        $unknown = $this->inProgressWorkers()->reject->canBePutBack();
+
+        return $unknown->isEmpty() ? [] : [($unknown->count() === 1 ? $unknown->first()->name.' was' : $unknown->count().' workers were')
+            .' Renewal In-Progress before this renewal, and will stay so: change it in Labour if needed.'];
+    }
+
+    protected function undo(array $ticked, User $by): void
+    {
+        if (in_array('statuses', $ticked, true)) {
+            $this->putStatusesBack("{$this->approvalName()} rejected in approval.", $by);
+        }
+    }
+
+    /** @return Collection<int, Model> its workers to renew who are still Renewal In-Progress */
+    private function inProgressWorkers(): Collection
+    {
+        return $this->workersToRenew()->with('labourWorker')->get()->filter->needsStatusChoice()->values()->toBase();
+    }
+
+    protected function operation(): Collection
+    {
+        return StatusLists::members(static::processedList())->toBase();
+    }
+
     /** Tell those who tick Processed (StatusLists), but for the users $except (who did it, or who hears otherwise). */
     private function notifyProcessors(string $title, string $text, string $color, ?int ...$except): void
     {
-        $users = StatusLists::members(static::processedList())->reject(fn (User $user) => in_array($user->id, $except, true))->values();
+        $users = $this->operation()->reject(fn (User $user) => in_array($user->id, $except, true))->values();
         Notifier::send($users, $this->approvalNotice($title, $text, $color));
     }
 
     /** Once someone acts, the notices about what was waiting are done with. */
-    private function closeNotices(): void
+    protected function closeNotices(): void
     {
         $this->noticesAboutThis()->whereNull('read_at')->update(['read_at' => now()]);
     }

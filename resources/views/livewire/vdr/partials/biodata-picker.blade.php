@@ -1,4 +1,5 @@
-{{-- Choosing workers from the recruitment system's biodata (PicksVdrBiodata). Needs $workorder and $country. --}}
+{{-- Choosing workers from the candidates (PicksVdrBiodata). Needs $workorder and $country. Someone missing is added in
+     VDR > Candidates, in a tab of its own: back here, the list is read again. --}}
 @php
     $left = $workorder->quotaLeft();
     $selected = count($biodataIds);
@@ -7,12 +8,15 @@
     $tradeNames = \App\Support\OptionLists::names('work-trades');
 @endphp
 
-<div class="card-header">
+<div class="card-header" x-data x-on:visibilitychange.document="document.hidden || $wire.refreshCandidates()">
     <div>
         <flux:heading>Workers{{ $country ? ' from '.$country : '' }}</flux:heading>
         <flux:text class="card-header-text">
             @if ($country)
-                Biodata from the recruitment system: {{ $workorder->contractor->name }}'s own candidates (OWN) and CLAB's (CLAB), not applied for yet.
+                {{ $workorder->contractor->name }}'s own candidates (OWN) and CLAB's (CLAB), not applied for yet.
+                @can('edit-module', 'vdr')
+                    Someone missing? Add them in <flux:link :href="route('vdr.candidates.index')" target="_blank">Candidates</flux:link>.
+                @endcan
             @else
                 Choose the batch's country to see the candidates.
             @endif
@@ -69,7 +73,7 @@
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$candidate->type === 'own' ? 'blue' : 'teal'" inset="top bottom">{{ $candidate->typeLabel() }}</flux:badge>
                         </flux:table.cell>
-                        <flux:table.cell>{{ $candidate->recruiter->name }}</flux:table.cell>
+                        <flux:table.cell>{{ $candidate->recruiter?->name ?? '—' }}</flux:table.cell>
                         <flux:table.cell>{{ $tradeNames[$candidate->trade] ?? $candidate->trade ?? '—' }}</flux:table.cell>
                         <flux:table.cell>{{ $candidate->received_at->format('d M Y') }}</flux:table.cell>
                     </flux:table.row>
@@ -78,7 +82,10 @@
                         <flux:table.cell colspan="7">
                             <div class="table-empty">
                                 <flux:heading>No candidates found</flux:heading>
-                                <flux:text>{{ $biodataSearch !== '' ? 'Try a different search.' : 'No biodata from '.$country.' is waiting. It comes in from the recruitment system.' }}</flux:text>
+                                <flux:text>{{ $biodataSearch !== '' ? 'Try a different search.' : 'No candidate from '.$country.' is waiting for a batch.' }}</flux:text>
+                                @can('edit-module', 'vdr')
+                                    <flux:button size="sm" :href="route('vdr.candidates.create')" target="_blank">Add candidate</flux:button>
+                                @endcan
                             </div>
                         </flux:table.cell>
                     </flux:table.row>

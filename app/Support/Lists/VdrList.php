@@ -90,7 +90,7 @@ class VdrList extends ListDefinition
                 ->orWhere('contractors.clab_id', 'like', $term)
                 ->orWhere('vdr_quotas.approval_no', 'like', $term)))
             ->when(isset(VdrWorkorder::QUOTA_STATES[$filters['quota']]), fn ($q) => $q->quotaState($filters['quota']))
-            ->when(isset(VdrBatch::STAGES[$filters['stage']]), fn ($q) => $q->whereHas('batches', fn ($q) => $q->where('status', $filters['stage'])))
+            ->when(isset(VdrBatch::STAGES[$filters['stage']]), fn ($q) => $q->whereHas('batches', fn ($q) => $q->atStage($filters['stage'])))
             ->when(isset(Tag::COLORS[$filters['tag']]), fn ($q) => $q->taggedBy($user, $filters['tag']))
             ->when($filters['waiting'], fn ($q) => $q->whereHas('batches', fn ($q) => $q->waitingFor($user)))
             ->when($filters['dueBack'], fn ($q) => $q->whereHas('batches', fn ($q) => $q->dueBackToClab()))

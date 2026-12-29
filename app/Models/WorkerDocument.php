@@ -42,7 +42,7 @@ class WorkerDocument extends Model
     public const OTHER_KINDS = ['Visa', 'Death Certificate', 'Cancel Permit'];
 
     /** Types that carry a document number, with the hint shown when entering it. */
-    public const FILE_NO_HINTS = ['permit' => 'EP + 18 characters', 'passport' => 'Passport no.', 'police_report' => 'Report no.'];
+    public const FILE_NO_HINTS = ['permit' => 'EP + 18, or PF + 7', 'passport' => 'Passport no.', 'police_report' => 'Report no.'];
 
     /** Types whose document number is also the worker's, and the worker field it defaults to. */
     public const FILE_NO_FIELDS = ['passport' => 'passport_no', 'permit' => 'permit_no'];

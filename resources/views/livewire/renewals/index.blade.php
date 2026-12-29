@@ -18,7 +18,7 @@
     </div>
 
     <x-callout-stack>
-        {{-- Ready to process, for those on the Processed list --}}
+        {{-- Ready to process, for those on the Processed list, or rejected in approval and to close off --}}
         @php
             $mine = $this->waitingForMe;
             $names = fn ($renewals): string => $renewals->take(4)->pluck('workorder_no')->join(', ').($renewals->count() > 4 ? ' and '.($renewals->count() - 4).' more' : '');
@@ -27,7 +27,11 @@
             <div class="approval-callout">
                 <flux:callout color="amber" icon="user-check" inline>
                     <flux:callout.heading>{{ $mine->count() }} {{ str('renewal')->plural($mine->count()) }} waiting for you</flux:callout.heading>
-                    <flux:callout.text>To be processed: {{ $names($mine) }}.</flux:callout.text>
+                    <flux:callout.text>
+                        @php [$toCloseOff, $toProcess] = $mine->partition->isToCloseOff(); @endphp
+                        {{ $toProcess->isNotEmpty() ? 'To be processed: '.$names($toProcess).'.' : '' }}
+                        {{ $toCloseOff->isNotEmpty() ? 'Rejected, to close off: '.$names($toCloseOff).'.' : '' }}
+                    </flux:callout.text>
                     <x-slot name="actions">
                         <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
                     </x-slot>
@@ -86,7 +90,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Drafts ready for you to process." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Drafts ready for you to process, or rejected ones to close off." />
                     </div>
                 </flux:popover>
             </flux:dropdown>

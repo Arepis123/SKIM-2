@@ -361,9 +361,8 @@ class User extends Authenticatable
     /**
      * Whether they have done anything SKIM records by user: sent or decided an approval request, requested a local
      * transfer, received or processed a VDR batch, processed a renewal, decided a step of an approval (or had one decided for
-     * them, or did one before 24 Dec 2026: the old_* tables); or they are the approver of a step (Configuration >
-     * Approval Steps), or were away or stood in for someone (ApprovalDelegation, kept for good). A user who has is only
-     * deactivated, never deleted, so their name stays on it.
+     * them); or they are the approver of a step (Configuration > Approval Steps), or were away or stood in for someone
+     * (ApprovalDelegation, kept for good). A user who has is only deactivated, never deleted, so their name stays on it.
      * Being on a status list doesn't count: deleting them takes them off it.
      */
     public function hasHistory(): bool
@@ -372,13 +371,9 @@ class User extends Authenticatable
             || DB::table('approval_delegations')->where('approver_id', $this->id)->orWhere('stand_in_id', $this->id)->exists()
             || DB::table('approval_requests')->where('requested_by', $this->id)->orWhere('decided_by', $this->id)->exists()
             || DB::table('approval_request_steps')->where('decided_by_id', $this->id)->orWhere('on_behalf_of_id', $this->id)->exists()
-            || DB::table('old_vdr_approval_steps')->where('user_id', $this->id)->exists()
             || DB::table('vdr_batches')->where('received_by_id', $this->id)->orWhere('processed_by_id', $this->id)->exists()
             || DB::table('permit_renewals')->where('processed_by_id', $this->id)->exists()
             || DB::table('outsource_renewals')->where('processed_by_id', $this->id)->exists()
-            || DB::table('old_permit_renewal_approval_steps')->where('user_id', $this->id)->exists()
-            || DB::table('old_outsource_renewal_approval_steps')->where('user_id', $this->id)->exists()
-            || DB::table('old_payment_request_approval_steps')->where('user_id', $this->id)->exists()
             || DB::table('local_transfers')->where('requested_by_id', $this->id)->exists()
             || DB::table('receipts')->where('created_by_id', $this->id)->exists()
             || DB::table('payment_advices')->where('created_by_id', $this->id)->exists();

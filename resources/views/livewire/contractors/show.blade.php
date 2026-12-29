@@ -79,7 +79,7 @@
     {{-- Tabs --}}
     @php
         // Tab badges flag work waiting on staff, not general counts.
-        // Waiting for approval (which issues the passes).
+        // Waiting for approval (which issues the passes), or a draft to put right and send again.
         $pendingPasses = $contractor->specialPassApplications()->whereNull('approved_at')->where('cancelled', false)->where('approval_status', '!=', 'rejected')->count();
         $pendingDocs = $contractor->documents->where('status', 'pending')->count();
     @endphp

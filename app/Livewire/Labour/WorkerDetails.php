@@ -8,6 +8,7 @@ use App\Models\Contractor;
 use App\Models\RecentView;
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use App\Support\OutsourceContract;
 use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Support\Facades\Storage;
@@ -163,11 +164,11 @@ class WorkerDetails extends Component implements ViewOnlyInModule
         }
 
         // A worker brought in by an outsource VDR batch starts with its contractor on CLAB's contract
-        $vdrContract = $w->vdrBatchWorker?->batch?->hasContract() ? $w->vdrBatchWorker->batch : null;
+        $vdr = $w->vdrBatchWorker?->hasContract() ? $w->vdrBatchWorker : null;
         foreach ($w->employments as $employment) {
             $transfer = $employment->localTransfer;
             $events[] = match (true) {
-                ! $transfer => ['date' => $employment->started_at, 'icon' => 'building', 'title' => 'First employer', 'text' => "Placed with {$employment->contractor->name}".($vdrContract ? " on a {$vdrContract->contractPeriodLabel()} contract, by VDR batch {$vdrContract->batch_no}" : '').'.'],
+                ! $transfer => ['date' => $employment->started_at, 'icon' => 'building', 'title' => 'First employer', 'text' => "Placed with {$employment->contractor->name}".($vdr ? ' on a '.OutsourceContract::periodLabel($vdr->contract_months)." contract, by VDR batch {$vdr->batch->batch_no}" : '').'.'],
                 $employment->contractor->isClab() => ['date' => $employment->started_at, 'icon' => 'undo-2', 'title' => 'Returned to CLAB', 'text' => "CLAB holds the worker until a new contractor takes them, by {$transfer->reference_no}."],
                 default => ['date' => $employment->started_at, 'icon' => 'handshake', 'title' => 'Local transfer', 'text' => "To {$employment->contractor->name}".($transfer->isOutsource() && $transfer->hasContract() ? " on a {$transfer->contractPeriodLabel()} contract" : '').", by {$transfer->reference_no}."],
             };

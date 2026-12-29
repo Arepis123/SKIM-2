@@ -7,13 +7,12 @@ use App\Models\ApprovalRequestStep;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
-use LogicException;
 
 /**
  * An application that needs approval (ApprovalFlow::TYPES): sent with ApprovalRequest::send, it
- * goes through its kind's approval steps, each decided by its approver in Notifications. Says what is particular to
- * it: what is checked before each approval, what its final approval or a rejection does to it, and whether it has a
- * draft to go back to, when it is returned for correction or taken back.
+ * goes through its kind's approval steps, each decided by its approver in Notifications. Returned for correction, or
+ * taken back by whoever sent it, it is a draft, put right and sent again for a new round. Says what is particular to it:
+ * what is checked before each approval, what its final approval or a rejection does to it, and what its draft is.
  */
 trait GoesForApproval
 {
@@ -26,22 +25,16 @@ trait GoesForApproval
     /** Rejected for good at a step by $by. */
     abstract public function rejectedInApproval(User $by, string $note): void;
 
-    /** Whether it has a draft: an approver may return it for correction. */
-    public function hasDraft(): bool
-    {
-        return false;
-    }
+    /** Whether it is a draft: returned for correction, or taken back, and not sent again yet. */
+    abstract public function isDraft(): bool;
+
+    /** Returned for correction, or taken back: a draft again, to put right and send again. */
+    abstract public function backToDraft(): void;
 
     /** Whether whoever sent it may take it back while it waits, to change its draft. */
     public function canBeTakenBack(): bool
     {
-        return $this->hasDraft();
-    }
-
-    /** Returned for correction, or taken back: a draft again, to put right and send again. */
-    public function backToDraft(): void
-    {
-        throw new LogicException(static::class.' has no draft to go back to.');
+        return true;
     }
 
     /** One of its steps was decided, whatever the outcome: for one that keeps its own tracking log, or tells others too. */
@@ -54,6 +47,12 @@ trait GoesForApproval
     public function howToSendAgain(): string
     {
         return 'edit it and send it for approval again';
+    }
+
+    /** What whoever sent it can do once it is rejected, as said to them, or null when nothing more is to do. */
+    public function onceRejected(): ?string
+    {
+        return null;
     }
 
     /** The kind of application (an ApprovalFlow::TYPES key): its approval steps are that kind's. */

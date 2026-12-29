@@ -39,6 +39,8 @@ class ReceiptList extends ListDefinition
         'received_on' => 'Date',
         'received_from' => 'Received from',
         'clab_id' => 'CLAB ID',
+        'payer_tin' => 'TIN number',
+        'payer_roc' => 'ROC number',
         'payment_type' => 'Payment type',
         'workers_count' => 'Workers',
         'country' => 'Country',
@@ -49,7 +51,6 @@ class ReceiptList extends ListDefinition
         'paid_by' => 'Paid by',
         'payment_ref' => 'Payment reference',
         'paid_on' => 'Paid on',
-        'region' => 'Region',
         'status' => 'Status',
         'cancel_reason' => 'Cancel reason',
         'remarks' => 'Remarks',
@@ -63,13 +64,15 @@ class ReceiptList extends ListDefinition
         'amount' => 'Before service tax, as printed: insurance with the insurer\'s SST',
         'sst' => 'CLAB\'s own service tax',
         'total' => 'With SST, less any discount',
+        'payer_tin' => 'Of a payer who isn\'t a CLAB contractor',
+        'payer_roc' => 'Of a payer who isn\'t a CLAB contractor',
         'paid_on' => 'When the contractor paid, if noted',
     ];
 
     public const NUMERIC = ['workers_count', 'amount', 'sst', 'discount', 'total'];
 
     /**
-     * @param  array{search: string, type: string, status: string, region: string, from: ?string, to: ?string, sortBy: string, sortDirection: string}  $filters
+     * @param  array{search: string, type: string, status: string, from: ?string, to: ?string, sortBy: string, sortDirection: string}  $filters
      */
     public static function query(array $filters, User $user): Builder
     {
@@ -83,12 +86,13 @@ class ReceiptList extends ListDefinition
                 ->where('receipts.receipt_no', 'like', $term)
                 ->orWhere('receipts.received_from', 'like', $term)
                 ->orWhere('receipts.payment_ref', 'like', $term)
+                ->orWhere('receipts.payer_tin', 'like', $term)
+                ->orWhere('receipts.payer_roc', 'like', $term)
                 ->orWhereIn('receipts.contractor_id', Contractor::includingClab()->select('id')
                     ->where(fn (Builder $contractor) => $contractor->where('clab_id', 'like', $term)->orWhere('name', 'like', $term)))))
             ->when(isset(Receipt::TYPES[$filters['type']]), fn (Builder $query) => $query->where('receipts.payment_type', $filters['type']))
             ->when($filters['status'] === 'issued', fn (Builder $query) => $query->issued())
             ->when($filters['status'] === 'cancelled', fn (Builder $query) => $query->whereNotNull('receipts.cancelled_at'))
-            ->when(isset(Receipt::REGIONS[$filters['region']]), fn (Builder $query) => $query->where('receipts.region', $filters['region']))
             ->receivedBetween(self::day($filters['from']), self::day($filters['to']))
             ->orderBy($column, $direction)
             ->orderBy('receipts.number', $column === 'receipts.received_on' ? $direction : 'desc');
@@ -115,14 +119,13 @@ class ReceiptList extends ListDefinition
     public static function value(Model $receipt, string $column, string $dateFormat = 'Y-m-d'): string|int|null
     {
         return match ($column) {
-            'received_from', 'workers_count', 'country', 'payment_ref', 'remarks', 'cancel_reason' => $receipt->{$column},
+            'received_from', 'payer_tin', 'payer_roc', 'workers_count', 'country', 'payment_ref', 'remarks', 'cancel_reason' => $receipt->{$column},
             'clab_id' => $receipt->contractor?->clab_id,
             'payment_type' => $receipt->typeLabel(),
             // Plain in the CSV file, so a spreadsheet can add it up; "7,792.70" on the page
             'amount', 'sst', 'discount', 'total' => $dateFormat === 'Y-m-d' ? $receipt->{$column} : number_format((float) $receipt->{$column}, 2),
             'paid_by' => $receipt->methodLabel(),
             'received_on', 'paid_on' => $receipt->{$column}?->format($dateFormat),
-            'region' => Receipt::REGIONS[$receipt->region] ?? $receipt->region,
             'status' => $receipt->statusLabel(),
             'created_by' => $receipt->created_by_name,
             default => null,

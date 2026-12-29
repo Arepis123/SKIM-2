@@ -20,8 +20,10 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * An official receipt: money CLAB received, usually from a contractor, and the fees it covers (ReceiptLine, one a fee).
- * Finance issue it (Finance > Receipts), from the payment advice it was paid on if there is one. Its number runs on through every region and is never used again, so one issued
- * by mistake is cancelled, not deleted. Operation key its number in on a PLKS renewal or a VDR batch (usedOn).
+ * Finance issue it (Finance > Receipts), from the payment advice it was paid on if there is one.
+ * Its number runs on through every region and is never used again, so one issued by mistake is cancelled, not deleted.
+ * The PLKS renewal or VDR batch it pays for has its number (usedOn): filled in from the payment advice, or keyed in by
+ * Operation.
  */
 class Receipt extends Model
 {
@@ -30,43 +32,53 @@ class Receipt extends Model
 
     protected $guarded = [];
 
-    /** CLAB's offices, as at the end of a receipt no.; every receipt since 2024 is Kuala Lumpur's. */
-    public const REGIONS = ['KL' => 'Kuala Lumpur', 'JB' => 'Johor', 'PP' => 'Pulau Pinang'];
+    /** Kuala Lumpur, as at the end of a receipt no.: CLAB's other offices issue none (Finance, 28 Dec 2026). Legacy's older ones may end in JB or PP. */
+    public const REGION = 'KL';
 
     /**
-     * What every VDR receipt has, whatever the workers' country. In legacy (Mar 2024 to Dec 2026) those for workers from
-     * Bangladesh, who come under the special quota, also had the levy, its fees and a salary deposit; the others had the
-     * transportation fee instead, and no levy.
+     * What every VDR receipt has besides its admin fee (Finance, 28 Dec 2026). A VDR Outsource has its own admin fee, and a
+     * salary deposit. For workers from Bangladesh there is the levy too, as on legacy's receipts (Mar 2024 to Dec 2026).
      */
-    private const VDR_FEES = ['clab_transit_centre', 'clab_green_card', 'jim_plks', 'jim_fees', 'jim_visa', 'fomema_medical', 'insurance_ig', 'insurance_fwhs', 'fomema_processing'];
+    private const VDR_FEES = ['transportation', 'clab_transit_centre', 'fomema_processing', 'clab_green_card', 'jim_plks', 'jim_fees', 'jim_visa', 'fomema_medical', 'insurance_ig', 'insurance_fwhs'];
+
+    private const VDR_OUTSOURCE_FEES = ['quota_admin', ...self::VDR_FEES, 'salary_deposit'];
+
+    private const VDR_CASE_FEES = ['clab_admin', ...self::VDR_FEES];
 
     /**
      * What a receipt is for, in the order of legacy's list. fees: the ones a new receipt of this type starts with, those
      * nearly every legacy receipt of the type had (staff take away and add others). code: legacy's, in the printed
      * receipt's note. workers, country: needed for it. by_country: the fees for workers from there instead (usualFees).
+     * optional: also there from the start, but empty, and left off the receipt unless staff key them in. old: no longer
+     * one to choose, only on receipts already issued (types).
      *
-     * @var array<string, array{label: string, code: string, fees: list<string>, by_country?: array<string, list<string>>, workers?: bool, country?: bool}>
+     * @var array<string, array{label: string, code: string, fees: list<string>, by_country?: array<string, list<string>>, optional?: list<string>, workers?: bool, country?: bool, old?: bool}>
      */
     public const TYPES = [
-        'vdr' => ['label' => 'VDR', 'code' => 'V', 'workers' => true, 'country' => true, 'fees' => [...self::VDR_FEES, 'transportation'],
-            'by_country' => ['Bangladesh' => [...self::VDR_FEES, 'jim_levy', 'quota_admin', 'quota_documentation', 'salary_deposit']]],
-        'renewal_permit' => ['label' => 'Renewal Permit', 'code' => 'R', 'workers' => true, 'country' => true, 'fees' => ['renewal_admin', 'renewal_green_card', 'jim_plks', 'jim_fees', 'jim_visa', 'jim_levy', 'insurance_ig', 'insurance_fwhs']],
+        'vdr_outsource' => ['label' => 'VDR Outsource', 'code' => 'V', 'workers' => true, 'country' => true, 'fees' => self::VDR_OUTSOURCE_FEES,
+            'by_country' => ['Bangladesh' => [...self::VDR_OUTSOURCE_FEES, 'jim_levy']]],
+        'vdr_case' => ['label' => 'VDR Case-to-Case', 'code' => 'V', 'workers' => true, 'country' => true, 'fees' => self::VDR_CASE_FEES,
+            'by_country' => ['Bangladesh' => [...self::VDR_CASE_FEES, 'jim_levy']]],
+        'renewal_permit' => ['label' => 'Renewal Permit', 'code' => 'R', 'workers' => true, 'country' => true, 'fees' => ['renewal_admin', 'renewal_green_card', 'jim_plks', 'jim_fees', 'jim_visa', 'jim_levy', 'insurance_ig', 'insurance_fwhs'],
+            'optional' => ['jim_special_pass', 'jim_compound']],
         'contractor_registration' => ['label' => 'Contractor Registration', 'code' => 'CR', 'fees' => []],
         'contractor_renewal' => ['label' => 'Contractor Renewal', 'code' => 'CRN', 'fees' => []],
         'rehiring' => ['label' => 'Rehiring', 'code' => 'REH', 'workers' => true, 'fees' => []],
         'local_transfer' => ['label' => 'Local Transfer', 'code' => 'LT', 'workers' => true, 'fees' => ['clab_admin', 'clab_transit_centre', 'transportation']],
+        'transfer_endorsement' => ['label' => 'Transfer Endorsement', 'code' => 'TE', 'workers' => true, 'fees' => ['transfer_endorsement']],
         'g1g3' => ['label' => 'G1-G3 Programme', 'code' => 'G13', 'workers' => true, 'country' => true, 'fees' => ['jim_plks', 'jim_fees', 'jim_visa']],
-        'local_worker' => ['label' => 'Local Worker', 'code' => 'LW', 'workers' => true, 'fees' => []],
+        'local_worker' => ['label' => 'Local Worker', 'code' => 'LW', 'workers' => true, 'fees' => [], 'old' => true],
         'green_card' => ['label' => 'Green Card', 'code' => 'GRC', 'workers' => true, 'fees' => ['green_card_processing', 'green_card_replacement']],
-        'clab_fee' => ['label' => 'CLAB Fee', 'code' => 'FEE', 'fees' => []],
-        'transit_centre' => ['label' => 'Transit Centre', 'code' => 'T', 'workers' => true, 'fees' => ['transit_fees']],
+        'clab_fee' => ['label' => 'CLAB Fee', 'code' => 'FEE', 'fees' => [], 'old' => true],
+        'transit_centre' => ['label' => 'Transit Centre', 'code' => 'T', 'workers' => true, 'fees' => ['transit_fees'], 'old' => true],
         'cancel_permit' => ['label' => 'Cancel Permit', 'code' => 'CP', 'workers' => true, 'country' => true, 'fees' => ['jim_cancel_permit']],
         'compound' => ['label' => 'Compound', 'code' => 'COM', 'workers' => true, 'fees' => ['jim_compound']],
         'special_pass' => ['label' => 'Special Pass', 'code' => 'SP', 'workers' => true, 'fees' => ['jim_special_pass']],
         'fomema' => ['label' => 'Fomema', 'code' => 'F', 'workers' => true, 'fees' => ['fomema_medical', 'fomema_processing']],
+        'appeal_fomema' => ['label' => 'Appeal Fomema', 'code' => 'AF', 'fees' => ['fomema_appeal']],
         'sicw' => ['label' => 'SICW', 'code' => 'SICW', 'workers' => true, 'fees' => ['sicw_admin', 'sicw_class', 'sicw_green_card']],
         'sicw_renewal' => ['label' => 'SICW Renewal', 'code' => 'SICW-R', 'workers' => true, 'fees' => ['sicw_renewal_admin', 'sicw_green_card']],
-        'others' => ['label' => 'Others', 'code' => 'O', 'fees' => []],
+        'others' => ['label' => 'Others', 'code' => 'O', 'fees' => [], 'optional' => ['other_fees', 'other_charges']],
     ];
 
     /** How it was paid. ref: a reference is needed, saying which cheque, or how much each way; it is printed in the method's place. */
@@ -124,6 +136,17 @@ class Receipt extends Model
             ->when($to, fn (Builder $q) => $q->where('receipts.received_on', '<', $to->copy()->addDay()->toDateString()));
     }
 
+    /**
+     * The payment types to choose from, without the old ones.
+     *
+     * @param  ?string  $keep  one to have in any case, such as the type of the receipt being corrected
+     * @return array<string, array<string, mixed>>
+     */
+    public static function types(?string $keep = null): array
+    {
+        return array_filter(self::TYPES, fn (array $type, string $key): bool => ! ($type['old'] ?? false) || $key === $keep, ARRAY_FILTER_USE_BOTH);
+    }
+
     /** @return list<string> the fees a payment type (a TYPES key) usually has, for workers from this country */
     public static function usualFees(string $paymentType, ?string $country = null): array
     {
@@ -136,7 +159,7 @@ class Receipt extends Model
 
     /**
      * Issues a receipt, with the next number. payment_advice_id: the advice it was paid on, which must still be waiting
-     * for payment.
+     * for payment. The renewal or VDR batch that advice is for gets the receipt no.
      *
      * @param  array<string, mixed>  $details  its columns, without its number and totals
      * @param  array<string, array{amount: string, sst: string, description: ?string}>  $lines  by fee
@@ -154,17 +177,19 @@ class Receipt extends Model
 
             $number = self::nextNumber();
             $receipt = self::create([
-                'number' => $number, 'receipt_no' => sprintf('OR%06d-%s', $number, $details['region']),
+                'number' => $number, 'receipt_no' => sprintf('OR%06d-%s', $number, self::REGION), 'region' => self::REGION,
                 'sst_percent' => ReceiptFees::current()->rate('sst_percent'), 'created_by_id' => $by->id, 'created_by_name' => $by->name,
             ] + self::totals($lines, $details['discount'] ?? 0) + $details);
             $receipt->saveLines($lines);
+            $advice?->subject?->fillInReceipt($receipt, $advice->advice_no, $by);
 
             return $receipt;
         }, 3));
     }
 
     /**
-     * Corrects a receipt: it keeps its number, region and payment advice.
+     * Corrects a receipt: it keeps its number and payment advice. When its fees change, so do those ticked on the
+     * renewal it pays for.
      *
      * @param  array<string, mixed>  $details
      * @param  array<string, array{amount: string, sst: string, description: ?string}>  $lines
@@ -174,25 +199,38 @@ class Receipt extends Model
         DB::transaction(function () use ($details, $lines): void {
             abort_if(self::lockForUpdate()->findOrFail($this->id)->isCancelled(), 403, 'A cancelled receipt can\'t be changed.');
 
-            $this->saveCorrection(self::totals($lines, $details['discount'] ?? 0) + collect($details)->except(['region', 'payment_advice_id'])->all(), $lines);
+            $fees = fn (): array => $this->lines()->orderBy('fee')->pluck('fee')->all();
+            $before = $fees();
+            $this->saveCorrection(self::totals($lines, $details['discount'] ?? 0) + collect($details)->except('payment_advice_id')->all(), $lines);
+            if ($fees() !== $before) {
+                $this->paymentAdvice?->subject?->followReceipt($this);
+            }
         });
     }
 
-    /** Cancelled for good: it keeps its number and shows as cancelled. False when someone already has. */
+    /**
+     * Cancelled for good: it keeps its number and shows as cancelled. The renewal or VDR batch of the payment advice it
+     * was issued from no longer has its number. False when someone already has.
+     */
     public function cancel(string $reason, User $by): bool
     {
         return DB::transaction(function () use ($reason, $by): bool {
+            $advice = $this->payment_advice_id ? PaymentAdvice::lockForUpdate()->find($this->payment_advice_id) : null;
             if (self::lockForUpdate()->findOrFail($this->id)->isCancelled()) {
                 return false;
             }
 
-            return $this->update(['cancelled_at' => now(), 'cancelled_by' => $by->name, 'cancel_reason' => $reason]);
+            $this->update(['cancelled_at' => now(), 'cancelled_by' => $by->name, 'cancel_reason' => $reason]);
+            $advice?->subject?->takeOffReceipt($this, $by);
+
+            return true;
         });
     }
 
     /**
      * Receipts this one looks like issued a second time, as most of legacy's cancelled receipts were: from the same
-     * payer, for the same type and total within DUPLICATE_DAYS, or for a payment with the same reference.
+     * payer, for the same type and total within DUPLICATE_DAYS, or for a payment with the same reference. contractor_id:
+     * null for a payer who isn't a contractor, told by the name.
      *
      * @param  array{contractor_id: ?int, received_from: string, payment_type: string, received_on: string, payment_ref: ?string, total: string}  $details
      * @return Collection<int, self>
@@ -278,18 +316,18 @@ class Receipt extends Model
     }
 
     /**
-     * The PLKS renewals and VDR batches Operation keyed this receipt's number in on, each with its page for those who
-     * open its module.
+     * The PLKS renewals and VDR batches with this receipt's number, each with its page for those who open its module, and
+     * whether the number comes off it when the receipt is cancelled.
      *
-     * @return list<array{label: string, url: ?string}>
+     * @return list<array{label: string, url: ?string, comes_off: bool}>
      */
     public function usedOn(User $user): array
     {
         return [
-            ...PermitRenewal::where('receipt_no', $this->receipt_no)->orderBy('id')->get(['id', 'workorder_no'])
-                ->map(fn (PermitRenewal $renewal): array => ['label' => "PLKS renewal {$renewal->workorder_no}", 'url' => $user->canOpen('renewal') ? route('renewals.show', $renewal) : null]),
-            ...VdrBatch::where('receipt_no', $this->receipt_no)->orderBy('id')->get(['id', 'batch_no'])
-                ->map(fn (VdrBatch $batch): array => ['label' => "VDR batch {$batch->batch_no}", 'url' => $user->canOpen('vdr') ? route('vdr.batches.show', $batch) : null]),
+            ...PermitRenewal::where('receipt_no', $this->receipt_no)->orderBy('id')->get(['id', 'workorder_no', 'receipt_no', 'done_at'])
+                ->map(fn (PermitRenewal $renewal): array => ['label' => "PLKS renewal {$renewal->workorder_no}", 'url' => $user->canOpen('renewal') ? route('renewals.show', $renewal) : null, 'comes_off' => $renewal->losesReceiptNo($this)]),
+            ...VdrBatch::where('receipt_no', $this->receipt_no)->orderBy('id')->get(['id', 'batch_no', 'receipt_no', 'done_at'])
+                ->map(fn (VdrBatch $batch): array => ['label' => "VDR batch {$batch->batch_no}", 'url' => $user->canOpen('vdr') ? route('vdr.batches.show', $batch) : null, 'comes_off' => $batch->losesReceiptNo($this)]),
         ];
     }
 }

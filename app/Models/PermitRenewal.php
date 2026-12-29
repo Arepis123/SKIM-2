@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Mail\PassportsReady;
 use App\Models\Concerns\AsksAboutRunaways;
 use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasPaymentAdvices;
@@ -9,6 +10,7 @@ use App\Models\Concerns\HasTags;
 use App\Models\Concerns\ProcessedThenApproved;
 use App\Notifications\PermitRenewalNotice;
 use App\Support\AdvisedWork;
+use App\Support\ReceiptFees;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -19,6 +21,7 @@ use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 
 /**
  * PLKS renewal: a contractor's application to renew its Normal workers' work permits, as the legacy renewal workorder
@@ -38,7 +41,8 @@ use Illuminate\Support\Facades\DB;
  * each as it comes back (a renewed permit is saved on the worker's record and makes them Hired) and the CIDB temporary
  * pass. How a worker finishes depends on where the application came from (nextActionFor()): from e-CLAB, staff upload
  * the ePass and the temporary pass to the e-CLAB portal; at the counter, staff tell the contractor the ePass is ready (by
- * email, with the ePass, or by phone), then hand the passports back (at the counter or by reverse courier). A worker not
+ * email from SKIM with the ePass, emailContractor(), or by phone), then hand the passports back (at the counter or by
+ * reverse courier). A worker not
  * renewed, or never submitted, needs no temporary pass: at the counter their passport still goes back. The renewal's
  * stage is its least advanced worker's, those on hold left out (syncStage()), and it is complete once its last worker
  * is. Until a worker goes to JIM, staff can close it.
@@ -86,7 +90,9 @@ class PermitRenewal extends Model
         'jim_received' => ['label' => 'Received from JIM', 'color' => 'sky'],
         'tp_received' => ['label' => 'TP CIDB received', 'color' => 'violet'],
         'contractor_told' => ['label' => 'Contractor notified', 'color' => 'purple'],
+        'approval_rejected' => ['label' => 'Rejected: to close off', 'color' => 'red'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
+        'rejected' => ['label' => 'Rejected', 'color' => 'red'],
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
@@ -106,7 +112,7 @@ class PermitRenewal extends Model
     public const IN_PROGRESS_SUBSTATUS = 'Renewal In-Progress';
 
     /** Stages a renewal ends in. */
-    public const ENDED_STAGES = ['completed', 'closed'];
+    public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
     /** A worker's stages after the approval, in order (PermitRenewalWorker::stage): the renewal's is its least advanced worker's (syncStage()). */
     public const WORKER_STAGES = ['approved', 'submitted', 'jim_received', 'tp_received', 'contractor_told', 'completed'];
@@ -129,7 +135,7 @@ class PermitRenewal extends Model
             'info' => ['The CIDB temporary pass (TP CIDB, Perakuan Pendaftaran Personel Binaan) is the slip CIDB CIMS gives once the green card renewal is paid.']],
         'tp_received' => ['action' => 'Notify contractor', 'icon' => 'mail', 'modal' => 'renewal-tell',
             'text' => 'Notify the contractor that the ePass and the passports are ready.',
-            'info' => ['Email them the ePass (work permit) to download, or call them.', 'The passports are collected at the counter or sent back by reverse courier.']],
+            'info' => ['Email them from SKIM, with the ePass (work permit) and the TP CIDB attached, or call them.', 'The passports are collected at the counter or sent back by reverse courier.']],
         'contractor_told' => ['action' => 'Hand over', 'icon' => 'handshake', 'modal' => 'renewal-handover',
             'text' => 'Hand the passports back to the contractor at the counter, or send them by reverse courier.'],
     ];
@@ -147,8 +153,11 @@ class PermitRenewal extends Model
             'info' => ['The ePass (work permit) and the CIDB temporary pass go on the application in the e-CLAB portal, where the contractor gets them.']],
     ];
 
-    /** How staff told the contractor the ePass is ready, for a renewal made at the counter. */
-    public const TOLD_VIA = ['email' => 'Email, with the ePass', 'phone' => 'Phone call'];
+    /**
+     * How staff told the contractor the ePass is ready, for a renewal made at the counter: skim, the email SKIM sends
+     * (emailContractor(), the user, 28 Dec 2026), recorded as it goes; the others, recorded by staff.
+     */
+    public const TOLD_VIA = ['skim' => 'Email from SKIM', 'phone' => 'Phone call', 'email' => 'Email sent outside SKIM'];
 
     /**
      * The documents the contractor brings to the counter, as on the legacy renewal workorder: each ticked off with the
@@ -194,6 +203,12 @@ class PermitRenewal extends Model
     public function documents(): HasMany
     {
         return $this->hasMany(RenewalDocument::class)->latest('uploaded_at')->latest('id');
+    }
+
+    /** The emails SKIM sent to its contractor, newest first. */
+    public function emails(): HasMany
+    {
+        return $this->hasMany(PermitRenewalEmail::class)->latest('sent_at')->latest('id');
     }
 
     /** The tracking log, newest first. */
@@ -500,7 +515,7 @@ class PermitRenewal extends Model
     public function addWorkers(iterable $workers): void
     {
         $workers = collect($workers);
-        // A Special Pass pending or in force is linked, so it isn't missed (the user, 19 Dec 2026)
+        // An open Special Pass (SpecialPass::isOpen) is linked, so it isn't missed (the user, 19 Dec 2026)
         $openPasses = SpecialPass::openFor($workers->pluck('id'));
 
         foreach ($workers as $worker) {
@@ -692,20 +707,62 @@ class PermitRenewal extends Model
     }
 
     /**
-     * At the counter: the contractor is told the ePass is ready (emailed to them, or by phone) and the passports of the
-     * workers in $ids are ready to collect.
+     * At the counter: the contractor is told the ePass is ready (a TOLD_VIA key; by SKIM's email, $sentTo) and the
+     * passports of the workers in $ids are ready to collect.
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      */
-    public function tellContractor(User $by, CarbonInterface $on, string $via, array $ids): void
+    public function tellContractor(User $by, CarbonInterface $on, string $via, array $ids, ?string $sentTo = null): void
     {
         abort_unless(! $this->isFromEclab() && isset(self::TOLD_VIA[$via]), 400);
         $workers = $this->workersAt('tp_received', $ids);
 
-        DB::transaction(function () use ($by, $on, $via, $workers) {
+        DB::transaction(function () use ($by, $on, $via, $workers, $sentTo) {
             $workers->each->update(['stage' => 'contractor_told', 'contractor_told_at' => $on, 'contractor_told_by' => $by->name, 'contractor_told_via' => $via]);
-            $this->syncStage($by, $on, ($via === 'email' ? 'ePass emailed to the contractor' : 'Contractor notified by phone that the ePass is ready')
-                .$this->forWhom($workers).'. Passports ready to collect.');
+            $this->syncStage($by, $on, match ($via) {
+                'skim' => "Contractor emailed from SKIM ({$sentTo})",
+                'email' => 'ePass emailed to the contractor',
+                default => 'Contractor notified by phone that the ePass is ready',
+            }.$this->forWhom($workers).'. Passports ready to collect.');
+        });
+    }
+
+    /**
+     * SKIM emails the contractor that the passports of the workers in $ids are ready (App\Mail\PassportsReady), with
+     * $files, and keeps it as sent (emails()). They are then told, and the contractor asked about its runaway workers,
+     * unless it is an email sent $again. All or nothing: the email goes last, so when the mail server refuses it
+     * (TransportExceptionInterface), nothing is recorded; and one at a time, so two staff don't both send it.
+     *
+     * @param  array{kind: string, to: list<string>, cc: list<string>, subject: string, message: string}  $email
+     * @param  list<int>  $ids  renewal worker IDs
+     * @param  list<array{name: string, size: int, document_id: ?int}>  $files  as PermitRenewalEmail keeps them
+     */
+    public function emailContractor(User $by, array $email, array $ids, array $files, bool $again = false): PermitRenewalEmail
+    {
+        abort_if($this->isFromEclab(), 400);
+        $this->ensureNotDone();
+
+        return DB::transaction(function () use ($by, $email, $ids, $files, $again): PermitRenewalEmail {
+            static::whereKey($this->id)->lockForUpdate()->first();
+            $sentTo = implode(', ', $email['to']);
+
+            if ($again) {
+                PermitRenewalLog::event($this, "Contractor emailed again from SKIM ({$sentTo}).", $by->name);
+            } else {
+                $this->recordRunawayAnswers($by, today(), [], asking: true);
+                $this->tellContractor($by, today(), 'skim', $ids, $sentTo);
+            }
+
+            $sent = ActivityLog::withoutRecording(fn () => $this->emails()->create([
+                'kind' => $email['kind'], 'sent_to' => $sentTo, 'copied_to' => implode(', ', $email['cc']) ?: null,
+                'subject' => $email['subject'], 'message' => $email['message'], 'worker_ids' => $ids, 'attachments' => $files,
+                'sent_by' => $by->name, 'sent_by_id' => $by->id, 'sent_at' => now(),
+            ]));
+            ActivityLog::recordAction('emailed', "{$email['subject']}, to {$sentTo}", $this);
+
+            Mail::to($email['to'])->cc($email['cc'])->send(new PassportsReady($sent));
+
+            return $sent;
         });
     }
 
@@ -827,15 +884,23 @@ class PermitRenewal extends Model
         return $this->isDraft() || ($this->status === 'approved' && $this->workers->every(fn (PermitRenewalWorker $w) => $w->stage === 'approved' && ! $w->outcome));
     }
 
-    /** Closed before it goes to JIM: its workers can be in another renewal. Their status stays as it is. */
-    public function close(User $by, string $reason, CarbonInterface $on): void
+    /**
+     * Closed before it goes to JIM: its workers can be in another renewal. Those still Renewal In-Progress stay so,
+     * unless $putStatusBack: then each has the status from before the renewal again.
+     *
+     * @return int how many workers' status was put back
+     */
+    public function close(User $by, string $reason, CarbonInterface $on, bool $putStatusBack = false): int
     {
         abort_unless($this->canClose(), 400);
         $reason = trim($reason);
 
-        DB::transaction(function () use ($by, $reason, $on) {
+        return DB::transaction(function () use ($by, $reason, $on, $putStatusBack): int {
+            $putBack = $putStatusBack ? $this->putStatusesBack("{$this->approvalName()} closed: {$reason}", $by) : 0;
             $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason]);
             $this->endWith("Application closed: {$reason}", $by);
+
+            return $putBack;
         });
     }
 
@@ -906,7 +971,35 @@ class PermitRenewal extends Model
         return 'renewal';
     }
 
-    /** Completed or closed: it is ticked as done. */
+    /**
+     * The fees its receipt covers (FEES).
+     *
+     * @return array<string, mixed>
+     */
+    protected function keptOfReceipt(?Receipt $receipt): array
+    {
+        return ['fees' => $receipt ? self::feesCoveredBy($receipt) : null];
+    }
+
+    /**
+     * Which of FEES a receipt covers, from the fees on it, or null for none. CLAB's are those with its own service tax:
+     * the admin fee, the green card and what it charges for processing.
+     *
+     * @return ?list<string>
+     */
+    public static function feesCoveredBy(Receipt $receipt): ?array
+    {
+        $fees = $receipt->lines()->pluck('fee');
+
+        return array_keys(array_filter([
+            'immigration' => $fees->contains(fn (string $fee): bool => (ReceiptFees::find($fee)['payee'] ?? null) === 'jim'),
+            'clab' => $fees->contains(fn (string $fee): bool => (ReceiptFees::find($fee)['sst'] ?? false) && ReceiptFees::sstIsClabs($fee)),
+            'insurance_guarantee' => $fees->contains('insurance_ig'),
+            'hospitalisation' => $fees->contains('insurance_fwhs'),
+        ])) ?: null;
+    }
+
+    /** Completed, rejected in approval and closed off, or closed: it is ticked as done. */
     public function hasEnded(): bool
     {
         return in_array($this->status, self::ENDED_STAGES, true);

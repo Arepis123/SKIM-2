@@ -44,7 +44,8 @@ trait AsksAboutRunaways
 
     /**
      * The workers of $contractorIds (by default, every contractor it asks) who are Runaway in SKIM, by name, each with
-     * their contractor and the last time it was asked about them.
+     * their contractor and the last time it was asked about them. Not the old record of one who came back to that
+     * contractor through VDR: its answer is about their latest one (Worker::cameBackAs()).
      *
      * @param  list<int>|null  $contractorIds
      * @return Collection<int, Worker>
@@ -52,7 +53,8 @@ trait AsksAboutRunaways
     public function contractorRunaways(?array $contractorIds = null): Collection
     {
         return Worker::whereIn('contractor_id', $contractorIds ?? $this->runawayContractorIds())->where('substatus', Worker::RUNAWAY_SUBSTATUS)
-            ->with('latestRunawayCheck', 'contractor')->orderBy('name')->get();
+            ->with('latestRunawayCheck', 'contractor', 'cameBackAs')->orderBy('name')->get()
+            ->reject(fn (Worker $worker) => $worker->cameBackAs?->contractor_id === $worker->contractor_id)->values();
     }
 
     /**

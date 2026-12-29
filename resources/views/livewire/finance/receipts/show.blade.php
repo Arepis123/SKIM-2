@@ -10,6 +10,7 @@
         // View only in Finance (Super Admin > Users): no correcting or cancelling
         $canChange = ! $receipt->isCancelled() && auth()->user()->can('edit-module', 'finance');
         $rm = fn (string $amount) => number_format((float) $amount, 2);
+        [$comesOff, $stays] = collect($usedOn)->partition('comes_off')->map(fn ($uses) => $uses->pluck('label')->join(', ', ' and '))->all();
     @endphp
 
     <div class="list-header">
@@ -59,7 +60,7 @@
 
         <flux:card size="sm">
             <div class="card-header">
-                <flux:heading>Received from</flux:heading>
+                <flux:heading>Payer Details</flux:heading>
                 @if ($receipt->contractor)
                     @can('module', 'contractor')
                         <flux:button size="xs" variant="subtle" inset="top bottom right" :href="route('contractors.show', $receipt->contractor)" wire:navigate>View contractor</flux:button>
@@ -67,14 +68,23 @@
                 @endif
             </div>
             <div>
-                <div>
-                    <flux:text>Name</flux:text>
-                    <flux:heading>{{ $receipt->received_from }}</flux:heading>
-                </div>
-                <div>
-                    <flux:text>CLAB ID</flux:text>
-                    <flux:heading>{{ $receipt->contractor?->clab_id ?? 'Not a contractor' }}</flux:heading>
-                </div>
+                @if ($receipt->contractor)
+                    <div>
+                        <flux:text>Contractor</flux:text>
+                        <flux:heading>{{ $receipt->contractor->isClab() ? 'CLAB' : $receipt->contractor->name.' · '.$receipt->contractor->clab_id }}</flux:heading>
+                    </div>
+                    <div>
+                        <flux:text>Received from</flux:text>
+                        <flux:heading>{{ $receipt->received_from }}</flux:heading>
+                    </div>
+                @else
+                    @foreach (['Company name (not a CLAB contractor)' => $receipt->received_from, 'TIN number' => $receipt->payer_tin, 'ROC number' => $receipt->payer_roc] as $label => $value)
+                        <div>
+                            <flux:text>{{ $label }}</flux:text>
+                            <flux:heading>{{ $value ?? '—' }}</flux:heading>
+                        </div>
+                    @endforeach
+                @endif
                 <div>
                     <flux:text>Address</flux:text>
                     <flux:heading>{{ $receipt->address ? implode(', ', preg_split('/\s*\R\s*/', $receipt->address)) : '—' }}</flux:heading>
@@ -98,10 +108,6 @@
                     <flux:heading>{{ $receipt->paid_on?->format('d M Y') ?? '—' }}</flux:heading>
                 </div>
                 <div>
-                    <flux:text>Region</flux:text>
-                    <flux:heading>{{ \App\Models\Receipt::REGIONS[$receipt->region] ?? $receipt->region }}</flux:heading>
-                </div>
-                <div>
                     <flux:text>Issued by</flux:text>
                     <flux:heading>{{ $receipt->created_by_name }}, {{ $receipt->created_at->format('d M Y') }}</flux:heading>
                 </div>
@@ -122,7 +128,7 @@
             </div>
         </flux:card>
 
-        {{-- Where Operation keyed in this receipt's number --}}
+        {{-- Where this receipt's number is: filled in from its payment advice, or keyed in by Operation --}}
         <flux:card size="sm">
             <flux:heading>Used on</flux:heading>
             @if ($usedOn)
@@ -147,7 +153,7 @@
                 <div>
                     <flux:heading size="lg">Cancel receipt {{ $receipt->receipt_no }}?</flux:heading>
                     <flux:text class="card-header-text">
-                        It can't be undone. The receipt keeps its number, and its amounts no longer count.{{ $usedOn ? ' It is used on '.collect($usedOn)->pluck('label')->join(', ', ' and ').', which will still show its number.' : '' }}{{ $receipt->paymentAdvice ? " Payment advice {$receipt->paymentAdvice->advice_no} will wait for payment again." : '' }}
+                        It can't be undone. The receipt keeps its number, and its amounts no longer count.{{ $comesOff ? " Its number comes off {$comesOff}." : '' }}{{ $stays ? " It is used on {$stays}, which will still show its number." : '' }}{{ $receipt->paymentAdvice ? " Payment advice {$receipt->paymentAdvice->advice_no} will wait for payment again." : '' }}
                     </flux:text>
                 </div>
 

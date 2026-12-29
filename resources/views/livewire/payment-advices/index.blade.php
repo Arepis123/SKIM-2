@@ -56,7 +56,9 @@
             <flux:table.rows>
                 @forelse ($this->advices as $advice)
                     <flux:table.row :key="$advice->id" class="hover-row">
-                        <flux:table.cell variant="strong">{{ $advice->advice_no }}</flux:table.cell>
+                        <flux:table.cell variant="strong">
+                            <flux:link :href="route('finance.advices.print', [$advice, 'view' => 1])" variant="ghost" target="_blank">{{ $advice->advice_no }}</flux:link>
+                        </flux:table.cell>
                         <flux:table.cell class="tabular">
                             {{ $advice->issued_on->format('d M Y') }}
                             <flux:text size="sm">{{ $advice->created_by_name }}{{ $advice->module === 'finance' ? ', Finance' : '' }}</flux:text>

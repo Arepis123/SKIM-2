@@ -346,18 +346,24 @@ class ChangeStatus extends Component implements ViewOnlyInModule
         }
 
         $cell = fn (array $line, string $key) => trim($line[$columns[$key]] ?? '');
-        $workers = Worker::with('contractor')->whereIn('passport_no', array_map(fn ($l) => strtoupper($cell($l, 'passport_no')), $lines))
-            ->get()->keyBy(fn ($w) => strtoupper($w->passport_no));
+        // Someone who came back has an old record too: the one they have now is meant (then the active one, or the latest)
+        $passportNo = fn (array $line): string => (string) Worker::cleanPassportNo($cell($line, 'passport_no'));
+        $workers = Worker::with('contractor', 'cameBackAs.contractor')->whereIn('passport_no', array_map($passportNo, $lines))
+            ->get()->sortBy(fn ($w) => [$w->came_back_as_id === null, $w->status === 'active', $w->id])->keyBy(fn ($w) => strtoupper($w->passport_no));
 
         $seen = [];
         $rows = [];
         foreach ($lines as $line) {
-            $passport = strtoupper($cell($line, 'passport_no'));
+            $passport = $passportNo($line);
             $raw = $cell($line, 'substatus');
             $row = $this->row($passport, $cell($line, 'name'), $workers[$passport] ?? null, $this->substatusFor($raw), $cell($line, 'reason'), $raw);
 
             if ($passport !== '' && isset($seen[$passport]) && ! $row['problem']) {
                 $row['problem'] = 'Listed more than once in the file; only the first row is used.';
+            }
+            // Their passport was replaced since, so only the old record still has this no.
+            if (! $row['problem'] && ($now = $workers[$passport]->cameBackAs)) {
+                $row['problem'] = "This is their old record: they came back as a new worker, now {$workers[$passport]->cameBackTo()}, with passport no. {$now->passport_no}. Use that no. in the file.";
             }
             $seen[$passport] = true;
 

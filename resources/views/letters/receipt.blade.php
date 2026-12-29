@@ -51,6 +51,13 @@
                 <td>@foreach (preg_split('/\R/', (string) $receipt->address, -1, PREG_SPLIT_NO_EMPTY) as $addressLine){{ $addressLine }}<br>@endforeach</td>
                 <th>Date</th><td>{{ $receipt->received_on->format('d F Y') }}</td>
             </tr>
+            {{-- Only for a payer who isn't a CLAB contractor --}}
+            @if ($receipt->payer_tin || $receipt->payer_roc)
+                <tr>
+                    <th>ROC No.</th><td>{{ $receipt->payer_roc }}</td>
+                    <th>TIN</th><td>{{ $receipt->payer_tin }}</td>
+                </tr>
+            @endif
         </table>
 
         <table class="receipt-rows">

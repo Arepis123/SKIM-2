@@ -71,7 +71,9 @@ class Form extends Component
     /** List the contractor's inactive Normal workers too, as on New renewal. */
     public bool $includeInactive = false;
 
-    /** How many workers, and from which country, before there is a VDR batch. */
+    /** A VDR payment type (AdvisedWork::PAYMENT_TYPES), how many workers, and from which country, before there is a VDR batch. */
+    public ?string $vdrType = null;
+
     public string $workersCount = '';
 
     public ?string $country = null;
@@ -261,8 +263,8 @@ class Form extends Component
             $this->subject !== null => $this->subject->advisedWork(),
             $this->contractor === null => null,
             $this->module === 'renewal' => $this->picked->isEmpty() ? null : AdvisedWork::ofWorkers($this->picked),
-            ! $this->country || ! ctype_digit(trim($this->workersCount)) || (int) $this->workersCount < 1 => null,
-            default => AdvisedWork::ofNewWorkers((int) $this->workersCount, $this->country),
+            ! $this->vdrType || ! $this->country || ! ctype_digit(trim($this->workersCount)) || (int) $this->workersCount < 1 => null,
+            default => AdvisedWork::ofNewWorkers($this->vdrType, (int) $this->workersCount, $this->country),
         };
     }
 
@@ -296,7 +298,7 @@ class Form extends Component
     {
         return $this->editing || ! $this->contractor ? new Collection
             : PaymentAdvice::withStatus('waiting')->where('contractor_id', $this->contractor->id)
-                ->where('payment_type', AdvisedWork::PAYMENT_TYPES[$this->module])->with('subject')->latest('number')->limit(3)->get();
+                ->whereIn('payment_type', AdvisedWork::PAYMENT_TYPES[$this->module])->with('subject')->latest('number')->limit(3)->get();
     }
 
     /** @return list<string> the options ticked that go with these workers */
@@ -330,8 +332,9 @@ class Form extends Component
             'phone.regex' => PhoneNumber::MESSAGE,
             'contractorId.required' => 'Choose the contractor.',
             'contractorId.in' => 'Choose a contractor who can apply.',
+            'vdrType.required' => 'Say whether it is VDR Outsource or Case-to-Case.',
             'workerIds.required' => 'Pick the workers to renew.',
-        ], ['workersCount' => 'number of workers', 'country' => 'workers\' country', 'contractorId' => 'contractor']);
+        ], ['vdrType' => 'payment type', 'workersCount' => 'number of workers', 'country' => 'workers\' country', 'contractorId' => 'contractor']);
 
         $contact = ['attention' => trim($this->attention) ?: null, 'phone' => $this->phone ?: null, 'remarks' => trim($this->remarks) ?: null];
 
@@ -355,7 +358,11 @@ class Form extends Component
     {
         return ['contractorId' => ['required', Rule::in([(string) $this->contractors()->whereKey((int) $this->contractorId)->value('contractors.id')])]]
             + ($this->module === 'vdr'
-                ? ['workersCount' => ['required', 'integer', 'min:1', 'max:1000'], 'country' => ['required', Rule::in(VdrBiodata::COUNTRIES)]]
+                ? [
+                    'vdrType' => ['required', Rule::in(AdvisedWork::PAYMENT_TYPES['vdr'])],
+                    'workersCount' => ['required', 'integer', 'min:1', 'max:1000'],
+                    'country' => ['required', Rule::in(VdrBiodata::COUNTRIES)],
+                ]
                 : ['workerIds' => ['required', 'array']]);
     }
 

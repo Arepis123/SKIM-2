@@ -1,7 +1,10 @@
 {{-- Special Pass tab: the contractor's special pass applications --}}
 @php
-    $applications = $contractor->specialPassApplications()->withCount('passes')->get();
+    $applications = $contractor->specialPassApplications()->withCount('passes')->with('approvalRequest.steps')->get()
+        ->each(fn ($application) => $application->approvalRequest?->setRelation('subject', $application));
     $viewing = $this->specialPassApplication();
+    $editsContractor = auth()->user()->can('edit-module', 'contractor');
+    $drafts = $applications->filter->isDraft()->count();
 @endphp
 
 <flux:card size="sm" class="table-card">
@@ -12,17 +15,17 @@
                 {{-- Counts only when there is something to count: the empty state below says the rest. --}}
                 @if ($applications->isNotEmpty())
                     {{ $applications->count() }} {{ Str::plural('application', $applications->count()) }},
-                    {{ $applications->filter(fn ($a) => $a->status() === 'pending')->count() }} pending approval.
+                    {{ $applications->filter(fn ($a) => $a->status() === 'pending')->count() }} pending approval{{ $drafts ? ', '.$drafts.' '.Str::plural('draft', $drafts).' to send again' : '' }}.
                 @endif
                 Each approved pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.
             </flux:text>
         </div>
 
-        @can('edit-module', 'contractor')
+        @if ($editsContractor)
             <flux:button size="sm" variant="primary" :href="route('contractors.special-passes.create', $contractor)" wire:navigate>
                 New application
             </flux:button>
-        @endcan
+        @endif
     </div>
 
     <flux:table bleed container:class="directors-table" class="table-compact">
@@ -59,6 +62,9 @@
                             <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $application->reference_no }}" />
                             <flux:menu>
                                 <flux:menu.item icon="eye" wire:click="viewApplication({{ $application->id }})">View workers</flux:menu.item>
+                                @if ($editsContractor && $application->isDraft())
+                                    <flux:menu.item icon="pencil" :href="route('contractors.special-passes.edit', [$contractor, $application])" wire:navigate>Edit</flux:menu.item>
+                                @endif
                                 @if (! $application->cancelled)
                                     <flux:menu.item icon="printer" :href="route('special-passes.warning-letter', $application)" target="_blank">Print warning letter</flux:menu.item>
                                 @endif
@@ -68,10 +74,14 @@
                                     <flux:menu.item icon="file-text" :href="route('special-passes.approval-letter', $application)" target="_blank">View approval letter</flux:menu.item>
                                 @endif
 
-                                @if ($application->isOpen() && auth()->user()->can('edit-module', 'contractor'))
+                                @if ($editsContractor && $application->approvalRequest?->canBeTakenBackBy(auth()->user()))
+                                    <flux:menu.item icon="undo-2" wire:click="startTakeBack({{ $application->id }})">Take back to draft</flux:menu.item>
+                                @endif
+
+                                @if ($editsContractor && $application->isOpen())
                                     <flux:menu.separator />
                                     <flux:menu.item icon="x" variant="danger" wire:click="cancelApplication({{ $application->id }})" wire:confirm="Cancel application {{ $application->reference_no }}? All its passes will be cancelled.">
-                                        {{ $status === 'pending' ? 'Withdraw application' : 'Cancel passes' }}
+                                        {{ in_array($status, ['draft', 'pending'], true) ? 'Withdraw application' : 'Cancel passes' }}
                                     </flux:menu.item>
                                 @endif
                             </flux:menu>
@@ -133,11 +143,24 @@
             </div>
         </div>
 
+        {{-- Where it stands, while there is something to wait for or to put right --}}
+        @if (in_array($viewing->status(), ['draft', 'pending'], true))
+            <x-approval-callout :request="$viewing->approvalRequest" />
+        @endif
+
         @if (! $viewing->cancelled)
             <div class="flyout-actions">
+                @if ($editsContractor && $viewing->isDraft())
+                    <flux:button size="sm" variant="primary" :href="route('contractors.special-passes.edit', [$contractor, $viewing])" wire:navigate>Edit</flux:button>
+                @endif
+                @if ($editsContractor && $viewing->approvalRequest?->canBeTakenBackBy(auth()->user()))
+                    <flux:button size="sm" wire:click="startTakeBack({{ $viewing->id }})">Take back to draft</flux:button>
+                @endif
                 <flux:button size="sm" :href="route('special-passes.warning-letter', $viewing)" target="_blank">Print warning letter</flux:button>
             </div>
         @endif
+
+        <x-approval-chains :requests="$viewing->approvalRequests" />
 
         <flux:separator variant="subtle" class="flyout-divider" />
 
@@ -171,5 +194,23 @@
                 @endforeach
             </flux:table.rows>
         </flux:table>
+    @endif
+</flux:modal>
+
+{{-- Take back: an application that waits becomes a draft again --}}
+<flux:modal name="special-pass-take-back" class="save-view-modal">
+    @if ($viewing)
+        <form wire:submit="takeBack" class="modal-form">
+            <x-take-back-text :request="$viewing->approvalRequest" :what="'special pass application '.$viewing->reference_no">
+                It becomes a draft, so you can edit it and send it for approval again. No one else can put its workers on another application meanwhile.
+            </x-take-back-text>
+
+            <div class="modal-actions">
+                <flux:modal.close>
+                    <flux:button variant="filled">Keep waiting</flux:button>
+                </flux:modal.close>
+                <flux:button type="submit" variant="primary">Take back</flux:button>
+            </div>
+        </form>
     @endif
 </flux:modal>

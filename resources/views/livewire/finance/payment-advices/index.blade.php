@@ -50,7 +50,7 @@
             />
 
             <flux:select wire:model.live="type" variant="listbox" searchable placeholder="All payment types" class="list-status" clearable>
-                @foreach (\App\Models\Receipt::TYPES as $key => $meta)
+                @foreach (\App\Models\Receipt::types($type) as $key => $meta)
                     <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                 @endforeach
             </flux:select>

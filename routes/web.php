@@ -4,6 +4,7 @@ use App\Http\Controllers\AccountSwitchController;
 use App\Http\Controllers\ExportDownloadController;
 use App\Http\Controllers\LeaveLetterController;
 use App\Http\Controllers\LocalTransferContractController;
+use App\Http\Controllers\LocalTransferLetterController;
 use App\Http\Controllers\OutsourceRenewalContractController;
 use App\Http\Controllers\PaymentAdvicePrintController;
 use App\Http\Controllers\ReceiptPrintController;
@@ -76,12 +77,17 @@ use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
 use App\Livewire\Vdr\Batches\RecordStage as VdrBatchRecordStage;
 use App\Livewire\Vdr\Batches\Show as VdrBatchShow;
 use App\Livewire\Vdr\Batches\Workers as VdrBatchWorkers;
+use App\Livewire\Vdr\Candidates\Form as VdrCandidateForm;
+use App\Livewire\Vdr\Candidates\Import as VdrCandidateImport;
+use App\Livewire\Vdr\Candidates\Index as VdrCandidateIndex;
 use App\Livewire\Vdr\Dashboard as VdrDashboard;
 use App\Livewire\Vdr\Quotas\Form as VdrQuotaForm;
 use App\Livewire\Vdr\Quotas\Index as VdrQuotaIndex;
 use App\Livewire\Vdr\Workorders\Create as VdrWorkorderCreate;
 use App\Livewire\Vdr\Workorders\Index as VdrWorkorderIndex;
 use App\Livewire\Vdr\Workorders\Show as VdrWorkorderShow;
+use App\Support\SignedInAccounts;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
 
@@ -105,6 +111,7 @@ Route::middleware('auth')->group(function () {
         Route::middleware("can:edit-module,'contractor'")->group(function () {
             Route::get('/contractors/{contractor}/edit', ContractorEdit::class)->name('contractors.edit');
             Route::get('/contractors/{contractor}/special-passes/create', SpecialPassCreate::class)->name('contractors.special-passes.create');
+            Route::get('/contractors/{contractor}/special-passes/{application}/edit', SpecialPassCreate::class)->name('contractors.special-passes.edit');
         });
 
         Route::get('/contractors/dashboard', ContractorDashboard::class)->name('contractors.dashboard');
@@ -142,11 +149,15 @@ Route::middleware('auth')->group(function () {
         Route::get('/local-transfers/{transfer}', LocalTransferShow::class)->name('local-transfers.show');
         Route::get('/local-transfers/{transfer}/workers', LocalTransferWorkers::class)->name('local-transfers.workers');
         Route::get('/local-transfers/{transfer}/contract', LocalTransferContractController::class)->name('local-transfers.contract');
+        Route::get('/local-transfers/{transfer}/letters/{letter}', LocalTransferLetterController::class)->name('local-transfers.letter');
     });
 
     Route::middleware("can:module,'vdr'")->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
         Route::middleware("can:edit-module,'vdr'")->group(function () {
+            Route::get('/vdr/candidates/create', VdrCandidateForm::class)->name('vdr.candidates.create');
+            Route::get('/vdr/candidates/upload', VdrCandidateImport::class)->name('vdr.candidates.upload');
+            Route::get('/vdr/candidates/{candidate}/edit', VdrCandidateForm::class)->name('vdr.candidates.edit');
             Route::get('/vdr/quotas/create', VdrQuotaForm::class)->name('vdr.quotas.create');
             Route::get('/vdr/quotas/{quota}/edit', VdrQuotaForm::class)->name('vdr.quotas.edit');
             Route::get('/vdr/workorders/create', VdrWorkorderCreate::class)->name('vdr.workorders.create');
@@ -158,6 +169,7 @@ Route::middleware('auth')->group(function () {
         });
 
         Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
+        Route::get('/vdr/candidates', VdrCandidateIndex::class)->name('vdr.candidates.index');
         Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
         Route::get('/vdr/payment-advices', OperationPaymentAdviceIndex::class)->defaults('module', 'vdr')->name('vdr.advices.index');
         Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
@@ -227,6 +239,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/notifications', Notifications::class)->name('notifications');
     Route::get('/profile', Profile::class)->name('profile');
     Route::get('/settings', Settings::class)->name('settings');
+    // Two accounts at most on one browser, each signed in with its own password (App\Support\SignedInAccounts).
+    Route::get('/accounts/add', Login::class)->name('accounts.add');
     Route::post('/accounts/{user}/switch', AccountSwitchController::class)->name('accounts.switch');
 
     // Everyone: a list's export, made in the queue (Export, in its gear menu): the user's own, while they open its module.
@@ -250,11 +264,12 @@ Route::middleware('auth')->group(function () {
         Route::get('/users/{user}/edit', UserForm::class)->name('users.edit');
     });
 
-    Route::post('/logout', function () {
-        Auth::logout();
-        request()->session()->invalidate();
-        request()->session()->regenerateToken();
+    // Every account on this browser, or just the one whose id is "only": on as the other.
+    Route::post('/logout', function (Request $request) {
+        $request->filled('only') ? SignedInAccounts::signOutOf($request->integer('only')) : SignedInAccounts::signOut();
 
-        return redirect()->route('login');
+        return ($user = Auth::user())
+            ? redirect()->route($user->homeRoute())->with('toast', "You're now signed in as {$user->name} only.")
+            : redirect()->route('login');
     })->name('logout');
 });

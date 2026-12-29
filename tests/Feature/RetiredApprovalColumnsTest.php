@@ -48,8 +48,6 @@ class RetiredApprovalColumnsTest extends TestCase
             // Only what was filled in is copied, and the steps done stay with their renewal
             $this->assertSame(['approval_requests', 'local_transfers', 'permit_renewals', 'users', 'users'], DB::table('old_approval_columns')->orderBy('table_name')->pluck('table_name')->all());
             $this->assertSame([$renewal], DB::table('old_permit_renewal_approval_steps')->pluck('permit_renewal_id')->all());
-            // Someone with a step from then is still only deactivated, not deleted
-            $this->assertSame([true, false], [$hou->fresh()->hasHistory(), $noStep->fresh()->hasHistory()]);
 
             // Back as it was, but for the sender deleted meanwhile
             DB::table('users')->where('id', $gone->id)->delete();

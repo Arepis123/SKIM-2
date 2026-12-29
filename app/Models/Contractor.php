@@ -92,10 +92,10 @@ class Contractor extends Model
         return $this->hasMany(SpecialPass::class);
     }
 
-    /** IDs of workers who already have a pending or in-force special pass. */
-    public function workerIdsWithOpenPass(): array
+    /** IDs of workers who already have an open special pass (SpecialPass::isOpen), but for those on application $except. */
+    public function workerIdsWithOpenPass(?int $except = null): array
     {
-        return $this->specialPasses()->with('application')->get()
+        return $this->specialPasses()->with('application')->when($except, fn ($q) => $q->where('application_id', '!=', $except))->get()
             ->filter(fn (SpecialPass $p) => $p->isOpen())
             ->pluck('worker_id')->filter()->unique()->values()->all();
     }

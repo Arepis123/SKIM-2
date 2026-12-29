@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\ActivityLog;
 use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
 use App\Models\ApprovalRequestStep;
@@ -21,14 +22,21 @@ use Illuminate\Support\Facades\DB;
  * Approval requests behind the sample leave, special pass and local transfer records, and the
  * notifications they sent: each step's to its approver, decisions back to staff. Local transfers are verified by HOU
  * Operation first; the newest still wait for them. Then today's alerts and
- * two messages from SKIM. Redzuan sends about half the requests, so their bell has decisions to show.
+ * two messages from SKIM. Redzuan sends about half the requests, so their bell has decisions to show. One waiting
+ * request of each kind is returned for correction today: a draft, to put right and send again.
  */
 class NotificationSeeder extends Seeder
 {
     private const REJECT_NOTES = [
-        'leave' => ['The contractor needs the worker on site until the project handover.', 'Please attach the flight ticket and resubmit.'],
+        'leave' => ['The contractor needs the worker on site until the project handover.', 'The worker has a court date in Malaysia during these dates.'],
         'special_pass' => ['Supporting documents are incomplete. Resubmit with the police report.', 'The workers should be repatriated instead.'],
         'local_transfer' => ["The receiving contractor's quota is full.", 'The receiving contractor is suspended.'],
+    ];
+
+    private const RETURN_NOTES = [
+        'leave' => 'Please attach the flight ticket.',
+        'special_pass' => 'The reason is not clear. Say why the workers need more time.',
+        'local_transfer' => 'Leave out the workers whose permits expire this month.',
     ];
 
     private User $management;
@@ -56,6 +64,8 @@ class NotificationSeeder extends Seeder
         $this->leave();
         $this->specialPasses();
         $this->localTransfers();
+
+        $this->returned();
 
         Carbon::setTestNow();
         Artisan::call('skim:alerts');
@@ -141,6 +151,19 @@ class NotificationSeeder extends Seeder
             }
 
             $this->request($transfer, $by, $requestedAt, $status, $decidedAt, verifiedAt: $verifiedAt);
+        }
+    }
+
+    /** The oldest request still waiting, of each kind with more than one, returned for correction by its approver. */
+    private function returned(): void
+    {
+        foreach (self::RETURN_NOTES as $type => $note) {
+            $waiting = ApprovalRequest::where('subject_type', $type)->where('status', 'pending')->orderBy('requested_at')->orderBy('id')->get();
+            $request = $waiting->count() > 1 ? $waiting->first() : null;
+
+            if ($request && $approver = $request->currentStep()?->approver()) {
+                ActivityLog::withoutRecording(fn () => $request->returnForCorrection($approver, $note));
+            }
         }
     }
 

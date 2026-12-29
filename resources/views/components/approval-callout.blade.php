@@ -17,8 +17,8 @@
     // It waits for this user (its approver, or their stand-in); a Super Admin may decide it too
     $mine = (bool) $step?->flowStep?->isDecidableBy(auth()->user());
     $decide = $link && $step && $request->canBeDecidedBy(auth()->user());
-    $draft = $request?->canBeReturned() && $request->subject->isDraft();
-    $again = $request?->subject_type === 'payment_request' ? " It can be sent again, or cancelled, on the renewal's Payments tab." : ' It is a draft until it is sent for approval again.';
+    $draft = (bool) $request?->subject?->isDraft();
+    $again = $request?->subject_type === 'payment_request' ? " It can be sent again, or cancelled, on the renewal's Payment Requests tab." : ' It is a draft until it is sent for approval again.';
     $sent = $request ? 'Sent on '.$request->requested_at->format('d M Y, g:i a').'.' : '';
 
     // [color, icon, heading, text, info: more in an Info tooltip]
@@ -28,7 +28,7 @@
                 $approver !== null => $approver->name.' has been notified, and decides it in Approval Requests.', default => 'The step has no approver yet: a Super Admin can decide it, or pick one in Configuration > Approval Steps.' }] : null,
         'approved' => ['green', 'circle-check', 'Approved by '.$by.' on '.$request->decided_at->format('d M Y'),
             trim(($request->decision_note ? 'Note: '.$request->decision_note.' ' : '').($next ? $request->approvedNote() : '')) ?: null, null],
-        'rejected' => ['red', 'circle-x', 'Rejected by '.$by.' on '.$request->decided_at->format('d M Y'), 'Reason: '.$request->decision_note, null],
+        'rejected' => ['red', 'circle-x', 'Rejected by '.$by.' on '.$request->decided_at->format('d M Y'), ($then = $request->subject?->onceRejected()) ? 'Reason: '.str((string) $request->decision_note)->finish('.').' '.$then : 'Reason: '.$request->decision_note, null],
         // Sent back to be put right
         'returned' => ['orange', 'undo-2', 'Returned for correction by '.$by.' on '.$request->decided_at->format('d M Y'),
             'Reason: '.str((string) $request->decision_note)->finish('.').($draft ? $again : ''), null],

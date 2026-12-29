@@ -20,10 +20,10 @@ use Livewire\WithPagination;
 /**
  * Notifications ("View all" from the header bell), for every user but the CEO, whose page is Approval requests alone.
  *  - Approvals: the requests each user has a hand in (ApprovalRequest::scopeVisibleTo), starting on those waiting for
- *    their decision when there are any ("Waiting for me"). Whoever may decide one approves or rejects it here (or
- *    returns it for correction, where it has a draft to go back to), ticking several (or all) to approve or reject them
- *    at once: the approver of the step it waits at, their stand-in while they are away, a
- *    Super Admin for any step (both marked so). Everyone else sees where each waits, or their own part
+ *    their decision when there are any ("Waiting for me"). Whoever may decide one approves it here, returns it for
+ *    correction or rejects it (where its kind allows it), ticking several (or all) to approve or reject them at once:
+ *    the approver of the step it waits at, their stand-in while they are away, a Super Admin for any step (both marked
+ *    so). Everyone else sees where each waits, or their own part
  *    (ApprovalRequest::statusFor). Named My requests for those who only send them (User::sendsForApproval),
  *    Approval requests for everyone else.
  *  - Notifications: decisions on your requests, the steps waiting for you, and alerts and messages from SKIM itself.

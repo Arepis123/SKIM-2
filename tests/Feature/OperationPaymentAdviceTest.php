@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Livewire\Finance\PaymentAdvices\Form as FinanceForm;
+use App\Livewire\Finance\Receipts\Form as ReceiptForm;
+use App\Livewire\Finance\Receipts\Show as ReceiptShow;
 use App\Livewire\PaymentAdvices\Form;
 use App\Livewire\PaymentAdvices\Index;
 use App\Livewire\Renewals\Show as RenewalShow;
@@ -73,9 +75,9 @@ class OperationPaymentAdviceTest extends TestCase
         return $renewal->refresh();
     }
 
-    private function batch(Contractor $contractor, string $country, int $workers): VdrBatch
+    private function batch(Contractor $contractor, string $country, int $workers, string $type = 'normal'): VdrBatch
     {
-        $workorder = VdrWorkorder::create(['contractor_id' => $contractor->id, 'worker_type' => 'normal', 'workorder_no' => VdrWorkorder::nextWorkorderNo(today()), 'submitted_at' => today()]);
+        $workorder = VdrWorkorder::create(['contractor_id' => $contractor->id, 'worker_type' => $type, 'workorder_no' => VdrWorkorder::nextWorkorderNo(today()), 'submitted_at' => today()]);
         $batch = $workorder->batches()->create([
             'batch_no' => VdrBatch::nextBatchNo(), 'status' => 'draft', 'country' => $country, 'branch' => 'KL', 'submitted_at' => today(),
             'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Salleh', 'sender_phone' => '+60123456789',
@@ -92,6 +94,15 @@ class OperationPaymentAdviceTest extends TestCase
     private function form(User $user, string $module, array $for = []): Testable
     {
         return Livewire::actingAs($user)->withQueryParams($for)->test(Form::class, ['module' => $module]);
+    }
+
+    /** Finance issue the receipt of the advice, paid online. */
+    private function receiptFrom(User $finance, PaymentAdvice $advice): Receipt
+    {
+        Livewire::actingAs($finance)->withQueryParams(['advice' => $advice->id])->test(ReceiptForm::class)
+            ->set('paidBy', 'online_transfer')->call('submit', true)->assertHasNoErrors();
+
+        return Receipt::latest('id')->first();
     }
 
     /** @return array<string, string> fee => amount, by name */
@@ -197,22 +208,23 @@ class OperationPaymentAdviceTest extends TestCase
         $this->assertSame('300.00', $this->amounts(PaymentAdvice::sole())['renewal_admin']);
     }
 
-    public function test_a_vdr_batchs_fees_follow_the_workers_country(): void
+    public function test_a_vdr_batchs_fees_follow_its_type_and_the_workers_country(): void
     {
         $user = $this->staff();
         $contractor = $this->contractor();
-        [$bangladesh, $nepal, $indonesia] = [$this->batch($contractor, 'Bangladesh', 2), $this->batch($contractor, 'Nepal', 1), $this->batch($contractor, 'Indonesia', 1)];
+        [$bangladesh, $nepal, $indonesia] = [$this->batch($contractor, 'Bangladesh', 2, 'outsource'), $this->batch($contractor, 'Nepal', 1), $this->batch($contractor, 'Indonesia', 1)];
 
         foreach ([$bangladesh, $nepal] as $batch) {
             $this->form($user, 'vdr', ['batch' => $batch->id])->call('submit')->assertHasNoErrors()->assertRedirect(route('vdr.batches.show', ['batch' => $batch->id, 'tab' => 'documents']));
         }
 
         $amounts = $this->amounts($bangladesh->fresh()->currentAdvice());
-        $this->assertSame(['3700.00', '400.00', '400.00', '3400.00'], [$amounts['jim_levy'], $amounts['quota_admin'], $amounts['quota_documentation'], $amounts['salary_deposit']]);
-        $this->assertArrayNotHasKey('transportation', $amounts);
+        $this->assertSame(['3700.00', '400.00', '400.00', '3400.00'], [$amounts['jim_levy'], $amounts['quota_admin'], $amounts['transportation'], $amounts['salary_deposit']]);
+        $this->assertArrayNotHasKey('clab_admin', $amounts);
         $amounts = $this->amounts($nepal->fresh()->currentAdvice());
-        $this->assertSame('200.00', $amounts['transportation']);
+        $this->assertSame(['300.00', '200.00'], [$amounts['clab_admin'], $amounts['transportation']]);
         $this->assertSame([], array_intersect(['jim_levy', 'quota_admin', 'salary_deposit'], array_keys($amounts)));
+        $this->assertSame(['vdr_outsource', 'vdr_case'], [$bangladesh->fresh()->currentAdvice()->payment_type, $nepal->fresh()->currentAdvice()->payment_type]);
         $this->assertStringStartsWith('P/VDR/', $nepal->fresh()->currentAdvice()->advice_no);
         $this->actingAs($user)->get(route('vdr.advices.index'))->assertOk()
             ->assertSee(route('vdr.batches.show', [$nepal, 'tab' => 'documents']))->assertSee("Batch {$nepal->batch_no}");
@@ -282,22 +294,22 @@ class OperationPaymentAdviceTest extends TestCase
         $this->assertSame(0, PaymentAdvice::count());
     }
 
-    public function test_without_a_vdr_batch_staff_say_how_many_workers_and_from_where(): void
+    public function test_without_a_vdr_batch_staff_say_which_type_how_many_workers_and_from_where(): void
     {
         $user = $this->staff();
         $contractor = $this->contractor();
 
         $form = $this->form($user, 'vdr')->set('contractorId', (string) $contractor->id);
-        $form->call('submit')->assertHasErrors(['workersCount', 'country']);
-        $form->set('workersCount', '3')->set('country', 'Indonesia')->assertSee('so Finance issue their payment advice')->call('submit');
+        $form->call('submit')->assertHasErrors(['vdrType', 'workersCount', 'country']);
+        $form->set('vdrType', 'vdr_outsource')->set('workersCount', '3')->set('country', 'Indonesia')->assertSee('so Finance issue their payment advice')->call('submit');
         $this->assertSame(0, PaymentAdvice::count());
 
         $form->set('country', 'Bangladesh')->call('submit')->assertHasNoErrors()->assertRedirect(route('vdr.advices.index'));
         $advice = PaymentAdvice::sole();
-        $this->assertSame([3, 'Bangladesh', 'vdr', '5100.00'], [$advice->workers_count, $advice->country, $advice->module, $this->amounts($advice)['salary_deposit']]);
+        $this->assertSame(['vdr_outsource', 3, 'Bangladesh', 'vdr', '5100.00'], [$advice->payment_type, $advice->workers_count, $advice->country, $advice->module, $this->amounts($advice)['salary_deposit']]);
 
         // The batch that follows has fewer workers: it can still be the one, and the page says they differ
-        $batch = $this->batch($contractor, 'Bangladesh', 2);
+        $batch = $this->batch($contractor, 'Bangladesh', 2, 'outsource');
         Livewire::actingAs($user)->test(BatchShow::class, ['batch' => $batch])->set('tab', 'documents')->assertSee('This batch has 2 workers from Bangladesh')
             ->call('useAdvice', $advice->id)->assertSee('but the batch has 2 workers from Bangladesh')->assertSee('Withdraw it and issue a new one');
     }
@@ -367,13 +379,18 @@ class OperationPaymentAdviceTest extends TestCase
         $this->form($renewalStaff, 'renewal', ['renewal' => $renewal->id])->call('submit');
         $theirs = PaymentAdvice::sole();
         $finances = PaymentAdvice::factory()->create(['issued_to' => 'Mega Bina']);
-        $vdr = PaymentAdvice::factory()->create(['payment_type' => 'vdr', 'module' => 'vdr', 'issued_to' => 'Setia Bina']);
+        $vdr = PaymentAdvice::factory()->create(['payment_type' => 'vdr_case', 'module' => 'vdr', 'issued_to' => 'Setia Bina']);
 
         // Finance's for a renewal are listed and printed there, but not changed
         $this->actingAs($renewalStaff)->get(route('renewals.advices.index'))->assertSee($theirs->advice_no)->assertSee('Mega Bina')->assertDontSee('Setia Bina')
             ->assertSee(route('renewals.show', [$renewal, 'tab' => 'documents']))->assertSee($renewal->workorder_no);
-        $this->get(route('finance.advices.print', $theirs))->assertOk();
+        $this->get(route('finance.advices.print', $theirs))->assertOk()->assertSee('setTimeout(() => window.print()', false);
         $this->get(route('finance.advices.print', $finances))->assertOk();
+
+        // Its number opens it to look at: the print window waits for the Print button
+        $view = route('finance.advices.print', [$theirs, 'view' => 1]);
+        $this->get(route('renewals.advices.index'))->assertSee($view);
+        $this->get($view)->assertOk()->assertSee($theirs->advice_no)->assertDontSee('setTimeout(() => window.print()', false);
         $this->get(route('finance.advices.print', $vdr))->assertForbidden();
         $this->get(route('finance.advices.show', $theirs))->assertForbidden();
         $this->get(route('renewals.advices.edit', $finances))->assertNotFound();
@@ -390,21 +407,127 @@ class OperationPaymentAdviceTest extends TestCase
         $this->actingAs($labour)->get(route('finance.advices.print', $theirs))->assertForbidden();
     }
 
+    // ----- Its receipt no., filled in -----
+
+    public function test_finances_receipt_from_the_advice_fills_in_the_applications_receipt_no_until_it_is_cancelled(): void
+    {
+        [$user, $finance] = [$this->staff(), $this->staff(['name' => 'Chong Mei Ling', 'modules' => ['finance']])];
+        $contractor = $this->contractor();
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min')]);
+        $this->form($user, 'renewal', ['renewal' => $renewal->id])->call('submit');
+        $advice = PaymentAdvice::sole();
+        $this->actingAs($user)->get(route('renewals.show', [$renewal, 'tab' => 'documents']))
+            ->assertSee("The official receipt no. and the fees it covers are filled in when Finance issue the receipt from payment advice {$advice->advice_no}.");
+        $log = fn (): ?string => PermitRenewalLog::where('permit_renewal_id', $renewal->id)->latest('id')->value('remarks');
+
+        $receipt = $this->receiptFrom($finance, $advice);
+        $this->assertSame("Receipt {$receipt->receipt_no} issued. Its no. is filled in on PLKS renewal {$renewal->workorder_no}.", session('toast'));
+        $this->assertSame($receipt->receipt_no, $renewal->fresh()->receipt_no);
+        $this->assertSame("Official receipt no. {$receipt->receipt_no} filled in from payment advice {$advice->advice_no}.", $log());
+        Livewire::actingAs($user)->test(RenewalShow::class, ['renewal' => $renewal->fresh()])->assertSet('receiptNo', $receipt->receipt_no);
+
+        // Cancelled: it comes off there, though not where staff keyed it in, and the next receipt's goes in
+        $keyedIn = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin')], ['receipt_no' => $receipt->receipt_no]);
+        Livewire::actingAs($finance)->test(ReceiptShow::class, ['receipt' => $receipt->fresh()])
+            ->assertSee("Its number comes off PLKS renewal {$renewal->workorder_no}. It is used on PLKS renewal {$keyedIn->workorder_no}, which will still show its number.")
+            ->set('cancelReason', 'Wrong amount')->call('cancel')->assertHasNoErrors();
+        $this->assertSame([null, $receipt->receipt_no], [$renewal->fresh()->receipt_no, $keyedIn->fresh()->receipt_no]);
+        $this->assertSame("Official receipt no. {$receipt->receipt_no} taken off: Finance cancelled the receipt. Reason: Wrong amount", $log());
+
+        $next = $this->receiptFrom($finance, $advice);
+        $this->assertNotSame($receipt->receipt_no, $next->receipt_no);
+        $this->assertSame($next->receipt_no, $renewal->fresh()->receipt_no);
+    }
+
+    public function test_the_fees_ticked_on_a_renewal_are_those_its_receipt_covers(): void
+    {
+        $finance = $this->staff(['modules' => ['finance']]);
+        $contractor = $this->contractor();
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min')], ['fees' => ['clab']]);
+        $this->form($this->staff(), 'renewal', ['renewal' => $renewal->id])->call('submit');
+        $receipt = $this->receiptFrom($finance, PaymentAdvice::sole());
+        $this->assertSame(['immigration', 'clab', 'insurance_guarantee', 'hospitalisation'], $renewal->fresh()->fees);
+
+        // Staff's own ticks stay when Finance correct something else on the receipt; its fees changed, they follow
+        $renewal->fresh()->update(['fees' => ['clab']]);
+        $edit = fn (): Testable => Livewire::actingAs($finance)->test(ReceiptForm::class, ['receipt' => $receipt->fresh()]);
+        $edit()->set('remarks', 'Paid by CIMB')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['clab'], $renewal->fresh()->fees);
+        $edit()->call('removeLine', 'insurance_fwhs')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['immigration', 'clab', 'insurance_guarantee'], $renewal->fresh()->fees);
+
+        $receipt->fresh()->cancel('Wrong amount', $finance);
+        $this->assertSame([null, null], [$renewal->fresh()->receipt_no, $renewal->fresh()->fees]);
+
+        // CLAB's are those with its own service tax, not the insurer's; FOMEMA's has no tick
+        $covers = fn (array $fees): ?array => PermitRenewal::feesCoveredBy(Receipt::factory()->paying($fees)->create());
+        $this->assertSame([['clab'], ['insurance_guarantee'], null],
+            [$covers(['renewal_green_card' => [60, 4.80], 'fomema_medical' => [223.56]]), $covers(['insurance_ig' => [60, 4]]), $covers(['fomema_medical' => [223.56]])]);
+    }
+
+    public function test_a_vdr_batch_gets_its_receipt_no_too(): void
+    {
+        $batch = $this->batch($this->contractor(), 'Nepal', 2);
+        $this->form($this->staff(), 'vdr', ['batch' => $batch->id])->call('submit')->assertHasNoErrors();
+
+        $receipt = $this->receiptFrom($this->staff(['modules' => ['finance']]), PaymentAdvice::sole());
+
+        $this->assertSame($receipt->receipt_no, $batch->fresh()->receipt_no);
+        $this->assertStringContainsString('filled in from payment advice P/VDR/', $batch->logs()->latest('id')->value('remarks'));
+    }
+
+    public function test_a_receipt_no_keyed_in_before_stays_and_a_locked_renewal_is_left_as_it_is(): void
+    {
+        $user = $this->staff();
+        $contractor = $this->contractor();
+        $renewals = collect(['Aung Min', 'Kyaw Zin'])->map(fn (string $name): PermitRenewal => $this->renewal($contractor, [$this->worker($contractor, $name)]));
+        $renewals->each(fn (PermitRenewal $renewal) => $this->form($user, 'renewal', ['renewal' => $renewal->id])->call('submit')->assertHasNoErrors());
+        [$keyedIn, $locked] = $renewals->all();
+        $keyedIn->update(['receipt_no' => 'OR200001-KL']);
+        $locked->update(['status' => 'closed', 'done_at' => now(), 'done_by' => 'Nurul Nadia']);
+
+        // Finance issue the receipts all the same
+        $finance = $this->staff(['modules' => ['finance']]);
+        $renewals->each(fn (PermitRenewal $renewal) => $this->receiptFrom($finance, $renewal->fresh()->currentAdvice()));
+
+        $this->assertSame(['paid', 'paid'], $renewals->map(fn (PermitRenewal $renewal): string => $renewal->fresh()->currentAdvice()->status())->all());
+        $this->assertSame(['OR200001-KL', null], [$keyedIn->fresh()->receipt_no, $locked->fresh()->receipt_no]);
+        $this->assertStringContainsString('The receipt no. keyed in before, OR200001-KL, stays.', PermitRenewalLog::where('permit_renewal_id', $keyedIn->id)->latest('id')->value('remarks'));
+
+        // Cancelling a receipt whose number isn't on them changes neither
+        Receipt::all()->each(fn (Receipt $receipt) => $receipt->cancel('Issued twice', $user));
+        $this->assertSame(['OR200001-KL', null], [$keyedIn->fresh()->receipt_no, $locked->fresh()->receipt_no]);
+    }
+
+    public function test_an_advice_paid_before_there_was_a_renewal_brings_its_receipt_no(): void
+    {
+        $contractor = $this->contractor();
+        $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min')]);
+        $advice = PaymentAdvice::factory()->create(['contractor_id' => $contractor->id, 'workers_count' => 1, 'country' => 'Myanmar']);
+        $receipt = Receipt::factory()->paying(['jim_plks' => [60]])->create(['payment_advice_id' => $advice->id]);
+
+        Livewire::actingAs($this->staff())->test(RenewalShow::class, ['renewal' => $renewal])->set('tab', 'documents')
+            ->call('useAdvice', $advice->id)->assertSet('receiptNo', $receipt->receipt_no)->assertSet('fees', ['immigration'])->assertSee("paid with receipt {$receipt->receipt_no}");
+
+        $this->assertSame($receipt->receipt_no, $renewal->fresh()->receipt_no);
+    }
+
     // ----- Finance's own form -----
 
     public function test_finances_usual_vdr_fees_follow_the_country_and_leave_what_they_keyed_in(): void
     {
         $form = Livewire::actingAs($this->staff(['modules' => ['finance']]))->test(FinanceForm::class)
-            ->set('paymentType', 'vdr')->set('workersCount', '2')->set('country', 'Nepal');
-        $this->assertSame([true, false], [isset($form->get('lines')['transportation']), isset($form->get('lines')['jim_levy'])]);
+            ->set('paymentType', 'vdr_outsource')->set('workersCount', '2')->set('country', 'Nepal');
+        $this->assertSame([true, false], [isset($form->get('lines')['salary_deposit']), isset($form->get('lines')['jim_levy'])]);
 
         $form->call('removeLine', 'jim_visa')->set('country', 'Bangladesh');
         $lines = $form->get('lines');
         $this->assertSame(['3700.00', '3400.00'], [$lines['jim_levy']['amount'], $lines['salary_deposit']['amount']]);
-        $this->assertSame([false, false], [isset($lines['transportation']), isset($lines['jim_visa'])]);
+        $this->assertArrayNotHasKey('jim_visa', $lines);
 
-        $form->set('lines.jim_levy.amount', '100')->set('country', 'India');
-        $lines = $form->get('lines');
-        $this->assertSame(['100', false, true], [$lines['jim_levy']['amount'], isset($lines['salary_deposit']), isset($lines['transportation'])]);
+        // The levy is only for Bangladesh, so it goes with another country, unless keyed over
+        $this->assertArrayNotHasKey('jim_levy', $form->set('country', 'India')->get('lines'));
+        $form->set('country', 'Bangladesh')->set('lines.jim_levy.amount', '100')->set('country', 'India');
+        $this->assertSame('100', $form->get('lines')['jim_levy']['amount']);
     }
 }

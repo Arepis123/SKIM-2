@@ -73,10 +73,6 @@
                     @if ($subject->reason)
                         <x-request-fact label="Reason" :value="$subject->reason" wide />
                     @endif
-                    @if ($before)
-                        <x-request-fact label="Sent again (round {{ $request->round }})" wide
-                            :value="$before->statusLabel().' by '.$before->deciderLabel().' on '.$before->decided_at->format('d M Y').($before->decision_note ? ': '.$before->decision_note : '')" />
-                    @endif
                     @break
 
                 @case('vdr_batch')
@@ -89,10 +85,6 @@
                     <x-request-fact label="Processed" :value="$subject->processed_by ? $subject->processed_by.', '.$subject->processed_at->format('d M Y') : null" />
                     @if ($subject->is_replacement)
                         <x-request-fact label="Replacement for" :value="$subject->replacement_reason" wide />
-                    @endif
-                    @if ($before)
-                        <x-request-fact label="Sent again (round {{ $request->round }})" wide
-                            :value="$before->statusLabel().' by '.$before->deciderLabel().' on '.$before->decided_at->format('d M Y').($before->decision_note ? ': '.$before->decision_note : '')" />
                     @endif
                     @break
 
@@ -115,6 +107,9 @@
                     <x-request-fact label="Outsource renewal" :value="$subject->renewal->workorder_no.' · '.$subject->renewal->nationality" />
                     @break
             @endswitch
+            @if ($before)
+                <x-request-fact label="Sent again (round {{ $request->round }})" wide :value="$before->endedLine()" />
+            @endif
         </div>
     </flux:accordion.item>
 
@@ -196,14 +191,12 @@
     <flux:separator variant="subtle" class="flyout-divider" />
     <div class="modal-form">
         <flux:textarea wire:model="decisionNote" label="Note" rows="2"
-            :description="match (true) { ! $request->canBeRejected() => 'Needed to return it.', $request->canBeReturned() => 'Needed to return or reject it.', default => 'Needed to reject.' }" />
+            :description="$request->canBeRejected() ? 'Needed to return or reject it.' : 'Needed to return it.'" />
         <div class="modal-actions">
             @if ($request->canBeRejected())
                 <flux:button wire:click="reject" class="text-red-600! dark:text-red-500!">Reject</flux:button>
             @endif
-            @if ($request->canBeReturned())
-                <flux:button wire:click="returnForCorrection">Return for correction</flux:button>
-            @endif
+            <flux:button wire:click="returnForCorrection">Return for correction</flux:button>
             <flux:button wire:click="approve" :disabled="(bool) $problem">Approve</flux:button>
         </div>
     </div>

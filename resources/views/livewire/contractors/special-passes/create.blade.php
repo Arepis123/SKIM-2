@@ -1,17 +1,37 @@
+{{-- Contractor > Special Pass > New application, or a draft put right, to send again --}}
 <div class="list-page">
-    @php $backUrl = route('contractors.show', [$contractor, 'tab' => 'special-pass']); @endphp
+    @php
+        $editing = $this->editing;
+        $backUrl = route('contractors.show', [$contractor, 'tab' => 'special-pass']);
+    @endphp
 
     <x-breadcrumbs :items="[
         ['label' => 'Contractor'],
         ['label' => 'All Contractors', 'href' => route('contractors.index')],
         ['label' => 'Contractor Details', 'href' => $backUrl],
-        ['label' => 'New Special Pass Application'],
+        ['label' => $editing ? 'Edit '.$editing->reference_no : 'New Special Pass Application'],
     ]" />
 
     <div>
-        <flux:heading size="xl" level="1">New Special Pass Application</flux:heading>
-        <flux:subheading>Apply for one or more workers. Once approved, each worker's pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.</flux:subheading>
+        <flux:heading size="xl" level="1">{{ $editing ? 'Edit Special Pass Application '.$editing->reference_no : 'New Special Pass Application' }}</flux:heading>
+        <flux:subheading>
+            {{ $editing ? 'Put it right, then send it for approval again. It starts again from the first step.' : 'Apply for one or more workers.' }}
+            Once approved, each worker's pass is valid for {{ \App\Models\SpecialPassApplication::VALID_DAYS }} days.
+        </flux:subheading>
     </div>
+
+    @if ($editing)
+        <x-callout-stack>
+            <x-approval-callout :request="$editing->approvalRequest" />
+
+            @if ($leftOut)
+                <div class="approval-callout">
+                    <flux:callout color="amber" icon="triangle-exclamation-point" :heading="count($leftOut) === 1 ? '1 worker can no longer be on it' : count($leftOut).' workers can no longer be on it'"
+                        :text="'Left out: '.implode(', ', $leftOut).'.'" />
+                </div>
+            @endif
+        </x-callout-stack>
+    @endif
 
     <form wire:submit="submit" class="application-form">
         {{-- Details --}}
@@ -51,7 +71,7 @@
                 <div>
                     <flux:heading>Workers</flux:heading>
                     <flux:text class="card-header-text">
-                        {{ count($workerIds) }} selected. Workers who already have a pending or active pass can't be added.
+                        {{ count($workerIds) }} selected. Workers on another application that is a draft, pending or in force can't be added.
                     </flux:text>
                 </div>
 
@@ -114,7 +134,7 @@
         <div class="settings-actions">
             <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary">
-                Submit application{{ count($workerIds) ? ' ('.count($workerIds).')' : '' }}
+                {{ $editing ? 'Send for approval' : 'Submit application' }}{{ count($workerIds) ? ' ('.count($workerIds).')' : '' }}
             </flux:button>
         </div>
     </form>

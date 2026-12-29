@@ -1,4 +1,4 @@
-{{-- How many workers a payment advice or receipt is for, and from which country: needed for some payment types (KeysInFees) --}}
+{{-- How many workers a payment advice or receipt is for, and from which country: needed for some payment types; and for a renewal, which levy (KeysInFees) --}}
 @php $about = \App\Models\Receipt::TYPES[$paymentType] ?? []; @endphp
 <flux:field>
     <flux:label :badge="($about['workers'] ?? false) ? null : 'Optional'">Number of workers</flux:label>
@@ -15,3 +15,11 @@
     </flux:select>
     <flux:error name="country" />
 </flux:field>
+
+@if ($this->hasLevyChoice())
+    <flux:radio.group wire:model.live="levy" variant="segmented" label="Levy">
+        @foreach ($this::LEVIES as $key => $label)
+            <flux:radio :value="$key" :label="$label" wire:key="levy-{{ $key }}" />
+        @endforeach
+    </flux:radio.group>
+@endif

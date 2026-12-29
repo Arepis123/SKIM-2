@@ -43,7 +43,12 @@ use Illuminate\Support\Facades\DB;
  */
 class OutsourceRenewal extends Model
 {
-    use AsksAboutRunaways, CanBeMarkedDone, HasTags, ProcessedThenApproved;
+    use AsksAboutRunaways, CanBeMarkedDone, HasTags;
+    use ProcessedThenApproved {
+        undoChoices as private renewalUndoChoices;
+        undoNotes as private renewalUndoNotes;
+        undo as private undoRenewal;
+    }
 
     protected $guarded = [];
 
@@ -76,7 +81,9 @@ class OutsourceRenewal extends Model
         'paid' => ['label' => 'Paid', 'color' => 'sky'],
         'epass_received' => ['label' => 'ePass received', 'color' => 'indigo'],
         'tp_received' => ['label' => 'TP CIDB received', 'color' => 'violet'],
+        'approval_rejected' => ['label' => 'Rejected: to close off', 'color' => 'red'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
+        'rejected' => ['label' => 'Rejected', 'color' => 'red'],
         'closed' => ['label' => 'Closed', 'color' => 'zinc'],
     ];
 
@@ -84,7 +91,7 @@ class OutsourceRenewal extends Model
     public const HOLD_REASONS = PermitRenewal::HOLD_REASONS;
 
     /** Stages a renewal ends in. */
-    public const ENDED_STAGES = ['completed', 'closed'];
+    public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
     /** A worker's stages after the approval, in order (OutsourceRenewalWorker::stage). */
     public const WORKER_STAGES = ['approved', 'submitted', 'paid', 'epass_received', 'tp_received', 'completed'];
@@ -138,6 +145,7 @@ class OutsourceRenewal extends Model
         'draft' => 'In a draft renewal',
         'fomema_started' => 'FOMEMA started, to process',
         'in_approval' => 'In approval',
+        'rejected' => 'Rejected, to close off',
         'fomema' => 'Approved, FOMEMA result to come',
         'held' => 'On hold by Immigration',
         'fwcms' => 'To submit on FWCMS',
@@ -227,19 +235,19 @@ class OutsourceRenewal extends Model
 
     /**
      * A FOLLOW_UPS key: fomema, a worker still to go to FWCMS without a FOMEMA result; held, a worker on hold more than
-     * HOLD_DAYS days; unpaid, a payment request not paid or cancelled yet; overdue, a worker not done whose permit has
-     * ended.
+     * HOLD_DAYS days; unpaid, a payment request still open, one left open when the renewal was rejected too
+     * (paymentsGoOn()); overdue, a worker not done whose permit has ended.
      */
     public function scopeFollowUp(Builder $query, string $kind): Builder
     {
         $waiting = fn (Builder $w) => $w->whereNull('outcome')->where(fn (Builder $q) => $q->whereNull('stage')->orWhere('stage', 'approved'));
 
         return match ($kind) {
-            'fomema' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $waiting($w)
+            'fomema' => $query->inProgress()->where('outsource_renewals.status', '!=', 'approval_rejected')->whereHas('workers', fn (Builder $w) => $waiting($w)
                 ->where(fn (Builder $q) => $q->whereNull('fomema_status')->orWhereIn('fomema_status', ['registered', 'appealed']))),
             'held' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->where('stage', 'approved')->whereNotNull('hold_reason')
                 ->whereDate('held_at', '<', today()->subDays(self::HOLD_DAYS)->toDateString())),
-            'unpaid' => $query->inProgress()->whereHas('paymentRequests', fn (Builder $p) => $p->whereIn('status', PaymentRequest::OPEN_STAGES)),
+            'unpaid' => $query->where(fn (Builder $q) => $q->where(fn (Builder $q) => $q->inProgress())->orWhere('outsource_renewals.status', 'rejected'))->whereHas('paymentRequests', fn (Builder $p) => $p->whereIn('status', PaymentRequest::OPEN_STAGES)),
             'overdue' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->where(fn (Builder $q) => $q->whereNull('stage')->orWhere('stage', '!=', 'completed'))
                 ->whereDate('permit_expires_at', '<', today()->toDateString())),
             default => $query,
@@ -298,7 +306,9 @@ class OutsourceRenewal extends Model
     }
 
     /**
-     * Outsource workers who can be in a new renewal: not in an open one; Active unless $withInactive.
+     * Outsource workers who can be in a new renewal: not in an open one; Active unless $withInactive. Not those new from
+     * VDR whose first permit is still to come: their batch records it (once it has, or a permit date is keyed in, the
+     * date tells when they are due), or says that none will come.
      *
      * @return Builder<Worker>
      */
@@ -307,7 +317,9 @@ class OutsourceRenewal extends Model
         return Worker::query()->where('workers.type', 'outsource')
             ->unless($withInactive, fn (Builder $q) => $q->where('workers.status', 'active'))
             ->whereNotIn('workers.id', OutsourceRenewalWorker::query()->select('worker_id')->whereNotNull('worker_id')->whereHas('renewal', fn (Builder $q) => $q->inProgress()))
-            ->whereNotIn('workers.id', PermitRenewalWorker::query()->select('worker_id')->whereNotNull('worker_id')->whereHas('renewal', fn (Builder $q) => $q->inProgress()));
+            ->whereNotIn('workers.id', PermitRenewalWorker::query()->select('worker_id')->whereNotNull('worker_id')->whereHas('renewal', fn (Builder $q) => $q->inProgress()))
+            ->whereNot(fn (Builder $q) => $q->whereNull('workers.permit_expires_at')
+                ->whereHas('vdrBatchWorker', fn (Builder $place) => $place->whereNull(['plks_printed_at', 'no_plks_at'])->whereHas('batch', fn (Builder $batch) => $batch->inProgress())));
     }
 
     /** The last permit end date that makes a worker due now (DUE_WITHIN_MONTHS). */
@@ -516,7 +528,7 @@ class OutsourceRenewal extends Model
     /** Take a worker out of the draft: their status goes back as it was, or as staff chose (see putBackStatus). */
     public function removeWorker(OutsourceRenewalWorker $worker, User $by, ?string $substatus = null, ?string $status = null): void
     {
-        abort_unless($this->isDraft() && $worker->outsource_renewal_id === $this->id && ! $worker->paymentRequests()->whereNot('status', 'cancelled')->exists(), 400);
+        abort_unless($this->isDraft() && $worker->outsource_renewal_id === $this->id && ! $worker->paymentRequests()->whereNotIn('status', PaymentRequest::DROPPED_STAGES)->exists(), 400);
 
         DB::transaction(function () use ($worker, $by, $substatus, $status) {
             $worker->putBackStatus("Taken out of {$this->approvalName()}.", $by->name, $substatus, $status);
@@ -529,30 +541,29 @@ class OutsourceRenewal extends Model
     // ----- FOMEMA -----
 
     /**
-     * Record $action (a FOMEMA_ACTIONS key) for the workers in $ids on $on: registered on the FOMEMA portal (at
-     * $clinic, if given), their result, or an appeal. Each must be still before FWCMS, in the renewal, and at a status
+     * Record $action (a FOMEMA_ACTIONS key) for the workers in $ids on $on: registered on the FOMEMA portal,
+     * their result, or an appeal. Each must be still before FWCMS, in the renewal, and at a status
      * the action follows. Unfit needs $unfitReason, why FOMEMA found them unfit (the user, 23 Dec 2026), kept through an
      * appeal; suitable clears it.
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      */
-    public function recordFomema(User $by, CarbonInterface $on, string $action, array $ids, ?string $clinic = null, ?string $unfitReason = null): void
+    public function recordFomema(User $by, CarbonInterface $on, string $action, array $ids, ?string $unfitReason = null): void
     {
-        abort_unless(isset(self::FOMEMA_ACTIONS[$action]) && $this->isOpenForFomema(), 400);
+        abort_unless(isset(self::FOMEMA_ACTIONS[$action]) && $this->isOpen(), 400);
         $this->load('workers');
         $ids = array_map('intval', $ids);
         $workers = $this->workers->whereIn('id', $ids)->filter(fn (OutsourceRenewalWorker $w) => $w->canRecordFomema($action))->values();
-        $clinic = trim((string) $clinic) ?: null;
         $unfitReason = trim((string) $unfitReason) ?: null;
         abort_unless($ids !== [] && $workers->count() === count(array_unique($ids)) && ($action !== 'unfit' || $unfitReason), 400);
 
-        DB::transaction(function () use ($by, $on, $action, $workers, $clinic, $unfitReason) {
+        DB::transaction(function () use ($by, $on, $action, $workers, $unfitReason) {
             if ($action === 'registered' && $this->status === 'draft') {
                 $this->update(['status' => 'fomema']);
             }
             foreach ($workers as $worker) {
                 $worker->update(['fomema_status' => $action, 'fomema_by' => $by->name] + match ($action) {
-                    'registered' => ['fomema_registered_at' => $on, 'fomema_registered_by' => $by->name, 'fomema_clinic' => $clinic ?? $worker->fomema_clinic],
+                    'registered' => ['fomema_registered_at' => $on, 'fomema_registered_by' => $by->name],
                     'appealed' => ['fomema_appealed_at' => $on],
                     'unfit' => ['fomema_result_at' => $on, 'fomema_unfit_reason' => $unfitReason],
                     default => ['fomema_result_at' => $on, 'fomema_unfit_reason' => null],
@@ -560,18 +571,14 @@ class OutsourceRenewal extends Model
             }
 
             OutsourceRenewalLog::event($this, 'FOMEMA: '.lcfirst(self::FOMEMA_ACTIONS[$action]['label'])
-                .match ($action) {
-                    'registered' => $clinic ? " at {$clinic}" : '',
-                    'unfit' => " ({$unfitReason})",
-                    default => '',
-                }.$this->forWhom($workers).'.', $by->name);
+                .($action === 'unfit' ? " ({$unfitReason})" : '').$this->forWhom($workers).'.', $by->name);
         });
     }
 
-    /** FOMEMA can be recorded until the renewal ends. */
-    public function isOpenForFomema(): bool
+    /** Still being worked on: FOMEMA can be recorded, and payments asked for. Not once it ended, or was rejected in approval. */
+    public function isOpen(): bool
     {
-        return ! $this->hasEnded() && ! $this->isDone();
+        return ! $this->hasEnded() && ! $this->isDone() && ! $this->isToCloseOff();
     }
 
     /** A draft still, once FOMEMA started: staff change it, and process it, as before. */
@@ -593,7 +600,7 @@ class OutsourceRenewal extends Model
      */
     public function sendHome(OutsourceRenewalWorker $worker, User $by, ?string $note, ?string $substatus = null, ?string $status = null): void
     {
-        abort_unless($worker->outsource_renewal_id === $this->id && $worker->canBeSentHome(), 400);
+        abort_unless($this->isOpen() && $worker->outsource_renewal_id === $this->id && $worker->canBeSentHome(), 400);
         $note = trim((string) $note) ?: null;
 
         DB::transaction(function () use ($worker, $by, $note, $substatus, $status) {
@@ -703,7 +710,7 @@ class OutsourceRenewal extends Model
     /**
      * Ask for a payment for the workers in $amounts: a FOMEMA checkup for any worker still to go to FWCMS registered on
      * FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted on FWCMS. None may be in another request
-     * for it that isn't cancelled. A checkup is at its set amount a worker, whatever $amounts says, with its fee on each
+     * for it that isn't rejected or cancelled. A checkup is at its set amount a worker, whatever $amounts says, with its fee on each
      * request; an appeal is at each worker's own amount; Lanjutan is one amount for all, remembered for the next request
      * (PaymentRequest::PURPOSES). A request whose workers are all one contractor's keeps the contractor: staff ask for
      * one contractor's workers at a time when they do FOMEMA so. The workers go on as many requests as RM 50,000 a
@@ -714,7 +721,7 @@ class OutsourceRenewal extends Model
      */
     public function requestPayment(User $by, string $purpose, array $amounts): Collection
     {
-        abort_unless(isset(PaymentRequest::PURPOSES[$purpose]) && ! $this->hasEnded() && $amounts !== [], 400);
+        abort_unless(isset(PaymentRequest::PURPOSES[$purpose]) && $this->isOpen() && $amounts !== [], 400);
         $this->load('workers.paymentRequests', 'workers.labourWorker.contractor', 'workers.contractor');
         $set = PaymentRequest::setAmount($purpose);
         $fee = PaymentRequest::requestFee($purpose);
@@ -946,17 +953,23 @@ class OutsourceRenewal extends Model
 
     /**
      * Closed before it goes to FWCMS: its workers can be in another renewal, and its payment requests not paid are
-     * cancelled. Their status stays as it is.
+     * cancelled. Those still Renewal In-Progress stay so, unless $putStatusBack: then each has the status from before
+     * the renewal again.
+     *
+     * @return int how many workers' status was put back
      */
-    public function close(User $by, string $reason, CarbonInterface $on): void
+    public function close(User $by, string $reason, CarbonInterface $on, bool $putStatusBack = false): int
     {
         abort_unless($this->canClose(), 400);
         $reason = trim($reason);
 
-        DB::transaction(function () use ($by, $reason, $on) {
+        return DB::transaction(function () use ($by, $reason, $on, $putStatusBack): int {
             $this->paymentRequests()->whereIn('status', PaymentRequest::OPEN_STAGES)->get()->each->cancel($by, "The renewal was closed: {$reason}");
+            $putBack = $putStatusBack ? $this->putStatusesBack("{$this->approvalName()} closed: {$reason}", $by) : 0;
             $this->update(['status' => 'closed', 'closed_at' => $on, 'close_reason' => $reason]);
             $this->endWith("Renewal closed: {$reason}", $by);
+
+            return $putBack;
         });
     }
 
@@ -965,6 +978,49 @@ class OutsourceRenewal extends Model
     {
         OutsourceRenewalLog::event($this, $event, $by->name);
         $this->closeOff($by, $event);
+    }
+
+    // ----- Rejected in approval (ClosesOffRejection) -----
+
+    /** As any renewal's, and cancelling its payment requests not paid yet. */
+    public function undoChoices(): array
+    {
+        $payments = $this->paymentRequests()->whereIn('status', PaymentRequest::OPEN_STAGES)->orderBy('id')->get();
+        $approved = $payments->where('status', 'approved')->pluck('reference_no');
+
+        return $this->renewalUndoChoices() + ($payments->isEmpty() ? [] : ['payments' => [
+            'label' => 'Cancel its payment requests not paid yet',
+            'text' => $payments->map(fn (PaymentRequest $request) => "{$request->reference_no} ({$request->purposeLabel()}, {$request->amountLabel()})")->join(', ', ' and ').'.',
+            'otherwise' => 'Its payment requests not paid yet go on: they can still be approved, paid or cancelled.',
+            'warning' => $approved->isEmpty() ? null : $approved->join(', ', ' and ').($approved->count() === 1 ? ' is' : ' are')
+                .' approved, to pay. Check with Finance that '.($approved->count() === 1 ? "it isn't" : "they aren't").' paid already.',
+        ]]);
+    }
+
+    /** @return list<string> */
+    public function undoNotes(): array
+    {
+        return [...$this->renewalUndoNotes(), 'Paid requests, FOMEMA results and workers sent home stay as they are.'];
+    }
+
+    protected function undo(array $ticked, User $by): void
+    {
+        if (in_array('payments', $ticked, true)) {
+            $this->paymentRequests()->whereIn('status', PaymentRequest::OPEN_STAGES)->get()->each->cancel($by, 'The renewal was rejected in approval.');
+        }
+        $this->undoRenewal($ticked, $by);
+    }
+
+    /** Its open payment requests: a decision on one locks it before it writes on this renewal's tracking log. */
+    protected function lockWhatItUndoes(): void
+    {
+        $this->paymentRequests()->whereIn('status', PaymentRequest::OPEN_STAGES)->lockForUpdate()->pluck('id');
+    }
+
+    /** Whether its open payment requests can still be sent, paid or cancelled: until it is done, or left to go on when it was rejected. */
+    public function paymentsGoOn(): bool
+    {
+        return ! $this->isDone() || $this->status === 'rejected';
     }
 
     // ----- Processed, then approved (ProcessedThenApproved) -----
@@ -1023,7 +1079,7 @@ class OutsourceRenewal extends Model
 
     // ----- Done (CanBeMarkedDone) -----
 
-    /** Completed or closed: it is ticked as done. */
+    /** Completed, rejected in approval and closed off, or closed: it is ticked as done. */
     public function hasEnded(): bool
     {
         return in_array($this->status, self::ENDED_STAGES, true);

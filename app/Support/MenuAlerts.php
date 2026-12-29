@@ -83,7 +83,7 @@ class MenuAlerts
 
         $dueBack = $user->canOpen('local-transfer') ? LocalTransfer::dueBackToClab()->pluck('contract_ends_at') : collect();
         $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
-        $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->pluck('contract_ends_at') : collect();
+        $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->withDueBack()->pluck('due_back_at') : collect();
         $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
 
         $requests = ApprovalRequest::waitingForDecisionBy($user)->count();
@@ -96,19 +96,19 @@ class MenuAlerts
         return array_values(array_filter([
             $vdrTicks ? [
                 'label' => self::count($vdrTicks, 'VDR batch').' waiting for you',
-                'title' => 'To be received, or processed',
+                'title' => 'To be received, processed or closed off',
                 'color' => 'amber',
                 'url' => route('vdr.workorders.index', ['waiting' => 1]),
             ] : null,
             $plksTicks ? [
                 'label' => self::count($plksTicks, 'PLKS renewal').' waiting for you',
-                'title' => 'To be processed',
+                'title' => 'To be processed or closed off',
                 'color' => 'amber',
                 'url' => route('renewals.index', ['waiting' => 1]),
             ] : null,
             $outsourceTicks ? [
                 'label' => self::count($outsourceTicks, 'outsource renewal').' waiting for you',
-                'title' => 'To be processed',
+                'title' => 'To be processed or closed off',
                 'color' => 'amber',
                 'url' => route('outsource-renewals.index', ['waiting' => 1]),
             ] : null,

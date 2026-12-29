@@ -8,9 +8,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * A recruitment agency in a source country. The recruitment system names it on each candidate's biodata; the batch
+ * A recruitment agency in a source country. Staff name it on a candidate's biodata, if they came from one; the batch
  * worker made from the biodata, and the worker they become in Labour, keep it. Super Admin keep the list in
- * Configuration > Labour > Recruiters; a hidden one is no longer offered on a worker's details.
+ * Configuration > Labour > Recruiters; a hidden one is no longer offered on a worker's or a candidate's details.
  */
 class Recruiter extends Model
 {

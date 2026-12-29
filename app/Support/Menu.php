@@ -48,6 +48,8 @@ class Menu
                     ['key' => 'vdr-dashboard', 'label' => 'Dashboard', 'icon' => 'layout-dashboard', 'route' => 'vdr.dashboard'],
                     ['key' => 'vdr-workorders', 'label' => 'All VDRs', 'icon' => 'id-card-lanyard', 'route' => 'vdr.workorders.index',
                         'current' => ['vdr.workorders.*', 'vdr.batches.*']],
+                    ['key' => 'vdr-candidates', 'label' => 'Candidates', 'icon' => 'user-plus', 'route' => 'vdr.candidates.index',
+                        'current' => 'vdr.candidates.*'],
                     ['key' => 'vdr-quotas', 'label' => 'Quota', 'icon' => 'ticket', 'route' => 'vdr.quotas.index',
                         'current' => ['vdr.quotas.index', 'vdr.quotas.create', 'vdr.quotas.edit']],
                     ['key' => 'vdr-payment-advices', 'label' => 'Payment Advices', 'icon' => 'send', 'route' => 'vdr.advices.index',

@@ -19,7 +19,7 @@
     @include('livewire.vdr.partials.stat-strip')
 
     <x-callout-stack>
-        {{-- Received and Processed, for those on their status lists --}}
+        {{-- Received and Processed, for those on their status lists, and those rejected in approval to close off --}}
         @php
             $mine = $this->waitingForMe;
             $count = $mine->flatten(1)->count();
@@ -32,6 +32,7 @@
                     <flux:callout.text>
                         {{ $mine->has('draft') ? 'To be received: '.$names($mine['draft']).'.' : '' }}
                         {{ $mine->has('received') ? 'To be processed: '.$names($mine['received']).'.' : '' }}
+                        {{ $mine->has('approval_rejected') ? 'Rejected, to close off: '.$names($mine['approval_rejected']).'.' : '' }}
                     </flux:callout.text>
                     <x-slot name="actions">
                         <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
@@ -57,12 +58,12 @@
         {{-- Outsourced workers whose contract ends within 60 days or has ended --}}
         @php $dueBatches = $this->dueBackBatches; @endphp
         @if ($dueBatches->isNotEmpty() && ! $dueBack)
-            @php $overdue = $dueBatches->filter(fn ($batch) => $batch->contract_ends_at->isPast())->count(); @endphp
+            @php $overdue = $dueBatches->filter(fn ($batch) => $batch->due_back_at->isPast())->count(); @endphp
             <div class="approval-callout">
                 <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar" inline>
                     <flux:callout.heading>{{ $dueBatches->count() }} outsource {{ str('batch')->plural($dueBatches->count()) }} due back to CLAB{{ $overdue ? ', '.$overdue.' overdue' : '' }}</flux:callout.heading>
                     <flux:callout.text>
-                        Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->contract_ends_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
+                        Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->due_back_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
                     </flux:callout.text>
                     <x-slot name="actions">
                         <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
@@ -75,15 +76,9 @@
     {{-- Normal and Outsource workorders never mix: the legacy system kept them in separate modules --}}
     <div>
         <flux:tabs wire:model.live="workerType" scrollable>
-            <flux:tab name="all">
-                All
-                <flux:badge size="sm" class="tab-count">{{ $this->typeCounts['all'] }}</flux:badge>
-            </flux:tab>
+            <flux:tab name="all">All</flux:tab>
             @foreach (\App\Models\Worker::TYPES as $key => $label)
-                <flux:tab :name="$key">
-                    {{ $label }}
-                    <flux:badge size="sm" class="tab-count">{{ $this->typeCounts[$key] ?? 0 }}</flux:badge>
-                </flux:tab>
+                <flux:tab :name="$key">{{ $label }}</flux:tab>
             @endforeach
         </flux:tabs>
         <div class="tab-note">
@@ -127,7 +122,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch you can tick Received or Processed on." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="A batch you can tick Received or Processed on, or close off once rejected." />
 
                         <flux:switch wire:model.live="dueBack" label="Due back to CLAB" description="Outsourced workers whose contract ends within 60 days or has ended." />
                     </div>
@@ -174,9 +169,6 @@
                         <flux:table.cell sticky class="sticky-col">
                             <flux:link :href="route('vdr.workorders.show', $workorder)" variant="ghost" wire:navigate>{{ $workorder->workorder_no }}</flux:link>
                             <x-tag-dots :tags="$this->myTags[$workorder->id] ?? null" />
-                            <div class="mt-1">
-                                <flux:badge size="sm" :color="$workorder->isOutsource() ? 'sky' : null">{{ $workorder->workerTypeLabel() }}</flux:badge>
-                            </div>
                         </flux:table.cell>
                         @foreach ($this->shownColumns as $column)
                             @switch ($column)

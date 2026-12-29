@@ -166,15 +166,6 @@ class Index extends Component
         return ['workerType', ...self::FILTERS['page']];
     }
 
-    /** @return array<string, int> transfers of each worker type, and in all (the worker type tabs) */
-    #[Computed]
-    public function typeCounts(): array
-    {
-        $counts = LocalTransfer::query()->selectRaw('worker_type, count(*) as total')->groupBy('worker_type')->pluck('total', 'worker_type')->all();
-
-        return ['all' => array_sum($counts)] + $counts;
-    }
-
     /** @return array<string, int> transfers in the worker type tab at each stage (for the status filter) */
     #[Computed]
     public function statusCounts(): array
@@ -230,7 +221,7 @@ class Index extends Component
     /** Every transfer the worker type tab, search and filters leave, in the list's order. */
     protected function filteredRecords(): Builder
     {
-        return LocalTransferList::query($this->listFilters(), auth()->user())->with([...LocalTransferList::relations($this->shownColumns), 'workers']);
+        return LocalTransferList::query($this->listFilters(), auth()->user())->with(LocalTransferList::relations($this->shownColumns));
     }
 
     // ----- Gear menu: Export and Edit columns -----

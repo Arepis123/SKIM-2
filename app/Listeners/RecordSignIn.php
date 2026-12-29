@@ -5,6 +5,7 @@ namespace App\Listeners;
 use App\Livewire\Auth\Login as SignInPage;
 use App\Models\SignIn;
 use App\Models\User;
+use App\Support\SignedInAccounts;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Support\Facades\Auth;
 
@@ -22,6 +23,11 @@ class RecordSignIn
         $user = $event->user;
 
         if (! $user instanceof User) {
+            return;
+        }
+
+        // Back to an account signed in on this browser already (SignedInAccounts): no new sign-in
+        if (session()->pull(SignedInAccounts::SESSION_SWITCHING, false)) {
             return;
         }
 

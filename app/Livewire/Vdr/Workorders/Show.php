@@ -102,7 +102,8 @@ class Show extends Component implements ViewOnlyInModule
     {
         $this->workorder->load([
             'contractor', 'quota', 'act446Quota', 'logs', 'documents',
-            'batches' => fn ($q) => $q->with('approvalRequest.steps')->withCount(['workers', 'workers as own_count' => fn ($q) => $q->where('biodata_type', 'own'), 'workers as ptm_count' => fn ($q) => $q->where('is_ptm', true)]),
+            'batches' => fn ($q) => $q->with('approvalRequest.steps')->withCount(['workers', 'workers as own_count' => fn ($q) => $q->where('biodata_type', 'own'), 'workers as ptm_count' => fn ($q) => $q->where('is_ptm', true),
+                'workers as to_arrive_count' => fn ($q) => $q->where('is_ptm', false)->whereNull('entry_date')]),
         ])->loadCount('workers');
 
         return view('livewire.vdr.workorders.show');

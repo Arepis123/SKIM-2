@@ -115,7 +115,7 @@ class ApprovalEngineTest extends TestCase
         $this->assertSame([['Aida Kamaruddin', 'done'], ['Chong Mei Ling', 'done'], ['Datuk Hamid', 'waiting']], $this->chainOf($leave));
         $this->assertSame([0, 1, 0], [$chong->unreadNotifications()->count(), $ceo->unreadNotifications()->count(), $aida->notifications()->count()]);
         $this->assertSame(['Checked by you', 'sky'], $leave->approvalRequest->fresh()->statusFor($chong));
-        $this->assertFalse($leave->fresh()->canEdit());
+        $this->assertFalse($leave->fresh()->isDraft());
 
         Livewire::actingAs($ceo)->test(Notifications::class)->assertSee($leave->reference_no)
             ->call('showRequest', $leave->approvalRequest->id)->assertSee('Chong Mei Ling')->call('approve')->assertHasNoErrors();
@@ -176,11 +176,14 @@ class ApprovalEngineTest extends TestCase
         $leave = $this->applyForLeave($this->officer('Aida Kamaruddin'));
         $open = fn (User $user) => Livewire::actingAs($user)->test(Notifications::class)->call('showRequest', $leave->approvalRequest->id);
 
-        // The Super Admin has it open at Chong's step when she decides it: theirs isn't taken as the CEO's
+        // The Super Admin has it open at Chong's step as Chong decides it: their decision isn't taken as the CEO's
         $page = $open($admin);
+        $readBefore = ApprovalRequest::with('steps')->find($leave->approvalRequest->id);
         $open($chong)->call('approve')->assertHasNoErrors();
         Livewire::actingAs($admin);
         $page->call('approve')->assertHasErrors('decisionNote')->assertSee('Already decided by Chong Mei Ling on ');
+        // Nor when both decide in the same moment, so the page still saw Chong's step waiting
+        $this->assertStringStartsWith('Already decided by Chong Mei Ling on ', $readBefore->approve($admin));
         $this->assertSame(['approved', null], $leave->approvalRequest->fresh()->steps->pluck('outcome')->all());
 
         // Shown as it stands now, they may decide the next one

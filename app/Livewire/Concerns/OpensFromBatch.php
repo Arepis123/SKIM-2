@@ -25,11 +25,12 @@ trait OpensFromBatch
         return route($this->fullPage ? 'vdr.batches.full-page' : 'vdr.batches.show', $this->batch);
     }
 
-    /** Back to the batch page, which shows $toast. */
-    protected function backToBatch(?string $toast = null)
+    /** Back to the batch page, which shows $toast: as done, or as a warning ($variant). */
+    protected function backToBatch(?string $toast = null, string $variant = 'success')
     {
         if ($toast !== null) {
             session()->flash('toast', $toast);
+            session()->flash('toast_variant', $variant);
         }
 
         return $this->redirect($this->batchUrl(), navigate: true);
