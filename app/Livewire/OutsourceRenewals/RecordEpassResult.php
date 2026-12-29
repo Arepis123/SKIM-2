@@ -131,7 +131,7 @@ class RecordEpassResult extends Component
     /** @return Collection<int, OutsourceRenewalWorker> the workers whose Lanjutan is paid, waiting for the ePass */
     private function paid(): Collection
     {
-        return $this->renewal->workers->where('stage', 'paid')->values();
+        return $this->renewal->workersAtStep('paid');
     }
 
     public function render()

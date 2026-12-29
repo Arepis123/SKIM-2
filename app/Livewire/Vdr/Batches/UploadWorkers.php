@@ -1,78 +1,84 @@
 <?php
 
-namespace App\Livewire\Vdr\Candidates;
+namespace App\Livewire\Vdr\Batches;
 
+use App\Livewire\Concerns\OpensFromBatch;
 use App\Models\ActivityLog;
-use App\Models\Contractor;
 use App\Models\Recruiter;
-use App\Models\VdrBiodata;
+use App\Models\VdrBatch;
 use App\Support\OptionLists;
 use App\Support\SpreadsheetReader;
+use App\Support\VdrBiodata;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Computed;
-use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
-use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * VDR > Candidates > Upload (/vdr/candidates/upload): many candidates at once from an Excel or CSV file, one per row. In
- * two steps, as in Labour > Change Status: the file is read, then every row reviewed, and only rows without a problem are
- * added. What a candidate must have is the form's own (VdrBiodata::rules()).
+ * VDR > Batch > Upload workers (/vdr/batches/{batch}/upload-workers): many workers for a draft batch at once from an
+ * Excel or CSV file, one per row, within the workorder's quota. In two steps, as in Labour > Change Status: the file is
+ * read, then every row reviewed, and only rows without a problem are added. What a worker must have is the form's own
+ * (VdrBiodata::rules()). Once the batch has left draft, it goes back to the batch page.
  */
-#[Layout('layouts.app')]
-#[Title('Upload Candidates')]
-class Import extends Component
+class UploadWorkers extends Component
 {
+    use OpensFromBatch;
     use WithFileUploads;
 
     public const MAX_ROWS = 500;
 
     /**
-     * The file's columns, in the template's order: heading, whether the file must have it, the other headings taken for
-     * it (letters only) and an example.
+     * The file's columns, in the template's order: heading, the other headings taken for it (letters only) and an
+     * example. Those a worker must have (VdrBiodata::neededFor()) must be in the file.
      */
     public const COLUMNS = [
-        'name' => ['heading' => 'Name', 'required' => true, 'also' => ['candidate', 'candidatename', 'worker', 'workername', 'fullname'], 'example' => 'Budi Santoso'],
-        'passport_no' => ['heading' => 'Passport no.', 'required' => true, 'also' => ['passport', 'passportnumber'], 'example' => 'C1234567'],
-        'passport_expires_at' => ['heading' => 'Passport expiry', 'required' => true, 'also' => ['passportexpirydate', 'passportexpires'], 'example' => '31/12/2031'],
-        'gender' => ['heading' => 'Gender', 'required' => true, 'also' => ['sex'], 'example' => 'Male'],
-        'date_of_birth' => ['heading' => 'Date of birth', 'required' => true, 'also' => ['dob', 'birthdate'], 'example' => '15/08/1995'],
-        'nationality' => ['heading' => 'Country', 'required' => true, 'also' => ['nationality'], 'example' => 'Indonesia'],
-        'type' => ['heading' => 'Biodata', 'required' => true, 'also' => ['biodatatype', 'ownclab'], 'example' => 'OWN'],
-        'contractor_id' => ['heading' => 'CLAB ID', 'required' => false, 'also' => ['contractorclabid', 'clabno'], 'example' => 'CLAB001234'],
-        'trade' => ['heading' => 'Trade', 'required' => true, 'also' => ['worktrade'], 'example' => 'General Worker'],
-        'recruiter_id' => ['heading' => 'Recruiter', 'required' => false, 'also' => ['agency', 'agent'], 'example' => ''],
-        'salary' => ['heading' => 'Salary', 'required' => false, 'also' => ['salaryrm'], 'example' => '1700'],
-        'place_of_birth' => ['heading' => 'Place of birth', 'required' => false, 'also' => ['birthplace'], 'example' => 'Surabaya'],
-        'passport_issue_place' => ['heading' => 'Passport place of issue', 'required' => false, 'also' => ['placeofissue', 'issueplace'], 'example' => 'Surabaya'],
-        'home_address' => ['heading' => 'Home address', 'required' => false, 'also' => ['address'], 'example' => 'Jalan Merdeka 12, Surabaya'],
-        'next_of_kin_name' => ['heading' => 'Next of kin', 'required' => false, 'also' => ['nextofkinname'], 'example' => 'Siti Santoso'],
-        'next_of_kin_relationship' => ['heading' => 'Relationship', 'required' => false, 'also' => ['nextofkinrelationship'], 'example' => 'Wife'],
-        'reference_no' => ['heading' => 'Reference no.', 'required' => false, 'also' => ['reference', 'refno'], 'example' => ''],
-        'received_at' => ['heading' => 'Date received', 'required' => false, 'also' => ['received', 'receiveddate'], 'example' => ''],
+        'name' => ['heading' => 'Name', 'also' => ['worker', 'workername', 'fullname'], 'example' => 'Budi Santoso'],
+        'gender' => ['heading' => 'Gender', 'also' => ['sex'], 'example' => 'Male'],
+        'date_of_birth' => ['heading' => 'Date of birth', 'also' => ['dob', 'birthdate'], 'example' => '15/08/1995'],
+        'place_of_birth' => ['heading' => 'Place of birth', 'also' => ['birthplace'], 'example' => 'Surabaya'],
+        'passport_no' => ['heading' => 'Passport no.', 'also' => ['passport', 'passportnumber'], 'example' => 'C1234567'],
+        'passport_issue_place' => ['heading' => 'Passport place of issue', 'also' => ['placeofissue', 'issueplace', 'passportissue'], 'example' => 'Surabaya'],
+        'passport_expires_at' => ['heading' => 'Passport expiry', 'also' => ['passportexpirydate', 'passportexpires', 'passportexpired'], 'example' => '31/12/2031'],
+        'biodata_type' => ['heading' => 'Biodata type', 'also' => ['biodata', 'ownclab'], 'example' => 'OWN BIO'],
+        'trade' => ['heading' => 'Trade', 'also' => ['worktrade'], 'example' => 'General Worker'],
+        'recruiter_id' => ['heading' => 'Recruiter', 'also' => ['recruitername', 'agency', 'agent'], 'example' => ''],
+        'salary' => ['heading' => 'Salary', 'also' => ['salaryrm'], 'example' => '1700'],
+        'nationality' => ['heading' => 'Country', 'also' => ['nationality'], 'example' => ''],
+        'home_address' => ['heading' => 'Home address', 'also' => ['address'], 'example' => 'Jalan Merdeka 12, Surabaya'],
+        'next_of_kin_name' => ['heading' => 'Next of kin', 'also' => ['nextofkinname'], 'example' => 'Siti Santoso'],
+        'next_of_kin_relationship' => ['heading' => 'Relationship', 'also' => ['nextofkinrelationship'], 'example' => 'Wife'],
     ];
 
     /** Columns with a date: an Excel date is a number of days, and typed ones are day first. */
-    private const DATES = ['passport_expires_at', 'date_of_birth', 'received_at'];
+    private const DATES = ['passport_expires_at', 'date_of_birth'];
+
+    public VdrBatch $batch;
 
     public $file;
 
-    /** @var list<array{line: int, details: array<string, ?string>, contractor: ?string, recruiter: ?string, problem: ?string, note: ?string}> the review rows, by the file's row no. */
+    /** @var list<array{line: int, details: array<string, ?string>, recruiter: ?string, problem: ?string, note: ?string}> the review rows, by the file's row no. */
     #[Locked]
     public array $rows = [];
 
     #[Locked]
     public bool $applied = false;
+
+    public function mount(VdrBatch $batch): void
+    {
+        $this->rememberFullPage();
+        $this->batch = $batch;
+
+        if (! $batch->canChangeWorkers()) {
+            $this->backToBatch();
+        }
+    }
 
     public function review(): void
     {
@@ -90,7 +96,7 @@ class Import extends Component
         $lines = collect($lines)->map(fn (array $cells, int $i) => ['no' => $i + 1, 'cells' => $cells])
             ->reject(fn (array $line) => implode('', $line['cells']) === '')->values()->all();
         $columns = $this->columns(array_shift($lines)['cells'] ?? []);
-        $missing = array_diff_key(array_filter(self::COLUMNS, fn (array $column) => $column['required']), $columns);
+        $missing = array_diff_key(array_intersect_key(self::COLUMNS, VdrBiodata::neededFor($this->batch->workorder)), $columns);
         if ($missing) {
             $this->addError('file', 'The first row must have the column headings. Missing: '.implode(', ', array_column($missing, 'heading')).'.');
 
@@ -125,45 +131,43 @@ class Import extends Component
         }
         $recruiters = Recruiter::all()->keyBy(fn (Recruiter $recruiter) => Str::lower(Str::squish($recruiter->name)));
         $cell = fn (array $line, string $key): string => Str::squish($line['cells'][$columns[$key] ?? -1] ?? '');
-        $contractors = Contractor::whereIn('clab_id', array_unique(array_map(fn (array $line) => Str::upper($cell($line, 'contractor_id')), $lines)))
-            ->get()->keyBy(fn (Contractor $contractor) => Str::upper($contractor->clab_id));
+        $workorder = $this->batch->workorder;
+        $left = $workorder->quotaLeft();
 
         $rows = [];
-        $seen = [];
+        $ready = [];
         foreach ($lines as $line) {
             $typed = collect(self::COLUMNS)->map(fn (array $column, string $key) => $cell($line, $key))->all();
-            $contractor = $contractors[Str::upper($typed['contractor_id'])] ?? null;
             $recruiter = $recruiters[Str::lower($typed['recruiter_id'])] ?? null;
 
             $details = VdrBiodata::cleaned([
                 ...$typed,
                 ...collect(self::DATES)->mapWithKeys(fn (string $key) => [$key => self::date($typed[$key])])->all(),
                 'gender' => ['m' => 'M', 'male' => 'M', 'f' => 'F', 'female' => 'F'][Str::lower($typed['gender'])] ?? $typed['gender'],
-                'nationality' => self::like($typed['nationality'], VdrBiodata::COUNTRIES),
-                'type' => Str::lower($typed['type']),
+                'biodata_type' => VdrBiodata::typeNamed($typed['biodata_type'], $workorder),
                 'trade' => $trades[Str::lower($typed['trade'])] ?? $typed['trade'],
                 'salary' => preg_replace('/^rm|[,\s]/i', '', $typed['salary']),
-                'contractor_id' => $contractor?->id,
                 'recruiter_id' => $recruiter?->id,
             ]);
 
-            $keys = array_filter([$details['passport_no'], $details['reference_no'] === null ? null : 'ref '.$details['reference_no']]);
             $problem = match (true) {
-                $typed['contractor_id'] !== '' && ! $contractor => "No contractor has the CLAB ID \"{$typed['contractor_id']}\".",
-                $contractor && $details['type'] === 'clab' => 'CLAB biodata is open to any contractor: leave the CLAB ID blank, or make it OWN.',
-                $typed['recruiter_id'] !== '' && ! $recruiter?->is_active => "\"{$typed['recruiter_id']}\" is ".($recruiter ? 'hidden on' : 'not on').' the list of recruiters. Leave it blank, or ask a Super Admin to '
+                $typed['nationality'] !== '' && strcasecmp($typed['nationality'], $this->batch->country) !== 0 => "The batch is for workers from {$this->batch->country}, not {$typed['nationality']}.",
+                $typed['recruiter_id'] !== '' && ! $recruiter?->is_active => "\"{$typed['recruiter_id']}\" is ".($recruiter ? 'hidden on' : 'not on').' the list of recruiters. Ask a Super Admin to '
                     .($recruiter ? 'show it again' : 'add it').' in Configuration > Labour > Recruiters.',
                 default => $this->problem($details),
-            } ?? (array_intersect($keys, $seen) ? 'Listed more than once in the file; only the first row is used.' : null);
+            } ?? match (true) {
+                in_array($details['passport_no'], $ready, true) => 'Listed more than once in the file; only the first row is used.',
+                count($ready) >= $left => 'No place left for them in the quota: it has '.$left.' '.Str::plural('place', $left).' left.',
+                default => null,
+            };
             if ($problem === null) {
-                array_push($seen, ...$keys);
+                $ready[] = $details['passport_no'];
             }
 
             $former = $problem === null ? VdrBiodata::formerWorker($details['passport_no']) : null;
             $rows[] = [
                 'line' => $line['no'],
                 'details' => $details,
-                'contractor' => $contractor?->name,
                 'recruiter' => $recruiter?->name,
                 'problem' => $problem,
                 'note' => $former ? "Was in Labour before: {$former->name}, {$former->substatusLabel()}." : null,
@@ -173,10 +177,10 @@ class Import extends Component
         return $rows;
     }
 
-    /** The first thing wrong with a new candidate's $details, by the form's rules, or null. */
+    /** The first thing wrong with a new worker's $details, by the form's rules, or null. */
     private function problem(array $details): ?string
     {
-        return Validator::make($details, VdrBiodata::rules($details), VdrBiodata::messages(), array_map(lcfirst(...), VdrBiodata::LABELS))->errors()->first() ?: null;
+        return Validator::make($details, VdrBiodata::rules($this->batch, $details), VdrBiodata::messages($this->batch), array_map(lcfirst(...), VdrBiodata::LABELS))->errors()->first() ?: null;
     }
 
     /** The headings found => their column: written as in the template, or near enough ("PASSPORT NO", "DOB"). */
@@ -192,12 +196,6 @@ class Import extends Component
         }
 
         return $columns;
-    }
-
-    /** $value as it is written in $choices, whatever its capitals; as typed if it isn't one of them. */
-    private static function like(string $value, array $choices): string
-    {
-        return collect($choices)->first(fn (string $choice) => strcasecmp($choice, $value) === 0, $value);
     }
 
     /**
@@ -237,41 +235,26 @@ class Import extends Component
     {
         abort_if($this->applied || ! $this->rows, 400);
 
-        $this->rows = DB::transaction(fn (): array => array_map($this->added(...), $this->rows), attempts: 3);
+        foreach ($this->rows as $i => $row) {
+            $this->rows[$i]['problem'] ??= $this->problem($row['details']);
+        }
+        $ready = array_map(fn (array $row): array => $row['details'], array_filter($this->rows, fn (array $row): bool => $row['problem'] === null));
+        foreach ($this->batch->addWorkers(auth()->user(), $ready, $this->file->getClientOriginalName()) as $i => $problem) {
+            $this->rows[$i]['problem'] = $problem;
+        }
         $this->applied = true;
         unset($this->readyCount);
-        $added = $this->counted($this->readyCount);
-        if ($this->readyCount) {
-            ActivityLog::recordAction('created', "{$added} uploaded from {$this->file->getClientOriginalName()}", module: 'vdr');
-        }
+
         Flux::modal('confirm-upload')->close();
-        Flux::toast(variant: 'success', text: "{$added} added.");
+        $this->readyCount
+            ? Flux::toast(variant: 'success', text: "{$this->counted($this->readyCount)} added to batch {$this->batch->batch_no}.")
+            : Flux::toast(variant: 'warning', text: 'No worker was added: see why in each row.');
     }
 
-    /**
-     * A row once its candidate is added, or with why they weren't.
-     *
-     * @param  array<string, mixed>  $row
-     * @return array<string, mixed>
-     */
-    private function added(array $row): array
-    {
-        $row['problem'] ??= $this->problem($row['details']);
-        if ($row['problem'] === null) {
-            try {
-                $row['details']['reference_no'] = VdrBiodata::register($row['details'])->reference_no;
-            } catch (ValidationException $someoneWasFirst) {
-                $row['problem'] = $someoneWasFirst->getMessage();
-            }
-        }
-
-        return $row;
-    }
-
-    /** "1 candidate", "12 candidates". */
+    /** "1 worker", "12 workers". */
     public function counted(int $count): string
     {
-        return $count.' '.Str::plural('candidate', $count);
+        return $count.' '.Str::plural('worker', $count);
     }
 
     /** Back to the file. */
@@ -281,24 +264,24 @@ class Import extends Component
         $this->resetValidation();
     }
 
-    /** The headings, and an example row to replace. */
+    /** The headings, and an example row to replace, from the batch's country. */
     public function downloadTemplate(): StreamedResponse
     {
-        ActivityLog::recordAction('downloaded', 'Candidates template (CSV)', module: 'vdr');
+        ActivityLog::recordAction('downloaded', 'VDR workers template (CSV)', module: 'vdr');
 
         return response()->streamDownload(function (): void {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, array_column(self::COLUMNS, 'heading'), escape: '');
-            fputcsv($out, array_column(self::COLUMNS, 'example'), escape: '');
+            fputcsv($out, array_replace(array_map(fn (array $column): string => $column['example'], self::COLUMNS), ['nationality' => $this->batch->country]), escape: '');
             fclose($out);
-        }, 'candidates-template.csv', ['Content-Type' => 'text/csv']);
+        }, 'vdr-workers-template.csv', ['Content-Type' => 'text/csv']);
     }
 
     public function render(): View
     {
-        return view('livewire.vdr.candidates.import', [
+        return view('livewire.vdr.batches.upload-workers', [
             'tradeNames' => $this->rows ? OptionLists::names('work-trades') : [],
-        ]);
+        ])->layout($this->batchLayout())->title('Upload Workers · Batch '.$this->batch->batch_no);
     }
 }

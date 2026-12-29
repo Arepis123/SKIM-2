@@ -2,12 +2,11 @@
 
 namespace App\Livewire\Vdr\Batches;
 
-use App\Livewire\Concerns\PicksVdrBiodata;
 use App\Models\VdrBatch;
-use App\Models\VdrBiodata;
 use App\Models\VdrLog;
 use App\Models\VdrWorkorder;
 use App\Support\PhoneNumber;
+use App\Support\VdrBiodata;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
@@ -17,15 +16,13 @@ use Livewire\Component;
 /**
  * Register batch: a new application for workers from one country under a workorder, with who sent it. Whoever
  * registers it at the counter is its attending officer; its person in charge is whoever processes it (VdrBatch::markProcessed).
- * The workers come from the candidates (VDR > Candidates), no more than the quota has places for. The batch starts as
- * a draft, so workers can still be added or taken out.
+ * As in legacy, the batch comes first and its workers after: it starts as a draft without any, and they are added on its
+ * page (WorkerForm, UploadWorkers), no more than the quota has places for.
  */
 #[Layout('layouts.app')]
 #[Title('Register Batch')]
 class Create extends Component
 {
-    use PicksVdrBiodata;
-
     public VdrWorkorder $workorder;
 
     public string $country = '';
@@ -75,22 +72,6 @@ class Create extends Component
         }
     }
 
-    protected function pickingFor(): VdrWorkorder
-    {
-        return $this->workorder;
-    }
-
-    protected function pickingCountry(): string
-    {
-        return in_array($this->country, VdrBiodata::COUNTRIES, true) ? $this->country : '';
-    }
-
-    /** Workers from another country can't be in the batch. */
-    public function updatedCountry(): void
-    {
-        $this->reset('biodataIds', 'biodataSearch', 'candidatesShown');
-    }
-
     public function updatedIsReplacement(bool $on): void
     {
         if ($on && $this->replacementAt === '') {
@@ -100,14 +81,16 @@ class Create extends Component
 
     public function submit()
     {
-        if ($this->dropUnavailable()) {
+        if ($problem = $this->workorder->quotaProblem()) {
+            $this->addError('form', "{$problem} A batch needs a place for its workers.");
+
             return null;
         }
 
         // Typed the Malaysian way, it is checked as flux:phone would give it
         $this->senderPhone = PhoneNumber::international($this->senderPhone);
 
-        $this->validate(array_merge([
+        $this->validate([
             'country' => ['required', Rule::in(VdrBiodata::COUNTRIES)],
             'branch' => ['required', Rule::in(array_keys(VdrBatch::BRANCHES))],
             'submittedAt' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$this->workorder->submitted_at->toDateString()],
@@ -118,10 +101,10 @@ class Create extends Component
             'senderEmail' => ['nullable', 'email', 'max:255'],
             'replacementAt' => [Rule::requiredIf($this->isReplacement), 'nullable', 'date', 'before_or_equal:today'],
             'replacementReason' => [Rule::requiredIf($this->isReplacement), 'nullable', 'string', 'max:255'],
-        ], $this->biodataRules()), array_merge($this->biodataMessages(), [
+        ], [
             'submittedAt.after_or_equal' => 'The batch cannot be submitted before the workorder ('.$this->workorder->submitted_at->format('d M Y').').',
             'senderPhone.regex' => PhoneNumber::MESSAGE,
-        ]), [
+        ], [
             'submittedAt' => 'submit date',
             'receiptNo' => 'receipt no.',
             'senderIcNo' => 'sender IC no.',
@@ -148,17 +131,13 @@ class Create extends Component
                 'replacement_at' => $this->isReplacement ? $this->replacementAt : null,
                 'replacement_reason' => $this->isReplacement ? trim($this->replacementReason) : null,
             ]);
-            $picked = $this->pickedBiodata();
-            $batch->addWorkers($picked);
-            VdrLog::event($batch, 'Batch registered as a draft with '.$picked->count().' '.str('worker')->plural($picked->count()).'.', auth()->user()->name);
-            VdrLog::event($this->workorder, "Batch {$batch->batch_no} registered: ".$picked->count().' '.str('worker')->plural($picked->count())." from {$batch->country}.", auth()->user()->name);
+            VdrLog::event($batch, 'Batch registered as a draft.', auth()->user()->name);
+            VdrLog::event($this->workorder, "Batch {$batch->batch_no} registered, for workers from {$batch->country}.", auth()->user()->name);
 
             return $batch;
         });
 
-        $count = count($this->biodataIds);
-        $left = $this->workorder->quotaLeft();
-        session()->flash('toast', "Batch {$batch->batch_no} registered as a draft with {$count} ".str('worker')->plural($count).". {$left} ".str('place')->plural($left).' left in the quota.');
+        session()->flash('toast', "Batch {$batch->batch_no} registered as a draft. Add its workers next.");
 
         return $this->redirect(route('vdr.batches.show', $batch), navigate: true);
     }

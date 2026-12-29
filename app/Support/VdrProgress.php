@@ -11,7 +11,8 @@ use Illuminate\Support\Collection;
 
 /**
  * How far the VDR workers' papers are, for the VDR dashboard: their Calling Visa (CV), eVisa and work permit (PLKS),
- * each submitted on one date and printed on another (STEPS), counted in the database. Of the batches applied for in a
+ * each submitted on one date and printed on another (STEPS), counted in the database. A PLKS is submitted when the
+ * worker is submitted to Immigration (JIM), and printed when it is received from them. Of the batches applied for in a
  * period (periods()).
  *
  * A worker submitted is "processed" once printed, or while still waiting. One whose application ended before the print
@@ -25,7 +26,7 @@ final class VdrProgress
     public const STEPS = [
         'cv' => ['name' => 'CV', 'submitted' => 'vdr_batches.fwcms_submitted_at', 'printed' => 'vdr_batch_workers.cv_printed_at', 'waits_at' => VdrBatchWorker::STAGES],
         'evisa' => ['name' => 'eVisa', 'submitted' => 'vdr_batch_workers.evisa_submitted_at', 'printed' => 'vdr_batch_workers.evisa_printed_at', 'waits_at' => VdrBatchWorker::STAGES],
-        'plks' => ['name' => 'PLKS', 'submitted' => 'vdr_batch_workers.handed_over_at', 'printed' => 'vdr_batch_workers.plks_printed_at', 'waits_at' => ['handed_over']],
+        'plks' => ['name' => 'PLKS', 'submitted' => 'vdr_batch_workers.jim_submitted_at', 'printed' => 'vdr_batch_workers.plks_printed_at', 'waits_at' => ['jim_submitted', 'jim_received']],
     ];
 
     /** One who comes on an eVisa, with no CV to wait for: arrived without it, or outsourced with their eVisa submitted. */
@@ -182,7 +183,7 @@ final class VdrProgress
         return match ($step) {
             'cv' => $worker->batch->fwcms_submitted_at,
             'evisa' => $worker->evisa_submitted_at,
-            'plks' => $worker->handed_over_at,
+            'plks' => $worker->jim_submitted_at,
         };
     }
 

@@ -176,7 +176,7 @@ class Dashboard extends Component
             'Worker' => fn (VdrBatchWorker $worker) => $worker->name,
             'Passport no.' => fn (VdrBatchWorker $worker) => $worker->passport_no,
             'Nationality' => fn (VdrBatchWorker $worker) => $worker->nationality,
-            'Biodata' => fn (VdrBatchWorker $worker) => $worker->biodataTypeLabel(),
+            'Biodata type' => fn (VdrBatchWorker $worker) => $worker->biodataTypeLabel(),
             'Recruiter' => fn (VdrBatchWorker $worker) => $worker->recruiter?->name,
             'Quota approval no.' => fn (VdrBatchWorker $worker) => $worker->quota_approval_no,
             'FWCMS ref.' => fn (VdrBatchWorker $worker) => $worker->fwcms_ref,
@@ -191,6 +191,9 @@ class Dashboard extends Component
             'Submitted to JIM' => fn (VdrBatchWorker $worker) => $on(VdrProgress::submittedOn($worker, 'plks')),
             'PLKS printed' => fn (VdrBatchWorker $worker) => $worker->no_plks_at ? 'No PLKS' : $on($worker->plks_printed_at),
             'PLKS count day' => $days('plks'),
+            'Green card processed' => fn (VdrBatchWorker $worker) => $on($worker->green_card_processed_at),
+            'Green card received' => fn (VdrBatchWorker $worker) => $worker->no_green_card_at ? 'No green card' : $on($worker->green_card_received_at),
+            'Proforma invoice' => fn (VdrBatchWorker $worker) => $worker->proforma_invoice,
             'Permit no.' => fn (VdrBatchWorker $worker) => $worker->plks_printed_at ? $worker->labourWorker?->permit_no : null,
         ];
     }

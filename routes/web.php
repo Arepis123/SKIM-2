@@ -53,11 +53,13 @@ use App\Livewire\OutsourceRenewals\Create as OutsourceRenewalCreate;
 use App\Livewire\OutsourceRenewals\Index as OutsourceRenewalIndex;
 use App\Livewire\OutsourceRenewals\RecordEpassResult as OutsourceRenewalEpassResult;
 use App\Livewire\OutsourceRenewals\RecordFomema as OutsourceRenewalFomema;
-use App\Livewire\OutsourceRenewals\RequestPayment as OutsourceRenewalPayment;
 use App\Livewire\OutsourceRenewals\Show as OutsourceRenewalShow;
 use App\Livewire\OutsourceRenewals\Workers as OutsourceRenewalWorkers;
 use App\Livewire\PaymentAdvices\Form as OperationPaymentAdviceForm;
 use App\Livewire\PaymentAdvices\Index as OperationPaymentAdviceIndex;
+use App\Livewire\PaymentRequests\Create as PaymentRequestCreate;
+use App\Livewire\PaymentRequests\Index as PaymentRequestIndex;
+use App\Livewire\PaymentRequests\Show as PaymentRequestShow;
 use App\Livewire\Profile;
 use App\Livewire\Renewals\Create as RenewalCreate;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
@@ -71,15 +73,13 @@ use App\Livewire\Settings;
 use App\Livewire\Users\AccessOverview as UserAccessOverview;
 use App\Livewire\Users\Form as UserForm;
 use App\Livewire\Users\Index as UserIndex;
-use App\Livewire\Vdr\Batches\AddWorkers as VdrBatchAddWorkers;
 use App\Livewire\Vdr\Batches\Create as VdrBatchCreate;
 use App\Livewire\Vdr\Batches\FullPage as VdrBatchFullPage;
 use App\Livewire\Vdr\Batches\RecordStage as VdrBatchRecordStage;
 use App\Livewire\Vdr\Batches\Show as VdrBatchShow;
+use App\Livewire\Vdr\Batches\UploadWorkers as VdrBatchUploadWorkers;
+use App\Livewire\Vdr\Batches\WorkerForm as VdrBatchWorkerForm;
 use App\Livewire\Vdr\Batches\Workers as VdrBatchWorkers;
-use App\Livewire\Vdr\Candidates\Form as VdrCandidateForm;
-use App\Livewire\Vdr\Candidates\Import as VdrCandidateImport;
-use App\Livewire\Vdr\Candidates\Index as VdrCandidateIndex;
 use App\Livewire\Vdr\Dashboard as VdrDashboard;
 use App\Livewire\Vdr\Quotas\Form as VdrQuotaForm;
 use App\Livewire\Vdr\Quotas\Index as VdrQuotaIndex;
@@ -155,21 +155,19 @@ Route::middleware('auth')->group(function () {
     Route::middleware("can:module,'vdr'")->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
         Route::middleware("can:edit-module,'vdr'")->group(function () {
-            Route::get('/vdr/candidates/create', VdrCandidateForm::class)->name('vdr.candidates.create');
-            Route::get('/vdr/candidates/upload', VdrCandidateImport::class)->name('vdr.candidates.upload');
-            Route::get('/vdr/candidates/{candidate}/edit', VdrCandidateForm::class)->name('vdr.candidates.edit');
             Route::get('/vdr/quotas/create', VdrQuotaForm::class)->name('vdr.quotas.create');
             Route::get('/vdr/quotas/{quota}/edit', VdrQuotaForm::class)->name('vdr.quotas.edit');
             Route::get('/vdr/workorders/create', VdrWorkorderCreate::class)->name('vdr.workorders.create');
             Route::get('/vdr/workorders/{workorder}/batches/create', VdrBatchCreate::class)->name('vdr.batches.create');
-            Route::get('/vdr/batches/{batch}/add-workers', VdrBatchAddWorkers::class)->name('vdr.batches.add-workers');
+            Route::get('/vdr/batches/{batch}/add-worker', VdrBatchWorkerForm::class)->name('vdr.batches.add-worker');
+            Route::get('/vdr/batches/{batch}/workers/{worker}/edit', VdrBatchWorkerForm::class)->name('vdr.batches.edit-worker');
+            Route::get('/vdr/batches/{batch}/upload-workers', VdrBatchUploadWorkers::class)->name('vdr.batches.upload-workers');
             Route::get('/vdr/batches/{batch}/record/{stage}', VdrBatchRecordStage::class)->name('vdr.batches.record');
             Route::get('/vdr/payment-advices/create', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.create');
             Route::get('/vdr/payment-advices/{advice}/edit', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.edit');
         });
 
         Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
-        Route::get('/vdr/candidates', VdrCandidateIndex::class)->name('vdr.candidates.index');
         Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
         Route::get('/vdr/payment-advices', OperationPaymentAdviceIndex::class)->defaults('module', 'vdr')->name('vdr.advices.index');
         Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
@@ -193,7 +191,7 @@ Route::middleware('auth')->group(function () {
             Route::get('/outsource-renewals/contracts', OutsourceRenewalContracts::class)->name('outsource-renewals.contracts');
             Route::get('/outsource-renewals/{renewal}/epass', OutsourceRenewalEpassResult::class)->name('outsource-renewals.epass');
             Route::get('/outsource-renewals/{renewal}/fomema', OutsourceRenewalFomema::class)->name('outsource-renewals.fomema');
-            Route::get('/outsource-renewals/{renewal}/payment', OutsourceRenewalPayment::class)->name('outsource-renewals.payment');
+            Route::get('/payment-requests/create', PaymentRequestCreate::class)->name('payment-requests.create');
         });
 
         Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
@@ -205,6 +203,8 @@ Route::middleware('auth')->group(function () {
         Route::get('/outsource-renewals/contracts/{contract}', OutsourceRenewalContractController::class)->name('outsource-renewals.contract');
         Route::get('/outsource-renewals/{renewal}', OutsourceRenewalShow::class)->name('outsource-renewals.show');
         Route::get('/outsource-renewals/{renewal}/workers', OutsourceRenewalWorkers::class)->name('outsource-renewals.workers');
+        Route::get('/payment-requests', PaymentRequestIndex::class)->name('payment-requests.index');
+        Route::get('/payment-requests/{paymentRequest}', PaymentRequestShow::class)->name('payment-requests.show');
     });
 
     // Printed by Operation too, who issue it in Renewal and VDR (PaymentAdvice::canBeSeenBy)

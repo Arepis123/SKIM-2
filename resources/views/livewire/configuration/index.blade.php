@@ -46,6 +46,8 @@
                 <livewire:configuration.recruiters />
             @elseif ($section === 'fomema-fees')
                 <livewire:configuration.fomema-fees />
+            @elseif ($section === 'green-card-fee')
+                <livewire:configuration.green-card-fee />
             @elseif ($section === 'receipt-fees')
                 <livewire:configuration.receipt-fees />
             @elseif ($section === 'country-fees')

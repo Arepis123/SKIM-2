@@ -11,8 +11,10 @@ use App\Livewire\OutsourceRenewals\Create;
 use App\Livewire\OutsourceRenewals\Index;
 use App\Livewire\OutsourceRenewals\RecordEpassResult;
 use App\Livewire\OutsourceRenewals\RecordFomema;
-use App\Livewire\OutsourceRenewals\RequestPayment;
 use App\Livewire\OutsourceRenewals\Show;
+use App\Livewire\PaymentRequests\Create as PaymentRequestCreate;
+use App\Livewire\PaymentRequests\Index as PaymentRequestIndex;
+use App\Livewire\PaymentRequests\Show as PaymentRequestShow;
 use App\Livewire\Renewals\Dashboard as RenewalDashboard;
 use App\Models\ActivityLog;
 use App\Models\ApprovalFlow;
@@ -74,11 +76,17 @@ class OutsourceRenewalTest extends TestCase
             ->test(RecordFomema::class, ['renewal' => $renewal->fresh()]);
     }
 
-    /** The Request payment page, for the purpose given (?for=), or with none as the renewal's next step links it. */
-    private function paymentPage(OutsourceRenewal $renewal, ?string $for = null, ?User $user = null)
+    /** A new payment request for the purpose given, with the renewal chosen, as its page links to it. */
+    private function paymentPage(OutsourceRenewal $renewal, string $for = 'lanjutan', ?User $user = null)
     {
-        return Livewire::actingAs($user ?? $this->staff())->withQueryParams($for ? ['for' => $for] : [])
-            ->test(RequestPayment::class, ['renewal' => $renewal->fresh()]);
+        return Livewire::actingAs($user ?? $this->staff())->withQueryParams(['type' => 'outsource', 'for' => $for, 'renewal' => (string) $renewal->id])
+            ->test(PaymentRequestCreate::class);
+    }
+
+    /** The payment request's own page. */
+    private function requestPage(PaymentRequest $request, User $user)
+    {
+        return Livewire::actingAs($user)->test(PaymentRequestShow::class, ['paymentRequest' => $request->fresh()]);
     }
 
     /**
@@ -409,14 +417,14 @@ class OutsourceRenewalTest extends TestCase
         $ceo = User::factory()->ceo()->create(['name' => 'Datuk Hamid']);
         $page = fn (User $user) => Livewire::actingAs($user)->test(Show::class, ['renewal' => $renewal->fresh()]);
 
-        // The renewal's next step opens the Request payment page, for Lanjutan with every worker ticked
-        $page($this->staff())->assertSee(route('outsource-renewals.payment', $renewal));
+        // The renewal's next step opens a new payment request, for Lanjutan with every worker ticked
+        $page($this->staff())->assertSee($renewal->paymentPage('lanjutan'));
         $staffPage = $this->paymentPage($renewal)->assertSet('purpose', 'lanjutan')->assertSet('amount', '2055.00');
         $this->assertCount(49, $staffPage->get('ticks')["c{$contractor->id}"]);
         $this->assertSame([24, 24, 1], array_column($staffPage->instance()->plan, 'count'));
 
         $staffPage->set('amount', '2080.50')->call('submit')->assertHasNoErrors()
-            ->assertRedirect(route('outsource-renewals.show', ['renewal' => $renewal, 'tab' => 'payments']));
+            ->assertRedirect(route('payment-requests.index'));
         $requests = PaymentRequest::orderBy('id')->get();
         $this->assertSame([24, 24, 1], $requests->pluck('workers_count')->all());
         $this->assertSame(['49932.00', '49932.00', '2080.50'], $requests->pluck('total_amount')->all());
@@ -440,8 +448,8 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame("Payment request {$small->reference_no} approved, to pay", $finance->unreadNotifications()->sole()->data['title']);
 
         // Finance pay it and mark it paid: its worker waits for the ePass, the others don't move
-        $page($operation)->call('startPaid', $small->id)->assertForbidden();
-        $page($finance)->call('startPaid', $small->id)->set('actionNote', 'FPX2612001')->call('markPaid')->assertHasNoErrors();
+        $this->requestPage($small, $operation)->call('startPaid')->assertForbidden();
+        $this->requestPage($small, $finance)->call('startPaid')->set('paymentRef', 'FPX2612001')->call('markPaid')->assertHasNoErrors();
         $this->assertSame(['paid', 'FPX2612001'], [$small->fresh()->status, $small->fresh()->payment_ref]);
         $this->assertSame(['paid'], $small->workers()->pluck('stage')->all());
         $this->assertSame(48, $renewal->workers()->where('stage', 'submitted')->count());
@@ -455,7 +463,6 @@ class OutsourceRenewalTest extends TestCase
         $operation = $this->holding('operation', 'Aida Kamaruddin');
         $finance = $this->holding('finance', 'Chong Mei Ling');
         $offTheList = User::factory()->create(['name' => 'Wong Ah Kow', 'role' => User::ROLE_STAFF]);
-        $page = fn (User $user) => Livewire::actingAs($user)->test(Show::class, ['renewal' => $renewal->fresh()]);
         $group = "c{$contractor->id}";
 
         // Only once FOMEMA started: a worker registered on it
@@ -478,20 +485,20 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame([[0, 1]], PaymentRequest::split([25000, 24997], 3.0));
         $this->assertSame([[0], [1]], PaymentRequest::split([25000, 24998], 3.0));
 
-        // Finance have it in their notifications, and the renewal's Payments tab opens it there
+        // Finance have it in their notifications, and its own page opens it there
         $this->assertSame("Payment request {$request->reference_no} needs your approval", $finance->unreadNotifications()->sole()->data['title']);
         $this->assertSame([true, false], [$request->approvalRequest->canBeDecidedBy($finance), $request->approvalRequest->canBeDecidedBy($operation)]);
         $link = route('notifications', ['request' => $request->approvalRequest->id]);
-        Livewire::actingAs($finance)->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()])->assertSeeHtml($link);
-        Livewire::actingAs($operation)->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()])->assertDontSeeHtml($link);
+        $this->requestPage($request, $finance)->assertSeeHtml($link);
+        $this->requestPage($request, $operation)->assertDontSeeHtml($link);
         $this->approves($finance, $request);
         $this->assertSame('approved', $request->fresh()->status);
         $this->assertSame("Payment request {$request->reference_no} approved, to pay", $finance->unreadNotifications()->sole()->data['title']);
 
         // Paid by the Mark as paid list's members, not by everyone in Finance
         $this->assertSame(0, $offTheList->unreadNotifications()->count());
-        $page($offTheList)->assertDontSeeHtml('wire:click="startPaid')->call('startPaid', $request->id)->assertForbidden();
-        $page($finance)->call('startPaid', $request->id)->call('markPaid')->assertHasNoErrors();
+        $this->requestPage($request, $offTheList)->assertDontSeeHtml('wire:click="startPaid')->call('startPaid')->assertForbidden();
+        $this->requestPage($request, $finance)->call('startPaid')->call('markPaid')->assertHasNoErrors();
         $this->assertSame('paid', $request->fresh()->status);
         // FOMEMA paid moves no worker on: the renewal still waits for its approval
         $this->assertSame([null], $renewal->workers()->distinct()->pluck('stage')->all());
@@ -510,14 +517,15 @@ class OutsourceRenewalTest extends TestCase
 
         $this->assertNull($request->approvalRequest->returnForCorrection($finance, 'The clinic is wrong.'));
         $this->assertSame(['draft', 'Returned'], [$request->fresh()->status, $request->fresh()->stageLabel()]);
-        $page = fn () => Livewire::actingAs($staff)->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()]);
-        $page()->assertSee('Chong Mei Ling: The clinic is wrong.')->call('resendPayment', $request->id)->assertHasNoErrors();
+        Livewire::actingAs($staff)->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()])->assertSee('Chong Mei Ling: The clinic is wrong.');
+        $page = $this->requestPage($request, $staff)->call('sendAgain')->assertHasNoErrors();
         $this->assertSame(['in_approval', 2, 'pending'], [$request->fresh()->status, $request->fresh()->approvalRequest->round, $request->fresh()->approvalRequest->status]);
-        $page()->call('resendPayment', $request->id)->assertHasNoErrors();
+        $page->call('sendAgain')->assertForbidden();
         $this->assertSame(2, $request->approvalRequests()->count(), 'Sent once, however often it is clicked.');
 
         // Cancelled while it waits: its request is withdrawn, and no longer waits for Finance
-        $page()->call('startCancelPayment', $request->id)->set('actionReason', 'Another clinic.')->call('cancelPayment')->assertHasNoErrors();
+        $this->requestPage($request, $staff)->call('startCancel')->call('cancel')->assertHasErrors('cancelReason')
+            ->set('cancelReason', 'Another clinic.')->call('cancel')->assertHasNoErrors();
         $this->assertSame(['cancelled', 'withdrawn', 0], [$request->fresh()->status, $request->fresh()->approvalRequest->status, $finance->unreadNotifications()->count()]);
         $this->assertStringContainsString('withdrawn', (string) $request->fresh()->approvalRequest->approve($finance));
         $this->assertSame('cancelled', $request->fresh()->status);
@@ -545,13 +553,14 @@ class OutsourceRenewalTest extends TestCase
         // It ends there, with the reason on the Payments tab and to whoever asked: nothing to pay, send again or cancel
         $request->refresh();
         $this->assertSame(['rejected', 'Rejected', false], [$request->status, $request->stageLabel(), $request->canCancel($staff)]);
-        $this->assertSame("Rejected by Chong Mei Ling: Paid by the contractor. Its workers can go on another request, on the renewal's Payment Requests tab.",
+        $this->assertSame('Rejected by Chong Mei Ling: Paid by the contractor. Its workers can go on another request, in Renewal > Payment Requests.',
             $staff->unreadNotifications()->sole()->data['text']);
         $this->assertFalse(PaymentRequest::toPayBy($finance)->exists());
         $this->assertFalse(OutsourceRenewal::followUp('unpaid')->exists());
         $page = fn () => Livewire::actingAs($staff)->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()]);
-        $page()->assertSee('Chong Mei Ling: Paid by the contractor.')->assertDontSeeHtml('wire:click="resendPayment')->assertDontSeeHtml('wire:click="startCancelPayment')
-            ->call('startCancelPayment', $request->id)->assertStatus(403);
+        $page()->assertSee('Chong Mei Ling: Paid by the contractor.');
+        $this->requestPage($request, $staff)->assertDontSeeHtml('wire:click="sendAgain')->assertDontSeeHtml('wire:click="startCancel')
+            ->call('startCancel')->assertForbidden();
         $this->assertStringContainsString('is “Rejected” now', (string) $request->fresh()->sendForApproval($staff));
 
         // Its workers can leave the draft, or go on another request
@@ -572,12 +581,12 @@ class OutsourceRenewalTest extends TestCase
         $this->paymentPage($renewal, 'lanjutan', $operation)->call('submit')->assertHasNoErrors();
         $request = PaymentRequest::sole();
         $this->assertNull($request->approvalRequest->approve($operation));
-        $this->assertSame('Payment in approval', $this->line($renewal, $worker)->progressLabel());
+        $this->assertSame('Lanjutan payment in approval', $this->line($renewal, $worker)->progressLabel());
 
         $this->assertNull($request->fresh()->approvalRequest->reject($finance, 'Wrong amount.'));
 
         $line = $this->line($renewal, $worker);
-        $this->assertSame(['submitted', 'To request payment', true], [$line->stage, $line->progressLabel(), $line->canBeInPaymentFor('lanjutan')]);
+        $this->assertSame(['submitted', 'To request Lanjutan payment', true], [$line->stage, $line->progressLabel(), $line->canBeInPaymentFor('lanjutan')]);
         $this->assertSame('submitted', $renewal->fresh()->status);
         $this->assertStringContainsString('Wrong amount.', $renewal->logs()->reorder('id', 'desc')->first()->remarks);
     }
@@ -669,12 +678,12 @@ class OutsourceRenewalTest extends TestCase
             'PLKS at Processed' => ['Draft', null, ['taken_back: Not reached, Not reached, Not reached']],
             'PLKS at Finance, rejected by the CEO once' => ['Pending Finance', 'Aida Kamaruddin', ['returned: Approved, Approved, Returned', 'pending: Waiting, Not reached, Not reached']],
             'PLKS returned when received' => ['Draft', null, ['returned: Not reached, Not reached, Not reached']],
-            'PLKS approved before there were requests' => ['Submitted to JIM', 'Aida Kamaruddin', ['approved: Approved, Approved, Approved']],
+            'PLKS approved before there were requests' => ['Submitted to FWCMS/JIM', 'Aida Kamaruddin', ['approved: Approved, Approved, Approved']],
             'at Processed' => ['Draft', null, ['taken_back: Not reached, Not reached, Not reached']],
             'at Processed, FOMEMA started' => ['FOMEMA started', null, ['taken_back: Not reached, Not reached, Not reached']],
             'at the CEO' => ['Pending CEO', 'Aida Kamaruddin', ['pending: Approved, Approved, Waiting']],
             'returned by Finance' => ['Draft', null, ['returned: Returned, Not reached, Not reached']],
-            'approved' => ['Submitted on FWCMS', 'Aida Kamaruddin', ['approved: Approved, Approved, Approved']],
+            'approved' => ['Submitted to FWCMS/JIM', 'Aida Kamaruddin', ['approved: Approved, Approved, Approved']],
             'never sent' => ['Draft', null, []],
             'Lanjutan to check' => ['Pending Operation Officer', null, ['pending: Waiting, Not reached, Not reached, Not reached']],
             'Lanjutan at HOU Operation' => ['Pending HOU Operation', null, ['pending: Approved, Approved, Waiting, Not reached']],
@@ -786,7 +795,12 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame(['paid', PermitRenewal::IN_PROGRESS_SUBSTATUS], [$laterLine->fresh()->stage, $later->fresh()->substatus]);
 
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()]);
+        // The green card first, here paid by the employers, so with no payment request: then the TP
         $page->call('startProgress', 'epass_received')->assertSet('progressIds', [(string) $renewedLine->id, (string) $clabLine->id])
+            ->set('proformaInvoice', 'PFHQP26120001234')->set('paidByEmployer', true)->call('processGreenCards')->assertHasNoErrors();
+        $this->assertSame(['gc_processed', 'PFHQP26120001234 · Paid by the employer', 'To record TP CIDB'],
+            [$renewedLine->fresh()->stage, $renewedLine->fresh()->greenCardDetail(), $renewedLine->fresh()->progressLabel()]);
+        $page->call('startProgress', 'gc_paid')->assertSet('progressIds', [(string) $renewedLine->id, (string) $clabLine->id])
             ->call('recordTp')->assertHasNoErrors();
         $page->call('startProgress', 'tp_received')->call('complete')->assertHasNoErrors();
         // Uploaded to e-CLAB for the contractor; kept by CLAB for a worker back with CLAB
@@ -795,7 +809,8 @@ class OutsourceRenewalTest extends TestCase
 
         Livewire::actingAs($staff)->test(RecordEpassResult::class, ['renewal' => $renewal->fresh()])->call('submit')->assertHasNoErrors();
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()]);
-        $page->call('startProgress', 'epass_received')->call('recordTp');
+        $page->call('startProgress', 'epass_received')->set('paidByEmployer', true)->call('processGreenCards');
+        $page->call('startProgress', 'gc_paid')->call('recordTp');
         $page->call('startProgress', 'tp_received')->call('complete')->assertHasNoErrors();
 
         $renewal->refresh();
@@ -932,12 +947,12 @@ class OutsourceRenewalTest extends TestCase
         $day = today()->format('d M Y');
 
         // Unfit, appealed or not yet: each worker's amount is keyed in, as it depends on the appeal tests
-        $this->paymentPage($renewal, 'fomema')->assertSee('Request FOMEMA Payment')->assertSeeInOrder(['Checkup', 'Appeal'])->assertDontSee('Amount a worker (RM)')
+        $this->paymentPage($renewal, 'fomema')->assertSeeInOrder(['FOMEMA checkup', 'FOMEMA appeal'])->assertDontSee('Amount a worker (RM)')
             ->set('purpose', 'fomema_appeal')->assertSet('ticks', ["c{$contractor->id}" => [$karimId, $rahimId]])
             ->assertSee("Result {$day} · Tuberculosis")->assertSee("Appealed {$day} · Hepatitis B")
-            ->call('submit')->assertHasErrors(["appealAmounts.{$karimId}" => 'required', "appealAmounts.{$rahimId}" => 'required'])
-            ->set("appealAmounts.{$karimId}", '150')->set("appealAmounts.{$rahimId}", '0')->call('submit')->assertHasErrors(["appealAmounts.{$rahimId}" => 'gt'])
-            ->set("appealAmounts.{$rahimId}", '320.50')->assertSet('plan', [['contractor' => 'Mega Bina Sdn. Bhd.', 'count' => 2, 'fee' => 0.0, 'total' => 470.5]])
+            ->call('submit')->assertHasErrors(["workerAmounts.{$karimId}" => 'required', "workerAmounts.{$rahimId}" => 'required'])
+            ->set("workerAmounts.{$karimId}", '150')->set("workerAmounts.{$rahimId}", '0')->call('submit')->assertHasErrors(["workerAmounts.{$rahimId}" => 'gt'])
+            ->set("workerAmounts.{$rahimId}", '320.50')->assertSet('plan', [['contractor' => 'Mega Bina Sdn. Bhd.', 'count' => 2, 'fee' => 0.0, 'total' => 470.5]])
             ->call('submit')->assertHasNoErrors();
         Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'payments'])->test(Show::class, ['renewal' => $renewal->fresh()])
             ->assertSee('RM 470.50')->assertSee("Each worker's own amount");
@@ -948,13 +963,13 @@ class OutsourceRenewalTest extends TestCase
         // Who the request pays for, and how much each, is in the Activity Logs
         $workerEntries = ActivityLog::where('subject_type', (new PaymentRequestWorker)->getMorphClass())->where('action', 'created')->get();
         $this->assertEqualsCanonicalizing([150.0, 320.5], $workerEntries->map(fn (ActivityLog $log) => (float) $log->fields['amount'][1])->all());
-        // Each under the request's number, and with the request linked to the renewal's Payments tab, which has its page
+        // Each under the request's number, and with the request linked to its page
         $this->assertEqualsCanonicalizing(
             ["Payment request {$request->reference_no} · Abdul Karim ({$karim->passport_no})", "Payment request {$request->reference_no} · Rahim Uddin ({$rahim->passport_no})"],
             $workerEntries->pluck('subject_name')->all());
         $this->assertArrayNotHasKey('payment_request_id', $workerEntries->first()->fields);
         $entries = ActivityLog::where('subject_type', 'payment_request')->orWhere('parent_type', 'payment_request')->get();
-        $this->assertSame(array_fill(0, $entries->count(), route('outsource-renewals.show', ['renewal' => $renewal->id, 'tab' => 'payments'])),
+        $this->assertSame(array_fill(0, $entries->count(), route('payment-requests.show', $request)),
             array_values(ActivityLog::pagesFor($entries)));
 
         // Never twice
@@ -979,9 +994,9 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame(['closed', true], [$renewal->status, $renewal->isDone()]);
         $this->assertSame('cancelled', PaymentRequest::sole()->status);
         $this->assertContains($worker->id, OutsourceRenewal::eligibleWorkers()->pluck('workers.id')->all());
-        // Closed, its FOMEMA and payment pages send you back to it
+        // Closed, its FOMEMA page sends you back to it, and no payment can be asked for
         $this->fomemaPage($renewal, 'registered', $staff)->assertRedirect(route('outsource-renewals.show', $renewal));
-        $this->paymentPage($renewal, 'fomema', $staff)->assertRedirect(route('outsource-renewals.show', $renewal));
+        $this->paymentPage($renewal, 'fomema', $staff)->assertSet('renewalId', '')->assertSee('Choose the renewal to see its workers.')->call('submit')->assertHasErrors('renewalId');
 
         // Once a worker is submitted on FWCMS it can't be closed
         $submitted = $this->renewal([$this->worker($contractor, 'Rahim Uddin', 40)], 'submitted');
@@ -1064,7 +1079,7 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame(0, OutsourceRenewal::followUp('fomema')->count());
         $this->assertNotContains($hired->id, OutsourceRenewal::eligibleWorkers()->pluck('workers.id')->all());
         $this->fomemaPage($renewal, 'suitable', $operation)->assertRedirect(route('outsource-renewals.show', $renewal));
-        $this->paymentPage($renewal, 'fomema', $operation)->assertRedirect(route('outsource-renewals.show', $renewal));
+        $this->paymentPage($renewal, 'fomema', $operation)->assertSet('renewalId', '');
         Livewire::actingAs($operation)->test(Index::class)->assertSee("Rejected, to close off: {$renewal->workorder_no}.");
         Livewire::actingAs($operation)->withQueryParams(['tab' => 'outsource'])->test(RenewalDashboard::class)->assertSee('Rejected, to close off');
 
@@ -1101,10 +1116,8 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame([$renewal->id], OutsourceRenewal::followUp('unpaid')->pluck('id')->all());
 
         $this->approves($finance, $toPay);
-        Livewire::actingAs($finance)->test(Show::class, ['renewal' => $renewal->fresh()])
-            ->call('startPaid', $toPay->id)->set('actionNote', 'FPX 123')->call('markPaid')->assertHasNoErrors();
-        Livewire::actingAs($operation)->test(Show::class, ['renewal' => $renewal->fresh()])
-            ->call('startCancelPayment', $toCancel->id)->set('actionReason', 'Not done after all.')->call('cancelPayment')->assertHasNoErrors();
+        $this->requestPage($toPay, $finance)->call('startPaid')->set('paymentRef', 'FPX 123')->call('markPaid')->assertHasNoErrors();
+        $this->requestPage($toCancel, $operation)->call('startCancel')->set('cancelReason', 'Not done after all.')->call('cancel')->assertHasNoErrors();
         $this->assertSame(['paid', 'cancelled'], [$toPay->fresh()->status, $toCancel->fresh()->status]);
     }
 
@@ -1152,11 +1165,11 @@ class OutsourceRenewalTest extends TestCase
         $csv = $this->get($notice->data['url'])->assertOk()->streamedContent();
         $this->assertSame([
             ['Workorder no.', 'Arrival batch', 'Nationality', 'Workers', 'Renewed', 'Permits end', 'Stage', 'Opened', 'Person in charge', 'Days open'],
-            [$second->workorder_no, 'Batch 2 · 2026-03-01', 'Bangladesh', '1', '', today()->addDays(40)->toDateString(), 'Submitted on FWCMS', today()->subDays(30)->toDateString(), '', '30'],
+            [$second->workorder_no, 'Batch 2 · 2026-03-01', 'Bangladesh', '1', '', today()->addDays(40)->toDateString(), 'Submitted to FWCMS/JIM', today()->subDays(30)->toDateString(), '', '30'],
         ], array_map(fn (string $line) => str_getcsv($line, escape: ''), explode("\n", trim(Str::after($csv, "\xEF\xBB\xBF")))));
     }
 
-    public function test_the_list_finds_renewals_by_batch_or_worker_and_shows_the_renewals_and_payment_requests_waiting_for_you(): void
+    public function test_the_lists_find_renewals_by_batch_or_worker_and_show_the_renewals_and_the_payment_requests_waiting_for_you(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $mine = $this->renewal([$worker = $this->worker($contractor, 'Abdul Karim', 40)], 'fomema', ['arrival_batch_no' => 1]);
@@ -1165,20 +1178,22 @@ class OutsourceRenewalTest extends TestCase
         $other->paymentRequests()->create(['reference_no' => 'PR-2612-00001', 'purpose' => 'lanjutan', 'amount_per_worker' => 2055, 'workers_count' => 1,
             'total_amount' => 2055, 'status' => 'approved', 'requested_by' => 'Nurul Nadia']);
 
-        // To process, FOMEMA started, and to pay, for those on both lists
+        // To process, FOMEMA started; what to pay is on the Payment Requests list
         $finance = $this->holding('finance', 'Chong Mei Ling');
         $operation = $this->onStatusList($this->holding('operation', 'Aida Kamaruddin'), 'payment.mark_paid');
         Livewire::actingAs($operation)->test(Index::class)
-            ->assertSee('1 renewal and 1 payment request waiting for you')->assertSee("To be processed: {$mine->workorder_no}.")
-            ->call('showWaiting')->assertSee($mine->workorder_no)->assertSee($other->workorder_no);
+            ->assertSee('1 renewal waiting for you')->assertSee("To be processed: {$mine->workorder_no}.")
+            ->call('showWaiting')->assertSee($mine->workorder_no)->assertDontSee($other->workorder_no);
 
-        // To pay alone; and what waits for a decision, in Notifications
+        // To pay; and what waits for a decision, in Notifications
         $this->paymentPage($mine, 'fomema')->call('submit')->assertHasNoErrors();
         $this->assertNull($mine->markProcessed($operation));
         $asked = PaymentRequest::latest('id')->first();
-        Livewire::actingAs($finance)->test(Index::class)
-            ->assertSee('1 payment request waiting for you')->assertSee('To pay: PR-2612-00001.')
-            ->assertSee('2 requests waiting for your decision')->assertSee($asked->reference_no);
+        Livewire::actingAs($finance)->test(PaymentRequestIndex::class)
+            ->assertSee('1 request to pay')->assertSee('PR-2612-00001. Pay it, then mark it as paid.')
+            ->assertSee('1 request waiting for your decision')->assertSee($asked->reference_no)
+            ->call('showToPay')->assertSee('PR-2612-00001')->assertSet('status', 'approved');
+        Livewire::actingAs($finance)->test(Index::class)->assertSee('1 request waiting for your decision')->assertSee("{$mine->workorder_no}. You decide it");
 
         Livewire::actingAs($this->staff())->test(Index::class)
             ->assertDontSee('waiting for you')
@@ -1237,6 +1252,8 @@ class OutsourceRenewalTest extends TestCase
         $at('submitted', 'Shahin Alam');
         $at('paid', 'Milon Hossain');
         $at('epass_received', 'Rafiq Islam', ['outcome' => 'renewed']);
+        $at('gc_processed', 'Selim Reza', ['outcome' => 'renewed']);
+        $at('gc_processed', 'Tarek Aziz', ['outcome' => 'renewed', 'gc_paid_at' => today()]);
         $at('tp_received', 'Kamal Uddin', ['outcome' => 'renewed']);
         // Renewed and done: the new permit is on their record
         $done = function (Worker $worker): Worker {
@@ -1254,7 +1271,7 @@ class OutsourceRenewalTest extends TestCase
         // A contract made since the ePass, or a worker back with CLAB, needs no new one
         $this->assertSame([
             'due' => 2, 'draft' => 1, 'fomema_started' => 0, 'in_approval' => 1, 'rejected' => 0, 'fomema' => 1, 'held' => 1, 'fwcms' => 1,
-            'lanjutan' => 1, 'epass' => 1, 'tp' => 1, 'eclab' => 1, 'contract' => 1,
+            'lanjutan' => 1, 'epass' => 1, 'green_card' => 2, 'tp' => 1, 'eclab' => 1, 'contract' => 1,
         ], OutsourceRenewal::journeyCounts());
 
         $page = Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'outsource'])->test(RenewalDashboard::class)
@@ -1265,7 +1282,7 @@ class OutsourceRenewalTest extends TestCase
 
         // Each month's permits, by where their workers are; the one ending in June 2027 is past the chart
         $this->assertSame([
-            ['Ended', 1, 0, 0], ['Dec', 1, 0, 0], ['Jan', 0, 7, 5], ['Feb', 0, 0, 0], ['Mar', 0, 0, 0], ['Apr', 0, 0, 0], ['May', 0, 0, 0],
+            ['Ended', 1, 0, 0], ['Dec', 1, 0, 0], ['Jan', 0, 7, 7], ['Feb', 0, 0, 0], ['Mar', 0, 0, 0], ['Apr', 0, 0, 0], ['May', 0, 0, 0],
         ], array_map(fn (array $month) => [$month['label'], $month['waiting'], $month['renewing'], $month['renewed']], $page->instance()->permitMonths));
     }
 
@@ -1420,7 +1437,7 @@ class OutsourceRenewalTest extends TestCase
         $draft = $this->renewal([$this->worker($contractor, 'Abdul Karim', 40)]);
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $draft])
             ->assertSee(['Actions for Abdul Karim', 'Change details', 'Take out of the renewal'])
-            ->assertDontSee('Leave out: not submitted on FWCMS');
+            ->assertDontSee('Leave out: not submitted to FWCMS/JIM');
 
         $approved = $this->renewal([
             $this->worker($contractor, 'Rahim Uddin', 40),
@@ -1433,7 +1450,7 @@ class OutsourceRenewalTest extends TestCase
         $this->line($approved, $submitted)->update(['stage' => 'submitted', 'fwcms_submitted_at' => today()]);
 
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $approved->fresh()])
-            ->assertSee(['Actions for Rahim Uddin', 'Actions for Jamal Hossain', 'Lift the hold', 'Actions for Kamal Mia', 'Unfit: send home (COM)', 'Leave out: not submitted on FWCMS'])
+            ->assertSee(['Actions for Rahim Uddin', 'Actions for Jamal Hossain', 'Lift the hold', 'Actions for Kamal Mia', 'Unfit: send home (COM)', 'Leave out: not submitted to FWCMS/JIM'])
             ->assertDontSee(['Actions for Sohel Rana', 'Change details', 'Take out of the renewal']);
     }
 
@@ -1443,14 +1460,14 @@ class OutsourceRenewalTest extends TestCase
         $renewal = $this->renewal([$this->worker($contractor, 'Abdul Karim', 40)]);
         $management = User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
 
-        $changes = [route('outsource-renewals.create'), route('outsource-renewals.contracts'), route('outsource-renewals.fomema', $renewal), route('outsource-renewals.payment', $renewal)];
+        $changes = [route('outsource-renewals.create'), route('outsource-renewals.contracts'), route('outsource-renewals.fomema', $renewal), route('payment-requests.create')];
 
         foreach ([route('outsource-renewals.index'), route('outsource-renewals.show', $renewal), route('outsource-renewals.workers', $renewal), ...$changes] as $url) {
             $this->actingAs($management)->get($url)->assertForbidden();
         }
         $this->actingAs($this->staff())->get(route('outsource-renewals.show', $renewal))->assertOk()->assertSee($renewal->workorder_no);
         $this->actingAs($this->staff())->get(route('outsource-renewals.fomema', $renewal))->assertOk()->assertSee('Record FOMEMA');
-        $this->actingAs($this->staff())->get(route('outsource-renewals.payment', ['renewal' => $renewal, 'for' => 'fomema']))->assertOk()->assertSee('Request FOMEMA Payment');
+        $this->actingAs($this->staff())->get($renewal->paymentPage('fomema'))->assertOk()->assertSee('New Payment Request')->assertSee($renewal->workorder_no);
 
         $viewOnly = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
         $this->actingAs($viewOnly)->get(route('outsource-renewals.show', $renewal))->assertOk();

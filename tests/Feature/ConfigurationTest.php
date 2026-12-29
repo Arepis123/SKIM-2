@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Livewire\Configuration\CancelPermitFees;
 use App\Livewire\Configuration\ClabSystems;
 use App\Livewire\Configuration\FomemaFees;
+use App\Livewire\Configuration\GreenCardFee;
 use App\Livewire\Configuration\HomeBoxes;
 use App\Livewire\Configuration\OptionList;
 use App\Livewire\Configuration\Recruiters;
@@ -251,6 +252,19 @@ class ConfigurationTest extends TestCase
         $this->assertSame([230.0, 3.5], [PaymentRequest::setAmount('fomema'), PaymentRequest::requestFee('fomema')]);
 
         Livewire::actingAs(User::factory()->create())->test(FomemaFees::class)->assertForbidden();
+    }
+
+    public function test_the_green_card_fee_starts_at_the_users_rate_and_super_admin_change_it(): void
+    {
+        $admin = $this->superAdmin();
+        $this->actingAs($admin)->get(route('configuration', 'green-card-fee'))->assertOk()->assertSee('Green Card Fee');
+
+        Livewire::actingAs($admin)->test(GreenCardFee::class)->assertSet('fee', '35.00')
+            ->set('fee', '0')->call('save')->assertHasErrors(['fee' => 'gt'])
+            ->set('fee', '60')->call('save')->assertHasNoErrors()->assertSet('fee', '60.00');
+        $this->assertSame([60.0, 0.0], [PaymentRequest::setAmount('green_card'), PaymentRequest::requestFee('green_card')]);
+
+        Livewire::actingAs(User::factory()->create())->test(GreenCardFee::class)->assertForbidden();
     }
 
     public function test_a_workers_bank_is_one_of_the_configured_banks(): void

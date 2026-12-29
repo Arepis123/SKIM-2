@@ -40,9 +40,9 @@
                     <td>{{ $loop->iteration }}</td>
                     <td>{{ $worker->name }}</td>
                     <td>{{ $worker->passport_no }}</td>
-                    <td>{{ $worker->biodata?->gender ?? '—' }}</td>
-                    <td>{{ $worker->biodata?->date_of_birth?->format('d M Y') ?? '—' }}</td>
-                    <td>{{ $tradeNames[$worker->biodata?->trade] ?? $worker->biodata?->trade ?? '—' }}</td>
+                    <td>{{ $worker->gender ?? '—' }}</td>
+                    <td>{{ $worker->date_of_birth?->format('d M Y') ?? '—' }}</td>
+                    <td>{{ $tradeNames[$worker->trade] ?? $worker->trade ?? '—' }}</td>
                     <td>{{ $worker->recruiter?->name ?? '—' }}</td>
                     <td>{{ $worker->fwcms_ref ?? '—' }}</td>
                 </tr>

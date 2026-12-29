@@ -2,11 +2,11 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\IsPaidForInRenewal;
 use App\Models\Concerns\KeepsRenewalStatus;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 /**
  * A worker in an outsource renewal, as they stood when it was opened, with the contractor they were placed with, their
@@ -16,9 +16,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
  */
 class OutsourceRenewalWorker extends Model
 {
-    use KeepsRenewalStatus;
+    use IsPaidForInRenewal, KeepsRenewalStatus;
 
     protected $guarded = [];
+
+    /** Renewed, with the ePass in: their green card is next (IsPaidForInRenewal). */
+    public const RESULT_STAGE = 'epass_received';
 
     public const OUTCOMES = [
         'renewed' => ['label' => 'Renewed', 'color' => 'green'],
@@ -33,6 +36,7 @@ class OutsourceRenewalWorker extends Model
             'date_of_birth' => 'date', 'permit_expires_at' => 'date', 'new_permit_expires_at' => 'date', 'new_passport_expires_at' => 'date',
             'fomema_registered_at' => 'date', 'fomema_result_at' => 'date', 'fomema_appealed_at' => 'date', 'held_at' => 'date',
             'fwcms_submitted_at' => 'date', 'paid_at' => 'date', 'epass_received_at' => 'date', 'tp_received_at' => 'date', 'completed_at' => 'date',
+            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'gc_paid_at' => 'date', 'without_gc' => 'boolean',
         ];
     }
 
@@ -65,11 +69,6 @@ class OutsourceRenewalWorker extends Model
         $contractor = $this->currentContractor();
 
         return $contractor?->isClab() ? 'CLAB' : ($contractor?->name ?? '—');
-    }
-
-    public function paymentRequests(): BelongsToMany
-    {
-        return $this->belongsToMany(PaymentRequest::class, 'payment_request_workers')->using(PaymentRequestWorker::class);
     }
 
     public function outcomeLabel(): ?string
@@ -136,7 +135,7 @@ class OutsourceRenewalWorker extends Model
         return $this->isBeforeFwcms() && $this->fomema_status === 'unfit';
     }
 
-    /** Still to submit on FWCMS while Immigration hold them up (OutsourceRenewal::HOLD_REASONS). */
+    /** Still to submit to FWCMS/JIM while Immigration hold them up (OutsourceRenewal::HOLD_REASONS). */
     public function isOnHold(): bool
     {
         return $this->stage === 'approved' && $this->hold_reason !== null;
@@ -148,42 +147,30 @@ class OutsourceRenewalWorker extends Model
     }
 
     /**
-     * Whether the next step at $stage can be taken for them: to FWCMS once FOMEMA found them suitable; a payment
-     * request once none is open for them (an open one is paid first); any other step, yes.
+     * Whether $step (nextStep()) can be taken for them: to FWCMS once FOMEMA found them suitable; a payment request once
+     * none is open for them (an open one is paid first); any other step, yes.
      */
-    public function isReadyFor(string $stage): bool
+    public function isReadyFor(string $step): bool
     {
-        return match ($stage) {
+        return match ($step) {
             'approved' => $this->isFomemaSuitable(),
             'submitted' => ! $this->hasPaymentFor('lanjutan'),
+            'gc_processed' => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
     }
 
-    /** Whether a payment request for $purpose (PaymentRequest::PURPOSES) is on them, not rejected or cancelled. */
-    public function hasPaymentFor(string $purpose): bool
-    {
-        return $this->paymentRequests->contains(fn (PaymentRequest $request) => $request->purpose === $purpose && ! $request->isDropped());
-    }
-
-    /** The latest request for $purpose not rejected or cancelled, if any. */
-    public function paymentFor(string $purpose): ?PaymentRequest
-    {
-        return $this->paymentRequests->filter(fn (PaymentRequest $request) => $request->purpose === $purpose && ! $request->isDropped())->sortByDesc('id')->first();
-    }
-
     /**
      * A FOMEMA checkup for a worker still before FWCMS once FOMEMA started for them, registered on it; an appeal once
-     * FOMEMA found them unfit, before or after the appeal is recorded (the user, 23 Dec 2026); Lanjutan once submitted
-     * on FWCMS. Never twice for one purpose.
+     * FOMEMA found them unfit, before or after the appeal is recorded (the user, 23 Dec 2026); Lanjutan once submitted to
+     * FWCMS/JIM; the green card once processed. Never twice for one purpose.
      */
     public function canBeInPaymentFor(string $purpose): bool
     {
-        return ! $this->hasPaymentFor($purpose) && match ($purpose) {
-            'fomema' => $this->isBeforeFwcms() && $this->fomema_registered_at !== null,
-            'fomema_appeal' => $this->isBeforeFwcms() && ($this->fomema_status === 'unfit' || $this->fomema_appealed_at !== null),
-            'lanjutan' => $this->stage === 'submitted' && $this->outcome === null,
-            default => false,
+        return match ($purpose) {
+            'fomema' => $this->isBeforeFwcms() && $this->fomema_registered_at !== null && ! $this->hasPaymentFor($purpose),
+            'fomema_appeal' => $this->isBeforeFwcms() && ($this->fomema_status === 'unfit' || $this->fomema_appealed_at !== null) && ! $this->hasPaymentFor($purpose),
+            default => $this->isWaitingToBePaidFor($purpose),
         };
     }
 
@@ -200,20 +187,18 @@ class OutsourceRenewalWorker extends Model
             return $this->outcomeLabel();
         }
 
-        return match ($this->stage) {
+        return match ($this->nextStep()) {
             null => null,
             'approved' => match (true) {
                 $this->isOnHold() => 'On hold · '.$this->holdLabel(),
                 ! $this->isFomemaSuitable() => 'Waiting for FOMEMA',
-                default => 'To submit on FWCMS',
+                default => 'To submit to FWCMS/JIM',
             },
-            'submitted' => match ($this->paymentFor('lanjutan')?->status) {
-                null => 'To request payment',
-                'approved' => 'Payment to make',
-                default => 'Payment in approval',
-            },
+            'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
             'paid' => 'Waiting for the ePass',
-            'epass_received' => 'To record TP CIDB',
+            'epass_received' => 'To process GC/TP',
+            'gc_processed' => $this->paymentLabel('green_card', 'GC payment'),
+            'gc_paid' => 'To record TP CIDB',
             'tp_received' => $this->isWithClab() ? 'To complete (with CLAB)' : 'To upload to e-CLAB',
             default => 'Done',
         };
@@ -237,6 +222,7 @@ class OutsourceRenewalWorker extends Model
             'approved' => $this->isOnHold() ? $on($this->held_at, 'Since') : null,
             'submitted' => $on($this->fwcms_submitted_at, 'Submitted'),
             'paid' => $on($this->paid_at, 'Paid'),
+            'gc_processed' => $this->greenCardDetail(),
             'completed' => match ($this->completed_via) {
                 'eclab' => $on($this->completed_at, 'Uploaded'),
                 'clab' => $on($this->completed_at, 'Kept by CLAB'),
@@ -261,7 +247,8 @@ class OutsourceRenewalWorker extends Model
             },
             $this->stage === 'submitted' => 'lanjutan',
             $this->stage === 'paid' => 'epass',
-            $this->stage === 'epass_received' => 'tp',
+            $this->nextStep() === 'gc_paid' => 'tp',
+            in_array($this->stage, ['epass_received', 'gc_processed'], true) => 'green_card',
             default => 'eclab',
         };
     }

@@ -4,17 +4,17 @@
     $stepAt = fn (string $stage) => $progressStage === $stage ? collect($pending)->firstWhere('stage', $stage) : null;
 @endphp
 
-{{-- Approved: each worker still to submit goes to JIM (with their passport from the counter), or waits on hold while
+{{-- Approved: each worker still to submit goes to FWCMS/JIM (with their passport from the counter), or waits on hold while
      Immigration hold them up (PermitRenewal::HOLD_REASONS) --}}
 <flux:modal name="renewal-jim-submit" class="save-view-modal">
     @if ($step = $stepAt('approved'))
         @php $submitting = in_array('submit', $jimChoices, true); @endphp
         <form wire:submit="submitToJim" class="modal-form">
             <div class="mb-5">
-                <flux:heading size="lg">Submit to JIM</flux:heading>
+                <flux:heading size="lg">Submit to FWCMS/JIM</flux:heading>
                 <div class="card-header-text">
                     <flux:text inline>Submit each worker, or put them on hold.</flux:text>
-                    <x-info about="submitting to JIM">
+                    <x-info about="submitting to FWCMS/JIM">
                         <p>{{ $fromEclab ? 'The application goes' : 'The application and the passports go' }} to Immigration for each worker submitted.</p>
                         <p>Put a worker on hold if Immigration hold them up (Special Pass or Senarai Syak). The others go on without them.</p>
                         <p>A hold for a Special Pass is only noted: nothing is applied for or approved here. A Special Pass made in the contractor's Special Pass tab shows on the worker.</p>
@@ -37,7 +37,7 @@
                         </div>
                         <div class="item-row-value">
                             <flux:select wire:model.live="jimChoices.{{ $worker->id }}" size="sm" aria-label="{{ $worker->name }}">
-                                <flux:select.option value="submit">Submit to JIM</flux:select.option>
+                                <flux:select.option value="submit">Submit to FWCMS/JIM</flux:select.option>
                                 @foreach (\App\Models\PermitRenewal::HOLD_REASONS as $key => $label)
                                     <flux:select.option :value="$key">On hold · {{ $label }}</flux:select.option>
                                 @endforeach
@@ -56,15 +56,15 @@
                 <flux:modal.close>
                     <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary">{{ $submitting ? 'Submit to JIM' : 'Put on hold' }}</flux:button>
+                <flux:button type="submit" variant="primary">{{ $submitting ? 'Submit to FWCMS/JIM' : 'Put on hold' }}</flux:button>
             </div>
         </form>
     @endif
 </flux:modal>
 
-{{-- Renewed by JIM: the CIDB temporary pass (TP CIDB), from CIDB CIMS once the green card renewal is paid --}}
+{{-- Green card paid: the CIDB temporary pass (TP CIDB), from CIDB CIMS --}}
 <flux:modal name="renewal-tp" class="save-view-modal">
-    @if ($step = $stepAt('jim_received'))
+    @if ($step = $stepAt('gc_paid'))
         <form wire:submit="recordTp" class="modal-form">
             <div>
                 <flux:heading size="lg">CIDB temporary pass received</flux:heading>
@@ -189,7 +189,7 @@
     @endif
 </flux:modal>
 
-{{-- Before any worker goes to JIM: close the renewal --}}
+{{-- Before any worker goes to FWCMS/JIM: close the renewal --}}
 <flux:modal name="renewal-close" class="save-view-modal">
     @if ($renewal->canClose())
         <form wire:submit="closeRenewal" class="modal-form">

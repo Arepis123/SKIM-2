@@ -84,4 +84,28 @@ class VdrBatchWorkerDatesMigrationTest extends TestCase
         ]);
         $migration->up();
     }
+
+    /** Until 29 Dec 2026 the handover was taken for the day the workers were submitted to JIM, and the last PLKS ended a batch. */
+    public function test_workers_with_a_plks_keep_the_handover_as_their_jim_date_and_an_open_batch_waits_for_their_green_cards(): void
+    {
+        $contractor = Contractor::create(['clab_id' => 'CLAB000001', 'registration_no' => 'R1', 'name' => 'Mega Bina Sdn. Bhd.', 'ssm_no' => 'S1', 'cidb_grade' => 'G4', 'cidb_expires_at' => today()->addYear(),
+            'state' => 'Selangor', 'hq_city' => 'Shah Alam', 'pic_name' => 'Encik Izzat', 'phone' => '+60312345678', 'email' => 'office@example.com', 'workers' => 0, 'status' => 'active', 'membership_status' => 'active', 'membership_expires_at' => today()->addYear(), 'registered_at' => '2026-01-01']);
+        $workorder = VdrWorkorder::create(['contractor_id' => $contractor->id, 'worker_type' => 'normal', 'workorder_no' => 'W1', 'submitted_at' => '2026-05-01']);
+        $migration = require database_path('migrations/2026_12_29_144518_add_jim_and_green_card_to_vdr_batch_workers_table.php');
+        $migration->down();
+        $given = ['handed_over_at' => '2026-06-10'];
+        $waiting = $this->oldBatch($workorder, 'handed_over', $given, [$given, $given]);
+        $some = $this->oldBatch($workorder, 'handed_over', $given, [$given + ['plks_printed_at' => '2026-07-01'], $given]);
+        $ended = $this->oldBatch($workorder, 'completed', $given + ['completed_at' => '2026-07-01'], [$given + ['plks_printed_at' => '2026-07-01']]);
+
+        $migration->up();
+
+        $this->assertSame(['handed_over', 'jim_received', 'completed'], DB::table('vdr_batches')->whereIn('id', [$waiting, $some, $ended])->orderBy('id')->pluck('status')->all());
+        $this->assertSame([null, null, '2026-06-10', null, '2026-06-10'], DB::table('vdr_batch_workers')->orderBy('id')->pluck('jim_submitted_at')->all());
+
+        $migration->down();
+        $this->assertSame(['handed_over', 'handed_over', 'completed'], DB::table('vdr_batches')->orderBy('id')->pluck('status')->all());
+        $this->assertFalse(Schema::hasColumn('vdr_batch_workers', 'proforma_invoice'));
+        $migration->up();
+    }
 }

@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * A passport the worker had before: its no., place of issue and expiry, kept when a new passport no. replaced it
- * (Worker::booted), with when, by whom and how (Edit Worker, an upload, a renewal…). Shown on the Biodata tab.
+ * (Worker::booted), with when, by whom, how (Edit Worker, an upload, a renewal…) and why, if staff said. Shown on the Biodata tab.
  */
 class WorkerPastPassport extends Model
 {

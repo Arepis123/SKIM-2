@@ -130,7 +130,7 @@
                                                 <flux:menu.separator />
                                             @endif
                                             <flux:menu.item icon="user-minus" variant="danger" wire:click="confirmRemove({{ $worker->id }})">
-                                                {{ $editable ? 'Take out of the renewal' : 'Leave out: not submitted on FWCMS' }}
+                                                {{ $editable ? 'Take out of the renewal' : 'Leave out: not submitted to FWCMS/JIM' }}
                                             </flux:menu.item>
                                         @endif
                                     </flux:menu>

@@ -4,7 +4,7 @@
     $stepAt = fn (string $stage) => $progressStage === $stage ? collect($pending)->firstWhere('stage', $stage) : null;
 @endphp
 
-{{-- Approved: each worker still to submit goes on FWCMS (FOMEMA suitable), waits, or waits on hold --}}
+{{-- Approved: each worker still to submit goes to FWCMS/JIM (FOMEMA suitable), waits, or waits on hold --}}
 <flux:modal name="outsource-fwcms" class="save-view-modal">
     @if ($step = $stepAt('approved'))
         @php
@@ -13,10 +13,10 @@
         @endphp
         <form wire:submit="submitToFwcms" class="modal-form">
             <div class="mb-5">
-                <flux:heading size="lg">Submit on FWCMS</flux:heading>
+                <flux:heading size="lg">Submit to FWCMS/JIM</flux:heading>
                 <div class="card-header-text">
                     <flux:text inline>Submit each worker FOMEMA found suitable, or put them on hold.</flux:text>
-                    <x-info about="submitting on FWCMS">
+                    <x-info about="submitting to FWCMS/JIM">
                         <p>A worker still waiting for FOMEMA waits: submit them once their result is in.</p>
                         <p>Put a worker on hold if Immigration hold them up (Special Pass, Senarai Syak) or their details need correcting. The others go on without them.</p>
                     </x-info>
@@ -33,7 +33,7 @@
                         <div class="item-row-value">
                             <flux:select wire:model.live="fwcmsChoices.{{ $worker->id }}" size="sm" aria-label="{{ $worker->name }}">
                                 @if ($worker->isFomemaSuitable())
-                                    <flux:select.option value="submit">Submit on FWCMS</flux:select.option>
+                                    <flux:select.option value="submit">Submit to FWCMS/JIM</flux:select.option>
                                 @endif
                                 <flux:select.option value="wait">{{ $worker->isFomemaSuitable() ? 'Not yet' : 'Wait for FOMEMA' }}</flux:select.option>
                                 @foreach (\App\Models\OutsourceRenewal::HOLD_REASONS as $key => $label)
@@ -55,15 +55,15 @@
                 <flux:modal.close>
                     <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary">{{ $submitting ? 'Submit on FWCMS' : 'Save' }}</flux:button>
+                <flux:button type="submit" variant="primary">{{ $submitting ? 'Submit to FWCMS/JIM' : 'Save' }}</flux:button>
             </div>
         </form>
     @endif
 </flux:modal>
 
-{{-- ePass received: the CIDB temporary pass (TP CIDB), from CIDB CIMS --}}
+{{-- Green card paid: the CIDB temporary pass (TP CIDB), from CIDB CIMS --}}
 <flux:modal name="outsource-tp" class="save-view-modal">
-    @if ($step = $stepAt('epass_received'))
+    @if ($step = $stepAt('gc_paid'))
         <form wire:submit="recordTp" class="modal-form">
             <div>
                 <flux:heading size="lg">CIDB temporary pass received</flux:heading>
@@ -115,7 +115,7 @@
     @endif
 </flux:modal>
 
-{{-- Before any worker goes on FWCMS: close the renewal --}}
+{{-- Before any worker goes to FWCMS/JIM: close the renewal --}}
 <flux:modal name="outsource-close" class="save-view-modal">
     @if ($renewal->canClose())
         <form wire:submit="closeRenewal" class="modal-form">

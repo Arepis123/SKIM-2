@@ -9,9 +9,11 @@ use App\Livewire\Concerns\KeepsRenewalDocuments;
 use App\Livewire\Concerns\KeepsRenewalLog;
 use App\Livewire\Concerns\ListsPermitRenewalWorkers;
 use App\Livewire\Concerns\MarksDone;
+use App\Livewire\Concerns\ProcessesGreenCards;
 use App\Livewire\Concerns\ProcessesRenewals;
 use App\Livewire\Concerns\TagsTheRecord;
 use App\Livewire\Concerns\ViewOnlyInModule;
+use App\Models\PaymentRequest;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalLog;
 use App\Models\PermitRenewalWorker;
@@ -42,9 +44,9 @@ use Livewire\Component;
 #[Title('PLKS Renewal')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use AsksAboutRunaways, ChangesPaymentAdvices, ClosesOffRejection, KeepsRenewalDocuments, KeepsRenewalLog, ListsPermitRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
+    use AsksAboutRunaways, ChangesPaymentAdvices, ClosesOffRejection, KeepsRenewalDocuments, KeepsRenewalLog, ListsPermitRenewalWorkers, MarksDone, ProcessesGreenCards, ProcessesRenewals, TagsTheRecord;
 
-    public const TABS = ['details', 'workers', 'log', 'approval', 'documents'];
+    public const TABS = ['details', 'workers', 'payments', 'log', 'approval', 'documents'];
 
     public PermitRenewal $renewal;
 
@@ -82,7 +84,7 @@ class Show extends Component implements ViewOnlyInModule
     public string $statusAfter = '';
 
     /**
-     * The date of the stage being recorded: submitted to JIM, received from JIM, CIDB temporary pass, uploaded to e-CLAB,
+     * The date of the stage being recorded: submitted to FWCMS/JIM, received from JIM, CIDB temporary pass, uploaded to e-CLAB,
      * contractor told, handed over or closed.
      */
     public string $actionDate = '';
@@ -162,6 +164,11 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     protected function taggedRecord(): PermitRenewal
+    {
+        return $this->renewal;
+    }
+
+    protected function greenCardRenewal(): PermitRenewal
     {
         return $this->renewal;
     }
@@ -293,7 +300,7 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     /**
-     * Take a worker out of the draft, or after the approval leave out one still to submit to JIM, with why. Staff choose
+     * Take a worker out of the draft, or after the approval leave out one still to submit to FWCMS/JIM, with why. Staff choose
      * the status of a worker still Renewal In-Progress: at first, what they had before the renewal.
      */
     public function confirmRemove(int $workerId): void
@@ -342,7 +349,7 @@ class Show extends Component implements ViewOnlyInModule
         }
 
         Flux::modal('renewal-remove-worker')->close();
-        Flux::toast(variant: 'success', text: ($draft ? "Took {$worker->name} out of renewal {$this->renewal->workorder_no}." : "{$worker->name} left out: not submitted to JIM.")
+        Flux::toast(variant: 'success', text: ($draft ? "Took {$worker->name} out of renewal {$this->renewal->workorder_no}." : "{$worker->name} left out: not submitted to FWCMS/JIM.")
             .($choosing ? ' Now '.Worker::STATUSES[$this->statusAfter]['label']." · {$this->substatusAfter}." : ''));
         $this->reset('workerId', 'substatusAfter', 'statusAfter', 'actionReason');
         $this->renewal->refresh();
@@ -351,16 +358,16 @@ class Show extends Component implements ViewOnlyInModule
     // ----- After the approval: each worker goes on alone -----
 
     /**
-     * Open the form for the workers at $stage (PermitRenewal::pendingSteps()), every one of them ticked. Submitting to
-     * JIM, each worker still to submit is sent, or kept on hold for its reason. JIM's result has a page of its own
-     * (RecordJimResult).
+     * Open the form for the workers at $stage (a step of PermitRenewal::pendingSteps()), every one of them ticked.
+     * Submitting to FWCMS/JIM, each worker still to submit is sent, or kept on hold for its reason. JIM's result has a page
+     * of its own (RecordJimResult), and so do payment requests (PaymentRequests\Create).
      */
     public function startProgress(string $stage): void
     {
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers');
+        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -381,7 +388,7 @@ class Show extends Component implements ViewOnlyInModule
         Flux::modal($step['modal'])->show();
     }
 
-    /** To JIM: the workers chosen go; each of the others stays on hold, for the reason chosen (a Special Pass one only noted). */
+    /** To FWCMS/JIM: the workers chosen go; each of the others stays on hold, for the reason chosen (a Special Pass one only noted). */
     public function submitToJim(): void
     {
         $waiting = $this->workersAt('approved')->keyBy('id');
@@ -399,15 +406,15 @@ class Show extends Component implements ViewOnlyInModule
         $this->renewal->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $this->actionNote, $submitIds, $holds);
 
         $this->done('renewal-jim-submit', match (true) {
-            $holds === [] => 'Submitted to JIM.',
+            $holds === [] => 'Submitted to FWCMS/JIM. Next: request the Lanjutan payment.',
             $submitIds === [] => count($holds).' '.str('worker')->plural(count($holds)).' on hold, to submit once Immigration let them.',
-            default => count($submitIds).' submitted to JIM. '.count($holds).' on hold, to submit once Immigration let them.',
+            default => count($submitIds).' submitted to FWCMS/JIM. '.count($holds).' on hold, to submit once Immigration let them.',
         });
     }
 
     public function recordTp(): void
     {
-        $workers = $this->validateProgress('jim_received', 'date received');
+        $workers = $this->validateProgress('gc_paid', 'date received');
 
         $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
         $this->done('renewal-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: '.($this->renewal->isFromEclab()
@@ -475,33 +482,33 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     /**
-     * The workers ticked (at least one, every one at $stage) and the date, from the latest date any of them reached the
-     * stage up to today.
+     * The workers ticked (at least one, every one at $step) and the date, from the latest date any of them reached the
+     * step up to today.
      *
      * @param  array<string, list<mixed>>  $rules  the step's other fields
      * @param  array<string, string>  $attributes
      * @return Collection<int, PermitRenewalWorker>
      */
-    private function validateProgress(string $stage, string $dateName, array $rules = [], array $attributes = []): Collection
+    private function validateProgress(string $step, string $dateName, array $rules = [], array $attributes = []): Collection
     {
-        $atStage = $this->workersAt($stage);
+        $atStep = $this->workersAt($step);
         $this->validate([
             'progressIds' => ['required', 'array', 'min:1'],
-            'progressIds.*' => [Rule::in($atStage->pluck('id')->map(fn (int $id) => (string) $id)->all())],
+            'progressIds.*' => [Rule::in($atStep->pluck('id')->map(fn (int $id) => (string) $id)->all())],
         ], ['progressIds.required' => 'Tick at least one worker.', 'progressIds.min' => 'Tick at least one worker.', 'progressIds.*.in' => 'A worker ticked has moved on since. Close this and try again.']);
 
-        $workers = $atStage->whereIn('id', array_map('intval', $this->progressIds))->values();
+        $workers = $atStep->whereIn('id', array_map('intval', $this->progressIds))->values();
         $this->validate(['actionDate' => $this->dateRules($workers->map(fn (PermitRenewalWorker $worker) => $this->reachedOn($worker))->filter()->max())] + $rules,
             [], ['actionDate' => $dateName] + $attributes);
 
         return $workers;
     }
 
-    /** @return Collection<int, PermitRenewalWorker> the renewal's workers at $stage: some, or else a 400 */
-    private function workersAt(string $stage): Collection
+    /** @return Collection<int, PermitRenewalWorker> the renewal's workers at $step: some, or else a 400 */
+    private function workersAt(string $step): Collection
     {
         abort_unless($this->renewal->isAfterApproval(), 400);
-        $workers = $this->renewal->workers()->where('stage', $stage)->get();
+        $workers = $this->renewal->load('workers')->workersAtStep($step);
         abort_if($workers->isEmpty(), 400);
 
         return $workers;
@@ -513,8 +520,8 @@ class Show extends Component implements ViewOnlyInModule
         $approvedOn = $this->renewal->approvalRequest?->decided_at;
 
         return match ($worker->stage) {
-            'submitted' => $worker->jim_submitted_at,
             'jim_received' => $worker->jim_received_at,
+            'gc_processed' => $worker->gc_paid_at ?? $worker->gc_processed_at,
             'tp_received' => $worker->tp_received_at ?? $worker->jim_received_at ?? $approvedOn,
             'contractor_told' => $worker->contractor_told_at,
             default => $approvedOn,
@@ -561,18 +568,19 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType', 'progressStage', 'progressIds', 'jimChoices', 'runawayAnswers');
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType', 'progressStage', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
         $this->forgetRunaways();
         $this->renewal->refresh();
     }
 
     public function render()
     {
-        $this->renewal->load('contractor', 'workers.labourWorker', 'workers.specialPass.application', 'logs', 'doneMarks', 'documents.workerDocuments.worker');
+        $this->renewal->load('contractor', 'workers.labourWorker', 'workers.specialPass.application', 'workers.paymentRequests', 'logs', 'doneMarks', 'documents.workerDocuments.worker');
         $this->loadApproval();
 
         return view('livewire.renewals.show', [
             'editing' => $this->workerId ? $this->renewal->workers->firstWhere('id', $this->workerId) : null,
+            'payments' => $this->renewal->paymentRequests()->with(PaymentRequest::forList())->get(),
         ]);
     }
 }

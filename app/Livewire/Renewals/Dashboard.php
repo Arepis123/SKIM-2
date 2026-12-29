@@ -9,6 +9,7 @@ use App\Models\PaymentRequest;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalWorker;
 use App\Models\Worker;
+use Closure;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -80,7 +81,9 @@ class Dashboard extends Component
     /**
      * After the approval each worker goes on alone, so a renewal is counted at each stage some of its workers are at.
      *
-     * @return array{due: int, expired: int, in_approval: int, with_jim: int, to_finish: int, to_collect: int, renewed: int}
+     * With JIM once Lanjutan is paid (or it never had to be); before that, submitted and to be paid for.
+     *
+     * @return array{due: int, expired: int, in_approval: int, to_be_paid: int, with_jim: int, to_finish: int, to_collect: int, renewed: int}
      */
     #[Computed]
     public function stats(): array
@@ -89,13 +92,15 @@ class Dashboard extends Component
             ->selectRaw('count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired', [today()->toDateString()])
             ->toBase()->first();
         $stages = $this->stageCounts;
+        $with = fn (Closure $workers): int => PermitRenewal::inProgress()->whereHas('workers', fn (Builder $w) => $w->where($workers))->count();
 
         return [
             'due' => (int) $due->due,
             'expired' => (int) $due->expired,
             'in_approval' => $stages['in_approval'] ?? 0,
-            'with_jim' => $stages['submitted'] ?? 0,
-            'to_finish' => PermitRenewal::inProgress()->whereHas('workers', fn (Builder $w) => $w->whereIn('stage', ['jim_received', 'tp_received', 'contractor_told']))->count(),
+            'to_be_paid' => $with(fn (Builder $w) => $w->where('stage', 'submitted')->where('without_lanjutan', false)),
+            'with_jim' => $with(fn (Builder $w) => $w->where('stage', 'paid')->orWhere(fn (Builder $q) => $q->where('stage', 'submitted')->where('without_lanjutan', true))),
+            'to_finish' => $with(fn (Builder $w) => $w->whereIn('stage', ['jim_received', 'gc_processed', 'tp_received', 'contractor_told'])),
             'to_collect' => $stages['contractor_told'] ?? 0,
             'renewed' => PermitRenewalWorker::where('outcome', 'renewed')->whereDate('jim_received_at', '>=', today()->startOfMonth()->toDateString())->count(),
         ];
@@ -233,7 +238,7 @@ class Dashboard extends Component
         $due = OutsourceRenewal::dueWorkers()
             ->selectRaw('count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired', [today()->toDateString()])
             ->toBase()->first();
-        $payments = PaymentRequest::whereIn('status', PaymentRequest::OPEN_STAGES)
+        $payments = PaymentRequest::where('kind', 'outsource')->whereIn('status', PaymentRequest::OPEN_STAGES)
             ->selectRaw("count(*) as open, sum(case when status = 'approved' then 1 else 0 end) as to_pay, sum(total_amount) as total")
             ->toBase()->first();
 
@@ -269,7 +274,8 @@ class Dashboard extends Component
             'fwcms' => route('outsource-renewals.index', ['stage' => 'approved']),
             'lanjutan' => route('outsource-renewals.index', ['stage' => 'submitted']),
             'epass' => route('outsource-renewals.index', ['stage' => 'paid']),
-            'tp' => route('outsource-renewals.index', ['stage' => 'epass_received']),
+            'green_card' => route('outsource-renewals.index', ['stage' => 'epass_received']),
+            'tp' => route('outsource-renewals.index', ['stage' => 'gc_processed']),
             'eclab' => route('outsource-renewals.index', ['stage' => 'tp_received']),
             'contract' => $edits ? route('outsource-renewals.contracts') : null,
         ];

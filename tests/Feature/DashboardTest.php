@@ -100,10 +100,11 @@ class DashboardTest extends TestCase
         $this->travelTo('2026-12-29 10:00');
         $batch = $this->vdrBatch($this->contractor(), 'handed_over', workers: 4, ptm: 1, daysAgo: 80);
         [, $first, $second, $late] = $batch->workers()->get()->all();
-        $first->update(['plks_printed_at' => '2026-11-20']);
+        // One has their green card too; the other's is still waited for
+        $first->update(['plks_printed_at' => '2026-11-20', 'green_card_received_at' => '2026-12-05']);
         $second->update(['plks_printed_at' => '2026-12-10']);
 
-        $page = Livewire::actingAs($this->management())->test(Dashboard::class)->assertSee('1 open application, 1 worker');
+        $page = Livewire::actingAs($this->management())->test(Dashboard::class)->assertSee('1 open application, 2 workers');
         $this->assertSame(1, $page->instance()->headline['vdr']['value']);
         $this->assertSame(1, collect($page->instance()->movement)->firstWhere('month', '2026-11-01')['vdr']);
 
@@ -117,10 +118,10 @@ class DashboardTest extends TestCase
 
     public function test_a_vdr_batch_is_under_the_stage_its_workers_wait_at(): void
     {
-        // One has their PLKS, one left before theirs was issued, and the third's visa is not printed yet
+        // One has their green card, one left before theirs was issued, and the third's visa is not printed yet
         $batch = $this->vdrBatch($this->contractor(), 'handed_over', workers: 3, ptm: 0, daysAgo: 30);
         $batch->workers()->get()->last()->update(['entry_date' => today()->subDays(9), 'handed_over_at' => today()->subDays(8), 'no_plks_at' => today(), 'no_plks_reason' => 'Went home.']);
-        $batch->workers()->first()->update(['cv_printed_at' => today()->subDays(20), 'entry_date' => today()->subDays(9), 'handed_over_at' => today()->subDays(8), 'plks_printed_at' => today()]);
+        $batch->workers()->first()->update(['cv_printed_at' => today()->subDays(20), 'entry_date' => today()->subDays(9), 'handed_over_at' => today()->subDays(8), 'plks_printed_at' => today(), 'green_card_received_at' => today()]);
 
         $vdr = Livewire::actingAs($this->management())->test(Dashboard::class)->instance()->pipelines['vdr'];
         $this->assertSame([1, 1], [$vdr['open'], $vdr['open_workers']]);

@@ -187,20 +187,6 @@ class VdrWorkorder extends Model
         };
     }
 
-    /** Why $count more workers can't be applied for, or null. */
-    public function takeProblem(int $count): ?string
-    {
-        if ($problem = $this->quotaProblem()) {
-            return $problem;
-        }
-
-        $left = $this->quotaLeft();
-
-        return $count > $left
-            ? 'Only '.$left.' '.str('place')->plural($left).' left in the quota, and '.$count.' '.str('worker')->plural($count).' selected.'
-            : null;
-    }
-
     /**
      * Places left after each batch, in registration order (uses withCount('workers') on the batches).
      *

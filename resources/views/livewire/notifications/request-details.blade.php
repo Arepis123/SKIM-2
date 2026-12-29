@@ -19,7 +19,8 @@
     $renewing = $request->subject_type === 'outsource_renewal' ? $subject->workers->reject(fn ($worker) => $worker->outcome === 'com') : null;
     $workerCount = match ($request->subject_type) {
         'special_pass' => $subject->passes->count(),
-        'local_transfer', 'vdr_batch', 'permit_renewal', 'payment_request' => $subject->workers->count(),
+        'local_transfer', 'vdr_batch', 'permit_renewal' => $subject->workers->count(),
+        'payment_request' => $subject->lines->count(),
         'outsource_renewal' => $renewing->count(),
         default => 0,
     };
@@ -102,9 +103,16 @@
 
                 @case('payment_request')
                     <x-request-fact label="Amount" :value="$subject->amountLabel()" />
-                    <x-request-fact label="For" :value="$subject->purposeLabel()" />
+                    <x-request-fact label="For" :value="$subject->purposeLabel().', '.$subject->kindLabel()" />
                     <x-request-fact label="Workers" :value="$workers($workerCount).' · '.$subject->amountDetail()" />
-                    <x-request-fact label="Outsource renewal" :value="$subject->renewal->workorder_no.' · '.$subject->renewal->nationality" />
+                    <x-request-fact label="Contractor" :value="$subject->contractorName() ?? 'More than one'" />
+                    @if ($paidWith = $subject->paidByContractorLabel())
+                        <x-request-fact label="Paid by the contractor with" :value="$paidWith" wide />
+                    @elseif ($subject->isPlks())
+                        <x-request-fact :label="$subject->renewals()->count() === 1 ? 'PLKS renewal' : 'PLKS renewals'" :value="$subject->renewals()->pluck('workorder_no')->join(', ')" wide />
+                    @else
+                        <x-request-fact label="Outsource renewal" :value="$subject->renewal->workorder_no.' · '.$subject->renewal->nationality" />
+                    @endif
                     @break
             @endswitch
             @if ($before)
@@ -123,12 +131,14 @@
             [$about, $rows] = match ($request->subject_type) {
                 'special_pass' => ['Nationality', $subject->passes->map(fn ($pass) => [$pass->id, $pass->worker_name, $pass->nationality, null])],
                 'local_transfer' => ['Nationality', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, $worker->nationality, null])],
-                'vdr_batch' => ['Biodata', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, $worker->biodataTypeLabel(), null])],
+                'vdr_batch' => ['Biodata type', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, $worker->biodataTypeLabel(), null])],
                 'permit_renewal' => ['New permit date', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, $worker->new_permit_expires_at?->format('d M Y'), null])],
                 'outsource_renewal' => ['FOMEMA', $renewing->map(fn ($worker) => [$worker->id, $worker->name, $worker->fomemaLabel(), $worker->fomemaColor()])],
-                'payment_request' => $subject->amount_per_worker === null
-                    ? ['Amount', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, 'RM '.number_format((float) $worker->pivot->amount, 2), null])]
-                    : ['Contractor', $subject->workers->map(fn ($worker) => [$worker->id, $worker->name, $worker->contractor?->name, null])],
+                'payment_request' => match (true) {
+                    $subject->amount_per_worker === null => ['Amount', $subject->lines->map(fn ($line) => [$line->id, $line->name, 'RM '.number_format((float) $line->amount, 2), null])],
+                    $subject->purpose === 'green_card' => ['Proforma invoice', $subject->lines->map(fn ($line) => [$line->id, $line->name, $line->proformaInvoice(), null])],
+                    default => ['Contractor', $subject->lines->map(fn ($line) => [$line->id, $line->name, $line->contractorName(), null])],
+                },
             };
         @endphp
         <flux:accordion.item :heading="'Workers ('.$workerCount.')'">

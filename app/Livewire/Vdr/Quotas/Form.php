@@ -4,9 +4,9 @@ namespace App\Livewire\Vdr\Quotas;
 
 use App\Livewire\Concerns\SearchesContractors;
 use App\Models\Contractor;
-use App\Models\VdrBiodata;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
+use App\Support\VdrBiodata;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;

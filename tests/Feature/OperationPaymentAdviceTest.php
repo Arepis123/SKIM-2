@@ -17,7 +17,6 @@ use App\Models\Receipt;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
-use App\Models\VdrBiodata;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -82,10 +81,9 @@ class OperationPaymentAdviceTest extends TestCase
             'batch_no' => VdrBatch::nextBatchNo(), 'status' => 'draft', 'country' => $country, 'branch' => 'KL', 'submitted_at' => today(),
             'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Salleh', 'sender_phone' => '+60123456789',
         ]);
-        $batch->addWorkers(array_map(fn (int $i): VdrBiodata => VdrBiodata::create([
-            'reference_no' => "BIO-{$country}-{$i}", 'type' => 'clab', 'name' => "Worker {$i}", 'passport_no' => "{$country}{$i}", 'nationality' => $country,
-            'recruiter_id' => Recruiter::named('Cahaya Karya', $country)->id, 'received_at' => today()->subWeek(),
-        ]), range(1, $workers)));
+        $batch->workers()->createMany(array_map(fn (int $i): array => [
+            'biodata_type' => 'clab', 'name' => "Worker {$i}", 'passport_no' => "{$country}{$i}", 'nationality' => $country, 'recruiter_id' => Recruiter::named('Cahaya Karya', $country)->id,
+        ], range(1, $workers)));
 
         return $batch->refresh();
     }

@@ -116,7 +116,7 @@ class MenuAlerts
                 'label' => self::count($toPay, 'payment').' to pay',
                 'title' => 'Approved, to pay and mark as paid',
                 'color' => 'amber',
-                'url' => route('outsource-renewals.index', ['waiting' => 1]),
+                'url' => route('payment-requests.index', ['status' => 'approved']),
             ] : null,
             $notBack ? [
                 'label' => self::count($notBack, 'worker').' not back from leave',

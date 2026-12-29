@@ -21,18 +21,22 @@ class Setting extends Model
      */
     public const TWO_STEP_SIGN_IN = 'sign_in.two_step';
 
-    /** A FOMEMA checkup, in RM a worker, on an outsource renewal's payment request (PaymentRequest): Configuration > Renewal > FOMEMA Fees. */
+    /** A FOMEMA checkup, in RM a worker, on a payment request (PaymentRequest): Configuration > Renewal > FOMEMA Fees. */
     public const FOMEMA_CHECKUP_FEE = 'fomema.checkup_fee';
 
     /** FOMEMA's convenience fee, in RM, once on each checkup payment request: Configuration > Renewal > FOMEMA Fees. */
     public const FOMEMA_CONVENIENCE_FEE = 'fomema.convenience_fee';
 
-    /** @var array<string, mixed> FOMEMA's fees as the user gave them, 23 Dec 2026 */
+    /** A green card renewal, in RM a worker, paid to CIDB on a payment request (PaymentRequest): Configuration > Renewal > Green Card Fee. */
+    public const GREEN_CARD_FEE = 'green_card.fee';
+
+    /** @var array<string, mixed> FOMEMA's fees as the user gave them, 23 Dec 2026, and the green card's, 29 Dec 2026 */
     public const DEFAULTS = [
         self::SIGN_IN_BACKDROP => true,
         self::TWO_STEP_SIGN_IN => false,
         self::FOMEMA_CHECKUP_FEE => 223.56,
         self::FOMEMA_CONVENIENCE_FEE => 3.00,
+        self::GREEN_CARD_FEE => 35.00,
     ];
 
     protected $guarded = [];

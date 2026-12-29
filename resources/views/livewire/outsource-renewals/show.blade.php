@@ -1,4 +1,4 @@
-{{-- Renewal > Outsource renewal > Renewal details: the workers with FOMEMA and where each stands, the payment requests,
+{{-- Renewal > Outsource renewal > Renewal details: the workers with FOMEMA and where each stands, its payment requests,
      the tracking log, the approval and the renewal's details. --}}
 <div class="list-page">
     @php
@@ -27,7 +27,6 @@
         $canFomema = $editsRenewals && $renewal->isOpen() && $workers->contains->isBeforeFwcms();
         $fomemaToCome = $workers->filter(fn ($w) => $w->isBeforeFwcms() && ! in_array($w->fomema_status, ['suitable', 'unfit'], true));
         $unfit = $workers->filter->canBeSentHome();
-        $payments = $renewal->paymentRequests;
         $canRequestPayment = $editsRenewals && $renewal->isOpen();
         $permitsEnd = $going->min('permit_expires_at');
         $hasActions = $editsRenewals && $renewal->isOpen();
@@ -72,10 +71,8 @@
                 @else
                     <flux:button variant="primary" wire:click="startProcess">Mark as processed</flux:button>
                 @endif
-            @elseif ($editsRenewals && $first && isset($first['page']))
-                <flux:button variant="primary" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
             @elseif ($editsRenewals && $first)
-                <flux:button variant="primary" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+                <x-renewal-step-action :step="$first" :$renewal variant="primary" />
             @elseif ($canCloseOff)
                 <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
             @elseif ($canMarkDone)
@@ -89,7 +86,7 @@
                         <flux:menu.item icon="stethoscope" :href="route('outsource-renewals.fomema', $renewal)" wire:navigate>Record FOMEMA</flux:menu.item>
                     @endif
                     @if ($canRequestPayment)
-                        <flux:menu.item icon="banknote" :href="route('outsource-renewals.payment', ['renewal' => $renewal, 'for' => 'fomema'])" wire:navigate>Request FOMEMA payment</flux:menu.item>
+                        <flux:menu.item icon="banknote" :href="$renewal->paymentPage('fomema')" wire:navigate>Request FOMEMA payment</flux:menu.item>
                     @endif
                     @if ($canFomema || $canRequestPayment)
                         <flux:menu.separator />
@@ -176,11 +173,7 @@
                             </flux:callout.text>
                             @if ($editsRenewals && $step['stage'] !== $first['stage'])
                                 <x-slot name="actions">
-                                    @if (isset($step['page']))
-                                        <flux:button size="sm" :href="route($step['page'], $renewal)" wire:navigate>{{ $step['action'] }}</flux:button>
-                                    @else
-                                        <flux:button size="sm" wire:click="startProgress('{{ $step['stage'] }}')">{{ $step['action'] }}</flux:button>
-                                    @endif
+                                    <x-renewal-step-action :$step :$renewal size="sm" />
                                 </x-slot>
                             @endif
                         </flux:callout>
@@ -211,7 +204,7 @@
                                         <p>{{ $worker->name }}: {{ $since($worker) }}{{ $overdue($worker) ? ', over '.$holdDays.' days' : '' }}.</p>
                                     @endforeach
                                 @endif
-                                <p>Submit them on FWCMS once it is cleared, or leave them out on the Workers tab.</p>
+                                <p>Submit them to FWCMS/JIM once it is cleared, or leave them out on the Workers tab.</p>
                             </x-info>
                         </flux:callout.text>
                     </flux:callout>
@@ -249,7 +242,7 @@
                         @endif
                         <x-info about="FOMEMA">
                             <p>CLAB does the FOMEMA medical. Register the workers on the FOMEMA portal, then key in each result here.</p>
-                            <p>Only a worker found suitable can be submitted on FWCMS.</p>
+                            <p>Only a worker found suitable can be submitted to FWCMS/JIM.</p>
                             <p>Unfit, or unfit after an appeal, the worker goes home (COM), processed in e-CLAB.</p>
                         </x-info>
                     </flux:callout.text>
@@ -298,114 +291,10 @@
             @include('livewire.renewals.partials.runaway-card')
         </flux:tab.panel>
 
-        {{-- Payment requests: FOMEMA and Lanjutan, at most RM 50,000 each --}}
+        {{-- Its payment requests, only listed: they are made, paid and cancelled in Renewal > Payment Requests --}}
         <flux:tab.panel name="payments" class="tab-panel">
-            <flux:card size="sm" class="table-card">
-                <div class="card-header">
-                    <div>
-                        <flux:heading>Payment requests</flux:heading>
-                        <div class="card-header-text">
-                            <flux:text inline>At most RM {{ number_format(\App\Models\PaymentRequest::LIMIT) }} each: SKIM splits the workers over as many as it takes.</flux:text>
-                            <x-info about="payment requests">
-                                <p>FOMEMA checkup: RM {{ number_format(\App\Models\PaymentRequest::setAmount('fomema'), 2) }} a worker, with a RM {{ number_format(\App\Models\PaymentRequest::requestFee('fomema'), 2) }} convenience fee on each request, as Super Admin set them in Configuration. FOMEMA appeal: each worker's own amount.</p>
-                                <p>A request goes for approval as soon as it is made, and its approvers decide it in their notifications. One returned for correction can be sent again, or cancelled. Once one is rejected or cancelled, its workers can go on another request.</p>
-                                <p>Once approved, Finance pay it, and it is marked as paid here. A paid Lanjutan moves its workers on to the ePass.</p>
-                            </x-info>
-                        </div>
-                    </div>
-                    @if ($canRequestPayment)
-                        <div class="flex gap-2">
-                            <flux:button size="sm" :href="route('outsource-renewals.payment', ['renewal' => $renewal, 'for' => 'fomema'])" wire:navigate>FOMEMA</flux:button>
-                            <flux:button size="sm" :href="route('outsource-renewals.payment', ['renewal' => $renewal, 'for' => 'lanjutan'])" wire:navigate>Lanjutan</flux:button>
-                        </div>
-                    @endif
-                </div>
-
-                <flux:table bleed container:class="directors-table" class="table-compact">
-                    <flux:table.columns>
-                        <flux:table.column>Reference no.</flux:table.column>
-                        <flux:table.column>For</flux:table.column>
-                        <flux:table.column>Workers</flux:table.column>
-                        <flux:table.column align="end">Amount</flux:table.column>
-                        <flux:table.column>Status</flux:table.column>
-                        <flux:table.column>Requested</flux:table.column>
-                        <flux:table.column sticky class="sticky-col"><span class="sr-only">Actions</span></flux:table.column>
-                    </flux:table.columns>
-
-                    <flux:table.rows>
-                        @forelse ($payments as $request)
-                            {{-- Waiting for this user's decision, as its approver or their stand-in: made in Notifications --}}
-                            @php $toDecide = $request->isInApproval() && $request->approvalRequest?->canBeDecidedBy(auth()->user()); @endphp
-                            <flux:table.row :key="'pr-'.$request->id" class="hover-row">
-                                <flux:table.cell variant="strong">{{ $request->reference_no }}</flux:table.cell>
-                                <flux:table.cell>
-                                    {{ $request->purposeLabel() }}
-                                    @if ($contractorName = $request->contractorName())
-                                        <flux:text size="sm">{{ $contractorName }}</flux:text>
-                                    @endif
-                                </flux:table.cell>
-                                <flux:table.cell class="cell-wrap">
-                                    {{ $request->workers_count }}:
-                                    {{ $request->workers->take(2)->pluck('name')->join(', ') }}{{ $request->workers->count() > 2 ? ' and '.($request->workers->count() - 2).' more' : '' }}
-                                    @if ($request->workers->count() > 2 || $request->amount_per_worker === null)
-                                        <x-info about="the workers on {{ $request->reference_no }}">
-                                            @foreach ($request->workers as $worker)
-                                                <p>{{ $worker->name }} · {{ $worker->passport_no }}{{ $request->amount_per_worker === null ? ' · RM '.number_format((float) $worker->pivot->amount, 2) : '' }}</p>
-                                            @endforeach
-                                        </x-info>
-                                    @endif
-                                </flux:table.cell>
-                                <flux:table.cell align="end" class="tabular">
-                                    {{ $request->amountLabel() }}
-                                    <flux:text size="sm">{{ $request->amountDetail() }}</flux:text>
-                                </flux:table.cell>
-                                <flux:table.cell class="cell-wrap">
-                                    <flux:badge size="sm" :color="$request->stageColor()">{{ $request->stageLabel() }}</flux:badge>
-                                    @if ($request->status === 'paid')
-                                        <flux:text size="sm">{{ $request->paid_at->format('d M Y') }}{{ $request->payment_ref ? ' · '.$request->payment_ref : '' }}</flux:text>
-                                    @elseif ($request->status === 'cancelled')
-                                        <flux:text size="sm">{{ $request->cancel_reason }}</flux:text>
-                                    @elseif ($request->approvalRequest && ($request->status === 'rejected' || ($request->isDraft() && $request->approvalRequest->status === 'returned')))
-                                        <flux:text size="sm">{{ $request->approvalRequest->deciderLabel() }}: {{ $request->approvalRequest->decision_note }}</flux:text>
-                                    @endif
-                                </flux:table.cell>
-                                <flux:table.cell>
-                                    {{ $request->requested_by }}
-                                    <flux:text size="sm">{{ $request->created_at->format('d M Y') }}</flux:text>
-                                </flux:table.cell>
-                                <flux:table.cell sticky align="end" class="sticky-col">
-                                    <div class="flex justify-end gap-1">
-                                        @if ($toDecide)
-                                            <flux:button size="sm" inset="top bottom" :href="route('notifications', ['request' => $request->approvalRequest->id])" wire:navigate>Open the request</flux:button>
-                                        @elseif ($request->canMarkPaid(auth()->user()))
-                                            <flux:button size="sm" variant="primary" inset="top bottom" wire:click="startPaid({{ $request->id }})">Mark as paid</flux:button>
-                                        @elseif ($request->isDraft() && $editsRenewals && $renewal->paymentsGoOn())
-                                            <flux:button size="sm" inset="top bottom" wire:click="resendPayment({{ $request->id }})">Send again</flux:button>
-                                        @endif
-                                        @if ($request->canCancel(auth()->user()))
-                                            <flux:dropdown position="bottom" align="end">
-                                                <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="More for {{ $request->reference_no }}" />
-                                                <flux:menu>
-                                                    <flux:menu.item icon="circle-x" variant="danger" wire:click="startCancelPayment({{ $request->id }})">Cancel request</flux:menu.item>
-                                                </flux:menu>
-                                            </flux:dropdown>
-                                        @endif
-                                    </div>
-                                </flux:table.cell>
-                            </flux:table.row>
-                        @empty
-                            <flux:table.row>
-                                <flux:table.cell colspan="7">
-                                    <div class="table-empty">
-                                        <flux:heading>No payment requests yet</flux:heading>
-                                        <flux:text>Request the FOMEMA payment once the workers are registered on FOMEMA, and the Lanjutan once they are submitted on FWCMS.</flux:text>
-                                    </div>
-                                </flux:table.cell>
-                            </flux:table.row>
-                        @endforelse
-                    </flux:table.rows>
-                </flux:table>
-            </flux:card>
+            @include('livewire.payment-requests.partials.renewal-list', ['requestFor' => $canRequestPayment ? $renewal->nextPayment() ?? 'fomema' : null,
+                'none' => 'Request the FOMEMA payment once the workers are registered on FOMEMA, the Lanjutan once they are submitted to FWCMS/JIM, and the green card once it is processed.'])
         </flux:tab.panel>
 
         {{-- The documents uploaded to the renewal, each for it only or for some of its workers too --}}
@@ -425,10 +314,11 @@
                 $toFwcms = $workers->whereNotIn('outcome', ['com', 'not_submitted']);
                 $renewed = $workers->whereNotIn('outcome', ['com', 'not_submitted', 'not_renewed']);
                 $after = [
-                    ['label' => 'Submitted on FWCMS', 'for' => $toFwcms, 'on' => 'fwcms_submitted_at', 'by' => 'fwcms_submitted_by', 'stage' => 'approved'],
+                    ['label' => 'Submitted to FWCMS/JIM', 'for' => $toFwcms, 'on' => 'fwcms_submitted_at', 'by' => 'fwcms_submitted_by', 'stage' => 'approved'],
                     ['label' => 'Lanjutan paid', 'for' => $toFwcms, 'on' => 'paid_at', 'by' => null, 'stage' => 'submitted'],
                     ['label' => 'ePass result', 'for' => $toFwcms, 'on' => 'epass_received_at', 'by' => 'epass_received_by', 'stage' => 'paid'],
-                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'epass_received'],
+                    ['label' => 'Processed GC/TP', 'for' => $renewed->reject->without_gc, 'on' => 'gc_processed_at', 'by' => 'gc_processed_by', 'stage' => 'epass_received'],
+                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'gc_paid'],
                     ['label' => 'ePass and TP to the contractor (e-CLAB) or CLAB', 'for' => $renewed, 'on' => 'completed_at', 'by' => 'completed_by', 'stage' => 'tp_received'],
                 ];
                 // A worker kept by CLAB needs no new contract
@@ -451,7 +341,7 @@
                             $row['for']->isEmpty() && $afterApproval => ['Not needed', 'zinc'],
                             $done->isNotEmpty() && $done->count() === $row['for']->count() => ['Done', 'green'],
                             $done->isNotEmpty() => [$done->count().' of '.$row['for']->count().' done', 'sky'],
-                            $row['next'] ?? $row['for']->contains('stage', $row['stage']) => ['Next', 'sky'],
+                            $row['next'] ?? $row['for']->contains(fn ($w) => $w->nextStep() === $row['stage']) => ['Next', 'sky'],
                             default => ['Not yet', 'zinc'],
                         },
                         'by' => $doneBy ? ($done->map($doneBy)->filter()->unique()->join(', ') ?: null) : null,
@@ -584,7 +474,7 @@
                         <flux:text class="card-header-text">They can be in another renewal.</flux:text>
                     @else
                         <flux:heading size="lg">Leave {{ $editing->name }} out of renewal {{ $renewal->workorder_no }}?</flux:heading>
-                        <flux:text class="card-header-text">They won't be submitted on FWCMS, so their permit is not renewed here.</flux:text>
+                        <flux:text class="card-header-text">They won't be submitted to FWCMS/JIM, so their permit is not renewed here.</flux:text>
                     @endif
                 </div>
 
@@ -633,48 +523,8 @@
         @endif
     </flux:modal>
 
-    <flux:modal name="outsource-paid" class="save-view-modal">
-        @if ($payment && $payment->canMarkPaid(auth()->user()))
-            <form wire:submit="markPaid" class="modal-form">
-                <div>
-                    <flux:heading size="lg">{{ $payment->reference_no }} paid?</flux:heading>
-                    <flux:text class="card-header-text">{{ $payment->summaryLine() }}</flux:text>
-                </div>
-
-                <flux:date-picker wire:model="actionDate" label="Payment date" :max="today()->toDateString()" />
-                <flux:input wire:model="actionNote" label="Payment ref. no." badge="Optional" placeholder="e.g. the FPX ref." />
-
-                <div class="modal-actions">
-                    <flux:modal.close>
-                        <flux:button variant="filled">Cancel</flux:button>
-                    </flux:modal.close>
-                    <flux:button type="submit" variant="primary">Mark as paid</flux:button>
-                </div>
-            </form>
-        @endif
-    </flux:modal>
-
-    <flux:modal name="outsource-cancel-payment" class="save-view-modal">
-        @if ($payment && $payment->canCancel(auth()->user()))
-            <form wire:submit="cancelPayment" class="modal-form">
-                <div>
-                    <flux:heading size="lg">Cancel {{ $payment->reference_no }}?</flux:heading>
-                    <flux:text class="card-header-text">Its workers can go on another request.</flux:text>
-                </div>
-
-                <flux:textarea wire:model="actionReason" label="Reason" rows="2" />
-
-                <div class="modal-actions">
-                    <flux:modal.close>
-                        <flux:button variant="filled">Keep it</flux:button>
-                    </flux:modal.close>
-                    <flux:button type="submit" variant="danger">Cancel request</flux:button>
-                </div>
-            </form>
-        @endif
-    </flux:modal>
-
     @include('livewire.outsource-renewals.partials.progress-modals')
+    @include('livewire.renewals.partials.green-card-modal')
     @include('livewire.renewals.partials.runaway-answers-modal')
     <x-close-off-modal :record="$renewal" what="renewal" />
     <x-done-modals :record="$renewal" what="renewal" locks="no more changes or tracking log notes" placeholder="e.g. Missing note added to the tracking log." />

@@ -1,8 +1,8 @@
-{{-- Outsource renewal, Record FOMEMA and Request payment (PicksWorkersByContractor): the workers a card a contractor,
-     each with its own tick-all, as staff often do one contractor's workers at a time (the user, 23 Dec 2026).
+{{-- Record FOMEMA and a new payment request (PicksWorkersByContractor): the renewal workers a card a contractor, each with
+     its own tick-all, as staff often do one contractor's workers at a time (the user, 23 Dec 2026).
      $groups: byContractor(); $scope: what the cards are for, so they start afresh when it changes; $live: each tick sent
-     at once, for a page that follows the workers ticked; $amounts (an appeal): an amount box for each worker ticked
-     ($tickedIds), at appealAmounts.{ID}. --}}
+     at once, for a page that follows the workers ticked; $table: the view of one card, contractor-table unless given. --}}
+@php $table ??= 'livewire.outsource-renewals.partials.contractor-table'; @endphp
 <div class="contractor-cards">
     <div>
         <flux:heading>Workers</flux:heading>
@@ -16,11 +16,11 @@
         <flux:card size="sm" class="table-card" wire:key="ticks-{{ $scope }}-{{ $key }}">
             @if ($live ?? false)
                 <flux:checkbox.group wire:model.live="ticks.{{ $key }}">
-                    @include('livewire.outsource-renewals.partials.contractor-table')
+                    @include($table)
                 </flux:checkbox.group>
             @else
                 <flux:checkbox.group wire:model="ticks.{{ $key }}">
-                    @include('livewire.outsource-renewals.partials.contractor-table')
+                    @include($table)
                 </flux:checkbox.group>
             @endif
         </flux:card>

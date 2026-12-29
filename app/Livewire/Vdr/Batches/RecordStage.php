@@ -17,10 +17,10 @@ use Livewire\Component;
 
 /**
  * VDR > Batch > a stage with an entry for every worker (/vdr/batches/{batch}/record/{stage}): submitting to FWCMS
- * under a CLAB quota with each worker's FWCMS reference, the Calling Visa with each worker's CV receipt, or each
- * handed-over worker's work permit (PLKS). Workers may share an FWCMS reference or a CV receipt, which copyDown() fills
- * in; a permit no. is one worker's own. Calling Visas and PLKS are printed worker by worker: those left blank are
- * not printed yet, and are listed here again next time. The batch's other stages are recorded on its page
+ * under a CLAB quota with each worker's FWCMS reference, the Calling Visa with each worker's CV receipt, or the work
+ * permit (PLKS) of each worker submitted to JIM. Workers may share an FWCMS reference or a CV receipt, which copyDown() fills
+ * in; a permit no. is one worker's own. Calling Visas and PLKS come worker by worker: those left blank are
+ * not here yet, and are listed here again next time. The batch's other stages are recorded on its page
  * (VdrBatch::NEXT_ACTIONS). Opened once no worker waits for the stage, it goes back to the batch page.
  */
 class RecordStage extends Component
@@ -39,7 +39,7 @@ class RecordStage extends Component
         ],
         'plks' => [
             'title' => 'Record PLKS', 'button' => 'Record PLKS', 'icon' => 'id-card',
-            'heading' => 'Work permits (PLKS)', 'date' => 'Issue date', 'entry' => 'Permit no.', 'placeholder' => 'e.g. EP900516228180525F09',
+            'heading' => 'Work permits (PLKS)', 'date' => 'Received from JIM on', 'entry' => 'Permit no.', 'placeholder' => 'e.g. EP900516228180525F09',
         ],
     ];
 
@@ -48,7 +48,7 @@ class RecordStage extends Component
     #[Locked]
     public string $stage = '';
 
-    /** When it happened, for every entry filled in: submitted, Calling Visas printed, or PLKS issued. */
+    /** When it happened, for every entry filled in: submitted, Calling Visas printed, or PLKS received from JIM. */
     public string $actionDate = '';
 
     /** @var array<int, string> per batch worker ID: their FWCMS reference, CV receipt or permit no. */
@@ -92,7 +92,7 @@ class RecordStage extends Component
         }
     }
 
-    /** When each permit expires, unless it is filled in: what Labour has, or a year from today. Workers handed over meanwhile are waiting too. */
+    /** When each permit expires, unless it is filled in: what Labour has, or a year from today. Workers submitted to JIM meanwhile are waiting too. */
     private function fillInPermitExpiry(): void
     {
         foreach ($this->stage === 'plks' ? $this->workers : [] as $worker) {
@@ -109,7 +109,7 @@ class RecordStage extends Component
         return self::STAGES[$this->stage];
     }
 
-    /** The workers waiting for the stage: all of the batch's for FWCMS, then those whose CV or PLKS is not printed yet. */
+    /** The workers waiting for the stage: all of the batch's for FWCMS, then those whose CV is not printed or whose PLKS is not received yet. */
     #[Computed]
     public function workers(): Collection
     {
@@ -237,18 +237,20 @@ class RecordStage extends Component
     private function recordPermits()
     {
         $permits = $this->filled();
+        $submittedAt = $this->workers->whereIn('id', array_keys($permits))->max('jim_submitted_at');
         $latestPermit = Worker::latestPermitExpiry(null, strtotime($this->actionDate) ? Carbon::parse($this->actionDate) : null);
         $this->validate([
             ...$this->entryRules(),
             'permitExpiry' => ['required', 'array', ...($permits ? ['required_array_keys:'.implode(',', array_keys($permits))] : [])],
             // Only of those with a permit: the others are left for later
             ...array_fill_keys(array_map(fn (int $id) => "permitExpiry.{$id}", array_keys($permits)), ['required', 'date', 'after:actionDate', 'before_or_equal:'.$latestPermit->toDateString()]),
-            'actionDate' => $this->dateRules($this->batch->handed_over_at),
+            'actionDate' => $this->dateRules($submittedAt),
         ], [
             'entries.*.regex' => Worker::PERMIT_NO_MESSAGE,
             'entries.*.unique' => 'Another worker has this permit no.',
+            'actionDate.after_or_equal' => "It can't be before they were submitted to JIM ({$submittedAt?->format('d M Y')}).",
             'permitExpiry.*.before_or_equal' => 'A work permit lasts a year: at most '.$latestPermit->format('d M Y').'.',
-        ], ['actionDate' => 'issue date', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
+        ], ['actionDate' => 'date received', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
 
         $this->batch->recordPermits(auth()->user(), collect($permits)->map(fn (string $permitNo, int $id) => [
             'permit_no' => $permitNo, 'expires_at' => $this->permitExpiry[$id],
@@ -256,9 +258,8 @@ class RecordStage extends Component
         $left = $this->batch->plksWaiting()->count();
 
         return $this->backToBatch(match (true) {
-            $left > 0 => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} {$left} not issued yet: record ".($left === 1 ? 'it' : 'them').' once issued.',
-            $this->batch->hasEnded() => "PLKS recorded.{$this->leftOut()} Batch {$this->batch->batch_no} is complete.",
-            default => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} The batch stays open for its other workers.",
+            $left > 0 => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} {$left} not received yet: record ".($left === 1 ? 'it' : 'them').' once received.',
+            default => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} Next: record their green cards.",
         });
     }
 

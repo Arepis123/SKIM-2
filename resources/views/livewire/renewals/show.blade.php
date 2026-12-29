@@ -26,7 +26,7 @@
         $afterApproval = $renewal->isAfterApproval();
         // Approved and nothing recorded since: the approval is still the news
         $untouched = $renewal->status === 'approved' && $workers->every(fn ($worker) => $worker->stage === 'approved' && ! $worker->hold_reason && ! $worker->outcome);
-        // Who is to submit to JIM, and may be left out instead
+        // Who is to submit to FWCMS/JIM, and may be left out instead
         $canLeaveOut = $editsRenewals && $renewal->isAfterApproval() && $workers->contains('stage', 'approved');
         // " · Aung Min and Kyaw Zin", " · 5 workers", or nothing when it is every worker
         $whom = fn ($some) => $some->count() === $workers->count() ? '' : ' · '.($some->count() <= 3 ? $some->pluck('name')->join(', ', ' and ') : $some->count().' workers');
@@ -88,10 +88,8 @@
                 @else
                     <flux:button variant="primary" wire:click="startProcess">Mark as processed</flux:button>
                 @endif
-            @elseif ($editsRenewals && $first && isset($first['page']))
-                <flux:button variant="primary" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
             @elseif ($editsRenewals && $first)
-                <flux:button variant="primary" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+                <x-renewal-step-action :step="$first" :$renewal variant="primary" />
             @elseif ($canCloseOff)
                 <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
             @elseif ($canMarkDone)
@@ -125,7 +123,7 @@
         </x-stat>
 
         @php
-            $withJim = $workers->where('stage', 'submitted')->count();
+            $withJim = $workers->whereIn('stage', ['submitted', 'paid'])->count();
             $lastResult = $workers->max('jim_received_at');
         @endphp
         <x-stat label="Renewed" icon="id-card" color="amber" :value="$hasResult ? $workers->where('outcome', 'renewed')->count().' of '.$workers->count() : '—'">
@@ -162,11 +160,7 @@
                             </flux:callout.text>
                             @if ($editsRenewals && $step['stage'] !== $first['stage'])
                                 <x-slot name="actions">
-                                    @if (isset($step['page']))
-                                        <flux:button size="sm" :href="route($step['page'], $renewal)" wire:navigate>{{ $step['action'] }}</flux:button>
-                                    @else
-                                        <flux:button size="sm" wire:click="startProgress('{{ $step['stage'] }}')">{{ $step['action'] }}</flux:button>
-                                    @endif
+                                    <x-renewal-step-action :$step :$renewal size="sm" />
                                 </x-slot>
                             @endif
                         </flux:callout>
@@ -195,12 +189,12 @@
                                     @endforeach
                                 @endif
                                 <p>Follow a hold up with Immigration once it is over {{ $holdDays }} days.</p>
-                                <p>Submit to JIM once Immigration let them through, or leave them out on the Workers tab.</p>
+                                <p>Submit to FWCMS/JIM once Immigration let them through, or leave them out on the Workers tab.</p>
                             </x-info>
                         </flux:callout.text>
                         @if ($editsRenewals && $first['stage'] !== 'approved')
                             <x-slot name="actions">
-                                <flux:button size="sm" wire:click="startProgress('approved')">Submit to JIM</flux:button>
+                                <flux:button size="sm" wire:click="startProgress('approved')">Submit to FWCMS/JIM</flux:button>
                             </x-slot>
                         @endif
                     </flux:callout>
@@ -254,6 +248,12 @@
         <flux:tabs wire:model.live="tab" scrollable>
             <flux:tab name="details">Details</flux:tab>
             <flux:tab name="workers">Workers</flux:tab>
+            <flux:tab name="payments">
+                Payment Requests
+                @if ($openPayments = $payments->filter->isOpen()->count())
+                    <flux:badge size="sm" color="amber" class="tab-count">{{ $openPayments }}</flux:badge>
+                @endif
+            </flux:tab>
             <flux:tab name="log">
                 Tracking Log
                 @if ($open = $renewal->logs->filter->isOpen()->count())
@@ -274,6 +274,12 @@
             @include('livewire.renewals.partials.workers-table')
 
             @include('livewire.renewals.partials.runaway-card')
+        </flux:tab.panel>
+
+        {{-- What CLAB pays out for its workers, only listed: made, paid and cancelled in Renewal > Payment Requests --}}
+        <flux:tab.panel name="payments" class="tab-panel">
+            @include('livewire.payment-requests.partials.renewal-list', ['requestFor' => $editsRenewals ? $renewal->nextPayment() : null,
+                'none' => 'The FOMEMA payment is requested before the renewal, the Lanjutan once the workers are submitted to FWCMS/JIM, and the green card once it is processed.'])
         </flux:tab.panel>
 
         {{-- Required documents (picking the date received ticks one off; none from e-CLAB) and the payment, as on the legacy renewal
@@ -418,11 +424,15 @@
                 $renewed = $workers->whereNotIn('outcome', ['not_renewed', 'not_submitted']);
                 $notes = fn ($some, $note) => $some->map($note)->filter()->unique()->join('; ') ?: null;
                 $after = [
-                    ['label' => 'Submitted to JIM', 'for' => $toJim, 'on' => 'jim_submitted_at', 'by' => 'jim_submitted_by', 'stage' => 'approved',
+                    ['label' => 'Submitted to FWCMS/JIM', 'for' => $toJim, 'on' => 'jim_submitted_at', 'by' => 'jim_submitted_by', 'stage' => 'approved',
                         'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_submission_note)],
-                    ['label' => 'Received from JIM', 'for' => $toJim, 'on' => 'jim_received_at', 'by' => 'jim_received_by', 'stage' => 'submitted',
+                    ['label' => 'Lanjutan paid', 'for' => $toJim->reject->without_lanjutan, 'on' => 'paid_at', 'by' => null, 'stage' => 'submitted',
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->paymentFor('lanjutan')?->reference_no)],
+                    ['label' => 'Received from JIM', 'for' => $toJim, 'on' => 'jim_received_at', 'by' => 'jim_received_by', 'stage' => 'paid',
                         'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_ref_no ? 'Ref. no. '.$w->jim_ref_no : null)],
-                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'jim_received',
+                    ['label' => 'Processed GC/TP', 'for' => $renewed->reject->without_gc, 'on' => 'gc_processed_at', 'by' => 'gc_processed_by', 'stage' => 'jim_received',
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->proforma_invoice)],
+                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'gc_paid',
                         'note' => fn ($done) => null],
                     ...($fromEclab ? [
                         ['label' => 'ePass and TP uploaded to e-CLAB', 'for' => $renewed, 'on' => 'completed_at', 'by' => 'completed_by', 'stage' => 'tp_received',
@@ -445,10 +455,10 @@
                             $row['for']->isEmpty() && $afterApproval => ['Not needed', 'zinc'],
                             $done->isNotEmpty() && $done->count() === $row['for']->count() => ['Done', 'green'],
                             $done->isNotEmpty() => [$done->count().' of '.$row['for']->count().' done', 'sky'],
-                            $row['for']->contains('stage', $row['stage']) => ['Next', 'sky'],
+                            $row['for']->contains(fn ($w) => $w->nextStep() === $row['stage']) => ['Next', 'sky'],
                             default => ['Not yet', 'zinc'],
                         },
-                        'by' => $done->pluck($row['by'])->filter()->unique()->join(', ') ?: null,
+                        'by' => $row['by'] ? ($done->pluck($row['by'])->filter()->unique()->join(', ') ?: null) : null,
                         'date' => match (true) {
                             ! $firstOn => null,
                             $firstOn->isSameDay($lastOn) => $firstOn->format('d M Y'),
@@ -589,7 +599,7 @@
         @endif
     </flux:modal>
 
-    {{-- Draft: take a worker out. After the approval: leave out a worker still to submit to JIM, with why --}}
+    {{-- Draft: take a worker out. After the approval: leave out a worker still to submit to FWCMS/JIM, with why --}}
     <flux:modal name="renewal-remove-worker" class="save-view-modal">
         @if ($editing && ($editable || ($canLeaveOut && $editing->stage === 'approved')))
             <form wire:submit="removeWorker" class="modal-form">
@@ -600,7 +610,7 @@
                     @else
                         <flux:heading size="lg">Leave {{ $editing->name }} out of renewal {{ $renewal->workorder_no }}?</flux:heading>
                         <flux:text class="card-header-text">
-                            They won't be submitted to JIM, so their permit is not renewed here.{{ $fromEclab ? '' : ' Their passport goes back to the contractor with the others.' }}
+                            They won't be submitted to FWCMS/JIM, so their permit is not renewed here.{{ $fromEclab ? '' : ' Their passport goes back to the contractor with the others.' }}
                         </flux:text>
                     @endif
                 </div>
@@ -649,6 +659,7 @@
     </flux:modal>
 
     @include('livewire.renewals.partials.progress-modals')
+    @include('livewire.renewals.partials.green-card-modal')
     @include('livewire.renewals.partials.runaway-answers-modal')
     @include('livewire.payment-advices.partials.withdraw-modal')
     <x-close-off-modal :record="$renewal" what="renewal" />

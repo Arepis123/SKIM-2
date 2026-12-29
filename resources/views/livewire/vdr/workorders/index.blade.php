@@ -91,7 +91,7 @@
             <flux:input
                 wire:model.live.debounce.300ms="search"
                 icon="search"
-                placeholder="Search workorder no., contractor, CLAB ID or approval no..."
+                placeholder="Search workorder, batch or approval no., contractor, or a worker's passport no. or name..."
                 clearable
                 class="list-search"
             />

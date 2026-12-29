@@ -57,6 +57,7 @@
                     @endforeach
                 </flux:select>
                 <flux:phone wire:model="form.phone" :label="$labels['phone']" country="MY" :country-order="['MY']" :countries="\App\Support\PhoneNumber::countries()" />
+                <flux:input wire:model="form.email" type="email" :label="$labels['email']" />
                 <flux:field class="span-2">
                     <flux:label>{{ $labels['address_line1'] }}</flux:label>
                     <flux:input wire:model="form.address_line1" />
@@ -125,6 +126,11 @@
                             <flux:date-picker wire:model="form.new_passport.{{ $i }}.expires_at" :min="today()->addDay()->toDateString()" selectable-header />
                             <flux:error name="form.new_passport.{{ $i }}.expires_at" />
                         </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label" badge="Optional">{{ $newPassportLabels['reason'] }}</flux:label>
+                            @include('livewire.labour.partials.passport-reason', ['model' => "form.new_passport.{$i}.reason"])
+                            <flux:error name="form.new_passport.{{ $i }}.reason" />
+                        </flux:field>
                     </div>
                     <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('new_passport', '{{ $entry['key'] }}')" aria-label="Remove the new passport" />
                 </div>
@@ -185,6 +191,11 @@
                             <flux:label class="entry-label">{{ $accountLabels['account_no'] }}</flux:label>
                             <flux:input wire:model="form.bank_accounts.{{ $i }}.account_no" />
                             <flux:error name="form.bank_accounts.{{ $i }}.account_no" />
+                        </flux:field>
+                        <flux:field>
+                            <flux:label class="entry-label">{{ $accountLabels['holder_name'] }}</flux:label>
+                            <flux:input wire:model="form.bank_accounts.{{ $i }}.holder_name" placeholder="Name on the account" />
+                            <flux:error name="form.bank_accounts.{{ $i }}.holder_name" />
                         </flux:field>
                     </div>
                     <flux:button size="sm" variant="ghost" icon="trash" class="entry-remove" wire:click="removeRow('bank_accounts', '{{ $account['key'] }}')"

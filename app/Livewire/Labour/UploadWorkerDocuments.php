@@ -42,8 +42,8 @@ class UploadWorkerDocuments extends Component
     /** @var array<string, string> passport, permit => new or correction: what an upload changing the worker's no. is */
     public array $numberChoices = [];
 
-    /** @var array{passport: array{issue_place: string, expires_at: string}, permit: array{expires_at: string}} a new one's details */
-    public array $newDetails = ['passport' => ['issue_place' => '', 'expires_at' => ''], 'permit' => ['expires_at' => '']];
+    /** @var array{passport: array{issue_place: string, expires_at: string, reason: string}, permit: array{expires_at: string}} a new one's details */
+    public array $newDetails = ['passport' => ['issue_place' => '', 'expires_at' => '', 'reason' => ''], 'permit' => ['expires_at' => '']];
 
     public function mount(Worker $worker): void
     {
@@ -134,7 +134,7 @@ class UploadWorkerDocuments extends Component
                 .Worker::latestPermitExpiry($this->worker->permit_expires_at)->format('d M Y').'.',
         ], [
             'uploads.*.type' => 'type', 'uploads.*.file_no' => 'document no.', 'uploads.*.description' => 'description',
-            'newDetails.passport.issue_place' => 'place of issue', 'newDetails.passport.expires_at' => 'passport expiry', 'newDetails.permit.expires_at' => 'permit expiry',
+            'newDetails.passport.issue_place' => 'place of issue', 'newDetails.passport.expires_at' => 'passport expiry', 'newDetails.passport.reason' => 'reason for change', 'newDetails.permit.expires_at' => 'permit expiry',
         ]);
 
         $changes = $this->numberChanges();
@@ -149,7 +149,8 @@ class UploadWorkerDocuments extends Component
             }
             if ($replacements) {
                 $uploaded = collect(['passport_no' => 'passport', 'permit_no' => 'PLKS'])->intersectByKeys($replacements)->implode(' and ');
-                Worker::replacing("New {$uploaded} uploaded", fn () => $this->worker->update($replacements));
+                Worker::replacing("New {$uploaded} uploaded", fn () => $this->worker->update($replacements),
+                    isset($replacements['passport_no']) ? trim((string) $this->newDetails['passport']['reason']) ?: null : null);
             }
             foreach ($this->files as $i => $file) {
                 $row = $this->uploads[$i];
@@ -242,7 +243,7 @@ class UploadWorkerDocuments extends Component
         return array_filter($this->numberChanges(), fn (string $type) => $this->worker->{WorkerDocument::FILE_NO_FIELDS[$type]} !== null, ARRAY_FILTER_USE_KEY);
     }
 
-    /** Rules for the numbers changed: what each is, and a new one's expiry (and a new passport's place of issue). */
+    /** Rules for the numbers changed: what each is, and a new one's expiry (and a new passport's place of issue and reason). */
     private function numberRules(): array
     {
         $toChoose = $this->numbersToChoose();
@@ -254,6 +255,7 @@ class UploadWorkerDocuments extends Component
             ...$isNew('passport') ? [
                 'newDetails.passport.issue_place' => ['nullable', 'string', 'max:120'],
                 'newDetails.passport.expires_at' => ['required', 'date', 'after:today'],
+                'newDetails.passport.reason' => ['nullable', 'string', 'max:120'],
             ] : [],
             ...$isNew('permit') ? [
                 'newDetails.permit.expires_at' => ['required', 'date', ...($lastPermit ? ['after:'.$lastPermit->toDateString()] : []),

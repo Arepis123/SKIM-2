@@ -42,7 +42,7 @@
                         Record the Calling Visa (CV) receipt of each worker whose CV was printed on this date. Leave the others blank and record them once they are printed. Next, buy their insurance and record who arrives.
                         @break
                     @default
-                        Record the permit of each worker whose PLKS was issued on this date; it is saved on their record in Labour. Leave the others blank and record them once they are issued. The batch is complete once no worker is waited for.
+                        Record the permit of each worker whose PLKS was received from JIM on this date; it is saved on their record in Labour. Leave the others blank and record them once they are received. Next, record their green cards.
                 @endswitch
             </flux:text>
 
@@ -88,7 +88,7 @@
                 <flux:table.columns>
                     <flux:table.column>Worker</flux:table.column>
                     <flux:table.column>Passport no.</flux:table.column>
-                    <flux:table.column>Biodata</flux:table.column>
+                    <flux:table.column>Biodata type</flux:table.column>
                     <flux:table.column>{{ $meta['entry'] }}</flux:table.column>
                     @if ($stage === 'plks')
                         <flux:table.column>Valid until</flux:table.column>

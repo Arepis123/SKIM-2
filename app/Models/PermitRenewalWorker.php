@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\IsPaidForInRenewal;
 use App\Models\Concerns\KeepsRenewalStatus;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -16,9 +18,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class PermitRenewalWorker extends Model
 {
-    use KeepsRenewalStatus;
+    use IsPaidForInRenewal, KeepsRenewalStatus;
 
     protected $guarded = [];
+
+    /** Renewed by JIM: their green card is next (IsPaidForInRenewal). */
+    public const RESULT_STAGE = 'jim_received';
 
     public const OUTCOMES = [
         'renewed' => ['label' => 'Renewed', 'color' => 'green'],
@@ -31,7 +36,8 @@ class PermitRenewalWorker extends Model
         return [
             'date_of_birth' => 'date', 'new_passport_expires_at' => 'date', 'permit_expires_at' => 'date', 'new_permit_expires_at' => 'date',
             'held_at' => 'date', 'jim_submitted_at' => 'date', 'jim_received_at' => 'date', 'tp_received_at' => 'date',
-            'contractor_told_at' => 'date', 'completed_at' => 'date',
+            'contractor_told_at' => 'date', 'completed_at' => 'date', 'paid_at' => 'date', 'without_lanjutan' => 'boolean',
+            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'gc_paid_at' => 'date', 'without_gc' => 'boolean',
         ];
     }
 
@@ -44,6 +50,17 @@ class PermitRenewalWorker extends Model
     public function labourWorker(): BelongsTo
     {
         return $this->belongsTo(Worker::class, 'worker_id');
+    }
+
+    /** The contractor whose application it is. */
+    public function currentContractor(): ?Contractor
+    {
+        return $this->renewal->contractor;
+    }
+
+    public function contractorName(): string
+    {
+        return $this->currentContractor()?->name ?? '—';
     }
 
     /** Their Special Pass, made in the contractor's Special Pass tab: the one they had when keyed in, or one made since. */
@@ -74,7 +91,7 @@ class PermitRenewalWorker extends Model
         return self::OUTCOMES[$this->outcome]['color'] ?? 'zinc';
     }
 
-    /** Still to submit to JIM while Immigration hold them up (PermitRenewal::HOLD_REASONS). */
+    /** Still to submit to FWCMS/JIM while Immigration hold them up (PermitRenewal::HOLD_REASONS). */
     public function isOnHold(): bool
     {
         return $this->stage === 'approved' && $this->hold_reason !== null;
@@ -85,14 +102,49 @@ class PermitRenewalWorker extends Model
         return PermitRenewal::HOLD_REASONS[$this->hold_reason] ?? null;
     }
 
+    /** Whether $step (nextStep()) can be taken for them: a payment request once none is open for them (an open one is paid first); any other, yes. */
+    public function isReadyFor(string $step): bool
+    {
+        return match ($step) {
+            'submitted' => ! $this->hasPaymentFor('lanjutan'),
+            'gc_processed' => ! $this->hasPaymentFor('green_card'),
+            default => true,
+        };
+    }
+
+    /**
+     * The workers of renewals still being worked on who may need a payment request for $purpose, Lanjutan or green card
+     * (canBeInPaymentFor() tells who does).
+     *
+     * @return Builder<PermitRenewalWorker>
+     */
+    public static function waitingToBePaidFor(string $purpose): Builder
+    {
+        return self::query()->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())
+            ->where('stage', match ($purpose) {
+                'lanjutan' => 'submitted',
+                'green_card' => 'gc_processed',
+                default => '',
+            });
+    }
+
+    /** Lanjutan once submitted to FWCMS/JIM, the green card once processed. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */
+    public function canBeInPaymentFor(string $purpose): bool
+    {
+        return $this->isWaitingToBePaidFor($purpose);
+    }
+
     /** Where the worker stands after the approval: what is next for them, or Done. */
     public function progressLabel(): ?string
     {
-        return match ($this->stage) {
+        return match ($this->nextStep()) {
             null => null,
-            'approved' => $this->isOnHold() ? 'On hold · '.$this->holdLabel() : 'To submit to JIM',
-            'submitted' => 'With JIM',
-            'jim_received' => 'To record TP CIDB',
+            'approved' => $this->isOnHold() ? 'On hold · '.$this->holdLabel() : 'To submit to FWCMS/JIM',
+            'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
+            'paid' => 'With JIM',
+            'jim_received' => 'To process GC/TP',
+            'gc_processed' => $this->paymentLabel('green_card', 'GC payment'),
+            'gc_paid' => 'To record TP CIDB',
             'tp_received' => $this->renewal->isFromEclab() ? 'To upload to e-CLAB' : 'To notify contractor',
             'contractor_told' => 'Passport to collect',
             default => 'Done',
@@ -111,7 +163,9 @@ class PermitRenewalWorker extends Model
 
         return match ($this->stage) {
             'approved' => $this->isOnHold() ? $on($this->held_at, 'Since') : null,
-            'submitted' => $on($this->jim_submitted_at, 'Since'),
+            'submitted' => $on($this->jim_submitted_at, $this->without_lanjutan ? 'Since' : 'Submitted'),
+            'paid' => $on($this->paid_at, 'Lanjutan paid'),
+            'gc_processed' => $this->greenCardDetail(),
             'contractor_told' => $on($this->contractor_told_at, 'Notified'),
             'completed' => match (true) {
                 $this->renewal->isFromEclab() => $this->outcome === 'renewed' ? $on($this->completed_at, 'Uploaded') : null,

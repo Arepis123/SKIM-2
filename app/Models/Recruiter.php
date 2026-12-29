@@ -8,9 +8,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * A recruitment agency in a source country. Staff name it on a candidate's biodata, if they came from one; the batch
- * worker made from the biodata, and the worker they become in Labour, keep it. Super Admin keep the list in
- * Configuration > Labour > Recruiters; a hidden one is no longer offered on a worker's or a candidate's details.
+ * A recruitment agency in a source country. A worker in a VDR batch has theirs, if they came from one, and so does the
+ * worker they become in Labour. Super Admin keep the list in Configuration > Labour > Recruiters; a hidden one is no
+ * longer offered on a worker's details.
  */
 class Recruiter extends Model
 {
@@ -39,11 +39,6 @@ class Recruiter extends Model
     public function workers(): HasMany
     {
         return $this->hasMany(Worker::class);
-    }
-
-    public function biodata(): HasMany
-    {
-        return $this->hasMany(VdrBiodata::class);
     }
 
     public function batchWorkers(): HasMany

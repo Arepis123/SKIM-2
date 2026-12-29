@@ -6,8 +6,8 @@
         <div>
             <flux:heading size="lg">Recruiters</flux:heading>
             <flux:text>
-                The recruitment agencies on workers and VDR biodata. Records link to a recruiter, so a corrected name shows on them all.
-                Once records have a recruiter, it can't be deleted, only hidden from a worker's or a VDR candidate's details; those records keep it.
+                The recruitment agencies on workers and VDR batches. Records link to a recruiter, so a corrected name shows on them all.
+                Once records have a recruiter, it can't be deleted, only hidden from a worker's details; those records keep it.
             </flux:text>
         </div>
 
@@ -34,7 +34,7 @@
                         <flux:table.cell>{{ $recruiter->country ?? '–' }}</flux:table.cell>
                         <flux:table.cell>
                             @if ($used)
-                                <flux:tooltip :content="number_format($recruiter->workers_count).' '.str('worker')->plural($recruiter->workers_count).', '.number_format($recruiter->biodata_count + $recruiter->batch_workers_count).' VDR'">
+                                <flux:tooltip :content="number_format($recruiter->workers_count).' '.str('worker')->plural($recruiter->workers_count).', '.number_format($recruiter->batch_workers_count).' VDR'">
                                     <span class="tabular">{{ number_format($used) }}</span>
                                 </flux:tooltip>
                             @else

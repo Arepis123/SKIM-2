@@ -7,7 +7,6 @@ use App\Livewire\Concerns\ExportsList;
 use App\Livewire\Concerns\SavesViews;
 use App\Livewire\Concerns\TagsListRows;
 use App\Models\OutsourceRenewal;
-use App\Models\PaymentRequest;
 use App\Models\Tag;
 use App\Support\Lists\OutsourceRenewalList;
 use Flux\Flux;
@@ -47,7 +46,7 @@ class Index extends Component
     #[Url(except: '')]
     public string $followUp = '';
 
-    /** Renewals waiting for the current user's step, or with a payment request waiting for it. */
+    /** Renewals waiting for the current user: to process, or to close off. */
     #[Url(except: false)]
     public bool $waiting = false;
 
@@ -137,23 +136,11 @@ class Index extends Component
         return OutsourceRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no', 'status']);
     }
 
-    /** Payment requests approved, for the current user to mark paid, longest waiting first. */
-    #[Computed]
-    public function paymentsForMe(): Collection
-    {
-        return PaymentRequest::toPayBy(auth()->user())->orderBy('updated_at')->get(['id', 'reference_no']);
-    }
-
-    /**
-     * What is in approval at a step the current user decides, in Notifications, by reference: renewals, then payment requests.
-     *
-     * @return BaseCollection<int, string>
-     */
+    /** @return BaseCollection<int, string> the workorder nos. of renewals in approval at a step the current user decides, in Notifications */
     #[Computed]
     public function waitingForDecision(): BaseCollection
     {
-        return OutsourceRenewal::waitingForDecisionBy(auth()->user())->orderBy('processed_at')->pluck('workorder_no')->toBase()
-            ->concat(PaymentRequest::waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no'));
+        return OutsourceRenewal::waitingForDecisionBy(auth()->user())->orderBy('processed_at')->pluck('workorder_no')->toBase();
     }
 
     #[Computed]

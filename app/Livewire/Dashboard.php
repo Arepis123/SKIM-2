@@ -78,8 +78,8 @@ class Dashboard extends Component
 
     /**
      * Workers whose application finished between $from and $to, per day they finished (day => workers), counted in
-     * the database. The workers of a VDR batch finish one by one, each on the day their work permit (PLKS) was
-     * printed; a permit renewal counts the permits JIM renewed.
+     * the database. The workers of a VDR batch count one by one, each on the day their work permit (PLKS) was
+     * received; a permit renewal counts the permits JIM renewed.
      *
      * @return Collection<string, int>
      */
@@ -116,12 +116,12 @@ class Dashboard extends Component
             ->selectRaw('status, count(*) as applications, min(submitted_at) as oldest, sum(case when submitted_at < ? then 1 else 0 end) as overdue', [$overdueBefore])
             ->groupBy('status')->get()->keyBy('status');
 
-        // A VDR batch's workers are counted from its list: neither those who did not turn up (PTM) or will get no PLKS,
-        // nor those who have theirs, which completedWorkersByDay() counts. The other two keep a count.
+        // A VDR batch's workers are counted from its list: those still waited for, until their green card is received.
+        // The other two keep a count.
         $workers = $key === 'vdr'
             ? VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
                 ->whereNotIn('vdr_batches.status', VdrBatch::ENDED_STAGES)
-                ->where('vdr_batch_workers.is_ptm', false)->whereNull(['vdr_batch_workers.plks_printed_at', 'vdr_batch_workers.no_plks_at'])
+                ->stillWaitedFor()
                 ->selectRaw('vdr_batches.status, count(*) as workers')->groupBy('vdr_batches.status')->toBase()->pluck('workers', 'status')
             : $model::open()->selectRaw('status, sum(workers_count) as workers')->groupBy('status')->toBase()->pluck('workers', 'status');
 

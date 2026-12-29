@@ -16,9 +16,6 @@
         <flux:table.column>New passport no.</flux:table.column>
         <flux:table.column>Date of birth</flux:table.column>
         <flux:table.column>FOMEMA</flux:table.column>
-        @if ($amounts ?? false)
-            <flux:table.column>Appeal amount (RM)</flux:table.column>
-        @endif
     </flux:table.columns>
 
     <flux:table.rows>
@@ -37,16 +34,6 @@
                         <flux:text size="sm">{{ $detail }}</flux:text>
                     @endif
                 </flux:table.cell>
-                @if ($amounts ?? false)
-                    <flux:table.cell class="appeal-amount-cell">
-                        @if (in_array((string) $worker->id, $tickedIds, true))
-                            <flux:input size="sm" wire:model.live.debounce.400ms="appealAmounts.{{ $worker->id }}" type="number" step="0.01" min="0"
-                                placeholder="0.00" :aria-label="'Appeal amount for '.$worker->name.' (RM)'" />
-                        @else
-                            <flux:text>—</flux:text>
-                        @endif
-                    </flux:table.cell>
-                @endif
             </flux:table.row>
         @endforeach
     </flux:table.rows>

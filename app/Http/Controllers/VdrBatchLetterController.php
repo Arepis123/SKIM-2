@@ -20,7 +20,7 @@ class VdrBatchLetterController extends Controller
     public function show(Request $request, VdrBatch $batch, string $letter): View
     {
         abort_unless(isset(VdrBatch::LETTERS[$letter]) && $batch->hasLetter($letter), 404);
-        $batch->load('workorder.contractor', 'workorder.quota', 'workers.biodata', 'workers.recruiter', 'workers.labourWorker', 'clabQuota');
+        $batch->load('workorder.contractor', 'workorder.quota', 'workers.recruiter', 'workers.labourWorker', 'clabQuota');
         $parts = $batch->letterParts($letter);
         $part = $parts === null ? null : ($request->filled('part') ? $parts->get($request->string('part')->toString()) : $parts->last());
         abort_if($parts !== null && $part === null, 404);
@@ -38,17 +38,17 @@ class VdrBatchLetterController extends Controller
     {
         abort_unless($batch->hasLetter('lampiran-a'), 404);
         ActivityLog::recordDownload('exported', 'Lampiran A (CSV)', $batch);
-        $batch->load('workorder.contractor', 'workers.biodata', 'workers.recruiter');
+        $batch->load('workorder.contractor', 'workers.recruiter');
         $tradeNames = OptionLists::names('work-trades');
 
         return response()->streamDownload(function () use ($batch, $tradeNames) {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
-            fputcsv($out, ['No.', 'Name', 'Passport no.', 'Nationality', 'Gender', 'Date of birth', 'Trade', 'Recruiter', 'Biodata', 'FWCMS ref.', 'Quota approval no.']);
+            fputcsv($out, ['No.', 'Name', 'Passport no.', 'Nationality', 'Gender', 'Date of birth', 'Trade', 'Recruiter', 'Biodata type', 'FWCMS ref.', 'Quota approval no.']);
             foreach ($batch->workers as $i => $worker) {
                 fputcsv($out, [
-                    $i + 1, $worker->name, $worker->passport_no, $worker->nationality, $worker->biodata?->gender,
-                    $worker->biodata?->date_of_birth?->format('d/m/Y'), $tradeNames[$worker->biodata?->trade] ?? $worker->biodata?->trade, $worker->recruiter?->name,
+                    $i + 1, $worker->name, $worker->passport_no, $worker->nationality, $worker->gender,
+                    $worker->date_of_birth?->format('d/m/Y'), $tradeNames[$worker->trade] ?? $worker->trade, $worker->recruiter?->name,
                     $worker->biodataTypeLabel(), $worker->fwcms_ref, $worker->quota_approval_no,
                 ]);
             }

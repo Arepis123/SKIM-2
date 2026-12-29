@@ -6,6 +6,7 @@ use App\Models\Contractor;
 use App\Models\User;
 use App\Models\Worker;
 use App\Models\WorkerPastPassport;
+use App\Support\VdrBiodata;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 
@@ -32,7 +33,7 @@ class WorkerList extends ListDefinition
     public const SORTABLE = [
         'passport_no' => 'workers.passport_no', 'name' => 'workers.name', 'contractor' => 'contractors.name', 'clab_id' => 'contractors.clab_id',
         'nationality' => 'workers.nationality', 'gender' => 'workers.gender', 'type' => 'workers.type', 'status' => 'workers.status',
-        'substatus' => 'workers.substatus', 'permit_no' => 'workers.permit_no',
+        'substatus' => 'workers.substatus', 'permit_no' => 'workers.permit_no', 'biodata_type' => 'workers.biodata_type',
         'entered_at' => 'workers.entered_at', 'work_limit_at' => 'workers.entered_at',
         'permit_expires_at' => 'workers.permit_expires_at', 'passport_expires_at' => 'workers.passport_expires_at',
         'contract_expires_at' => 'workers.contract_expires_at', 'created_at' => 'workers.created_at',
@@ -57,6 +58,8 @@ class WorkerList extends ListDefinition
         'passport_expires_at' => 'Passport expiry',
         'contract_expires_at' => 'Contract expiry',
         'phone' => 'Phone',
+        'email' => 'Email',
+        'biodata_type' => 'Biodata type',
         'person_in_charge' => 'Person in charge (CLAB)',
         'created_at' => 'Added',
     ];
@@ -69,6 +72,7 @@ class WorkerList extends ListDefinition
         'years_in_malaysia' => 'Since the date of entry',
         'work_limit_at' => 'The last day they may work in Malaysia',
         'contract_expires_at' => 'Outsource workers on CLAB\'s contract',
+        'biodata_type' => 'From the VDR batch, such as CLAB BIO (IV) or OWN BIO – Outsource',
         'created_at' => 'When the record was added to SKIM',
     ];
 
@@ -142,6 +146,8 @@ class WorkerList extends ListDefinition
             'work_limit_at' => $worker->workLimitDate()?->format($dateFormat),
             'entered_at', 'permit_expires_at', 'passport_expires_at', 'contract_expires_at', 'created_at' => $worker->{$column}?->format($dateFormat),
             'phone' => $worker->phone,
+            'email' => $worker->email,
+            'biodata_type' => $worker->biodata_type === null ? null : VdrBiodata::TYPES[$worker->biodata_type] ?? strtoupper($worker->biodata_type),
             'person_in_charge' => $worker->person_in_charge,
             default => null,
         };

@@ -5,12 +5,12 @@ namespace Tests\Feature;
 use App\Livewire\Reports\Index;
 use App\Models\ActivityLog;
 use App\Models\Contractor;
+use App\Models\OutsourceRenewal;
 use App\Models\PermitRenewal;
 use App\Models\Receipt;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
-use App\Models\VdrBiodata;
 use App\Models\VdrQuota;
 use App\Models\VdrWorkorder;
 use App\Models\Worker;
@@ -76,7 +76,7 @@ class ReportTest extends TestCase
 
         // The modules they open, in menu order, each with its reports by code; the first one's listed first
         $this->actingAs($labour)->get(route('reports.index'))->assertOk()
-            ->assertSeeInOrder(['Labour reports', 'LB01', 'Worker headcount', 'LB02', 'Permit and passport expiry', 'VDR reports', 'VD01', 'VDR quota usage'])
+            ->assertSeeInOrder(['Labour reports', 'LB01', 'Worker headcount', 'LB02', 'Permit and passport expiry', 'VDR reports', 'VD01', 'VDR quota usage', 'VD02', 'VDR workers', 'VD03', 'First work permits', 'VD04', 'Outsource renewal results'])
             ->assertDontSee('Membership and CIDB expiry')->assertDontSee('PLKS renewal results')->assertSee('Pick a report');
         Livewire::actingAs($labour)->test(Index::class)->assertViewHas('current', 'labour');
         Livewire::withQueryParams(['module' => 'vdr'])->actingAs($labour)->test(Index::class)->assertViewHas('current', 'vdr');
@@ -264,10 +264,9 @@ class ReportTest extends TestCase
             'batch_no' => VdrBatch::nextBatchNo(), 'status' => 'submitted', 'country' => 'Indonesia', 'branch' => 'KL', 'submitted_at' => today()->subDays(10),
             'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Izzat', 'sender_phone' => '0123456789',
         ]);
-        $batch->addWorkers(collect(['Agus Alwi', 'Muhammad Zaeni'])->map(fn (string $name, int $i) => VdrBiodata::create([
-            'reference_no' => 'BIO-26-0000'.$i, 'type' => 'clab', 'name' => $name, 'passport_no' => 'C000000'.$i, 'nationality' => 'Indonesia',
-            'recruiter_id' => Recruiter::named('PT Cahaya Karya Nusantara', 'Indonesia')->id, 'received_at' => today()->subWeek(),
-        ]))->all());
+        $batch->workers()->createMany(array_map(fn (string $name): array => [
+            'biodata_type' => 'clab', 'name' => $name, 'passport_no' => 'C'.crc32($name), 'nationality' => 'Indonesia', 'recruiter_id' => Recruiter::named('PT Cahaya Karya Nusantara', 'Indonesia')->id,
+        ], ['Agus Alwi', 'Muhammad Zaeni']));
         VdrQuota::create(['kind' => 'clab', 'type' => 'clab', 'approval_no' => 'KDN/CLAB/1', 'approved_count' => 10, 'approved_at' => today()->subYear(), 'expires_at' => today()->subDay()]);
 
         $page = Livewire::actingAs(User::factory()->create(['modules' => ['vdr']]))->test(Index::class, ['report' => 'vdr-quota-usage']);
@@ -286,6 +285,160 @@ class ReportTest extends TestCase
 
         $page->set('filters.kind', 'client');
         $this->assertSame(['KDN/CLIENT/1'], array_column(array_slice($this->exported($page), 1), 0));
+    }
+
+    /**
+     * A VDR batch submitted to FWCMS on $on, with a worker for each of $workers: name => [biodata type, their dates].
+     *
+     * @param  array<string, array{0: string, 1: array<string, mixed>}>  $workers
+     */
+    private function vdrBatch(Contractor $contractor, string $status, string $on, array $workers, array $attributes = [], string $workerType = 'normal'): VdrBatch
+    {
+        $workorder = VdrWorkorder::create(['contractor_id' => $contractor->id, 'worker_type' => $workerType, 'workorder_no' => VdrWorkorder::nextWorkorderNo(today()), 'submitted_at' => '2026-01-01']);
+        $batch = $workorder->batches()->create($attributes + [
+            'batch_no' => VdrBatch::nextBatchNo(), 'status' => $status, 'country' => 'Indonesia', 'branch' => 'KL', 'submitted_at' => '2026-01-02', 'fwcms_submitted_at' => $on,
+            'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Izzat', 'sender_phone' => '0123456789',
+        ]);
+        $batch->workers()->createMany(collect($workers)->map(fn (array $worker, string $name): array => [
+            'biodata_type' => $worker[0], 'name' => $name, 'passport_no' => 'P'.strtoupper($name), 'nationality' => $batch->country,
+        ])->values()->all());
+        foreach ($workers as $name => [, $dates]) {
+            $batch->workers()->where('name', $name)->update($dates);
+        }
+
+        return $batch;
+    }
+
+    public function test_vdr_workers_lists_each_one_submitted_to_fwcms_with_where_they_stand(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-20 10:00'));
+        $mmiit = $this->contractor('Mmiit Resources');
+        $labour = $this->worker($mmiit, 'Gone');
+        $visa = ['cv_printed_at' => '2026-10-10'];
+        $came = $visa + ['entry_date' => '2026-10-20'];
+        $given = $came + ['handed_over_at' => '2026-10-22', 'worker_id' => $labour->id];
+        $permit = $given + ['jim_submitted_at' => '2026-10-25', 'plks_printed_at' => '2026-11-05'];
+        $batch = $this->vdrBatch($mmiit, 'jim_received', '2026-10-01', [
+            'Agus' => ['own', $permit + ['green_card_received_at' => '2026-11-20']], 'Budi' => ['clab', $given], 'Citra' => ['clab_iv', $came], 'Dedi' => ['clab', $visa],
+            'Eko' => ['clab', []], 'Fajar' => ['clab', $visa + ['is_ptm' => true, 'ptm_at' => '2026-11-01']], 'Gita' => ['own', $given + ['no_plks_at' => '2026-11-10', 'no_plks_reason' => 'Went home.']],
+            'Ismail' => ['clab', $permit], 'Joko' => ['clab', $given + ['jim_submitted_at' => '2026-10-25']], 'Kadir' => ['own', $permit + ['no_green_card_at' => '2026-11-10', 'no_green_card_reason' => 'Went home.']],
+        ]);
+        $this->vdrBatch($mmiit, 'closed', '2026-11-01', ['Hadi' => ['clab_outsource', []]], ['country' => 'Nepal'], 'outsource');
+        $this->vdrBatch($mmiit, 'submitted', '2025-11-01', ['Lama' => ['clab', []]]); // last year's
+        $this->vdrBatch($mmiit, 'draft', '2026-11-01', ['Draf' => ['clab', []]], ['fwcms_submitted_at' => null]);
+
+        $page = Livewire::actingAs(User::factory()->create(['modules' => ['vdr']]))->test(Index::class, ['report' => 'vdr-worker-progress'])
+            ->assertSee('Workers submitted to FWCMS 01 Jan 2026 to 20 Dec 2026');
+        $rows = $this->exported($page);
+        $this->assertSame([['Hadi', 'Closed'], ['Agus', 'Green card received'], ['Budi', 'Handed over'], ['Citra', 'Arrived'], ['Dedi', 'Still to arrive'], ['Eko', 'Waiting for visa'], ['Fajar', 'PTM'], ['Gita', 'No PLKS'],
+            ['Ismail', 'Received from JIM'], ['Joko', 'Submitted to JIM'], ['Kadir', 'No green card']],
+            array_map(fn (array $row) => [$row[0], $row[11]], array_slice($rows, 1)));
+        $this->assertSame(['Agus', 'PAGUS', 'Mmiit Resources', 'Normal', (string) $batch->batch_no, 'Indonesia', 'OWN BIO', '2026-10-10', '2026-10-20', '2026-10-22', '2026-11-05', 'Green card received'], $rows[2]);
+        $this->assertSame(['Workers' => 11, 'With a visa' => 9, 'Arrived' => 7, 'Handed over' => 6, 'Received from JIM' => 3, 'PTM' => 1], $this->figures($page));
+        $this->assertSame([
+            ['label' => 'Waiting for visa', 'title' => 'Waiting for visa', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Still to arrive', 'title' => 'Still to arrive', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Arrived', 'title' => 'Arrived', 'clab' => 0, 'clab_iv' => 1, 'own' => 0],
+            ['label' => 'Handed over', 'title' => 'Handed over', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Submitted to JIM', 'title' => 'Submitted to JIM', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Received from JIM', 'title' => 'Received from JIM', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Green card received', 'title' => 'Green card received', 'clab' => 0, 'clab_iv' => 0, 'own' => 1],
+            ['label' => 'No PLKS', 'title' => 'No PLKS', 'clab' => 0, 'clab_iv' => 0, 'own' => 1],
+            ['label' => 'No green card', 'title' => 'No green card', 'clab' => 0, 'clab_iv' => 0, 'own' => 1],
+            ['label' => 'PTM', 'title' => 'PTM', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+            ['label' => 'Batch rejected or closed', 'title' => 'Batch rejected or closed', 'clab' => 1, 'clab_iv' => 0, 'own' => 0],
+        ], $this->chartRows($page));
+        $page->set('tab', 'charts')->assertSee('Where the workers stand')->set('tab', 'report');
+
+        // Each filter on its own
+        $names = fn () => array_column(array_slice($this->exported($page), 1), 0);
+        foreach ([['standing', 'visa_approved', ['Dedi']], ['standing', 'ended', ['Hadi']], ['biodata', 'clab_iv', ['Citra']], ['biodata', 'clab_outsource', ['Hadi']], ['country', 'Nepal', ['Hadi']], ['type', 'outsource', ['Hadi']]] as [$filter, $value, $expected]) {
+            $page->set("filters.{$filter}", $value);
+            $this->assertSame($expected, $names());
+            $page->set("filters.{$filter}", 'all');
+        }
+        $page->set('filters.period', null);
+        $this->assertContains('Lama', $names());
+        $this->assertNotContains('Draf', $names());
+        $this->get(route('reports.print', 'vdr-worker-progress'))->assertOk()->assertSee('Agus');
+    }
+
+    public function test_first_work_permits_shows_jim_and_the_green_card_of_each_new_worker(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-20 10:00'));
+        $mmiit = $this->contractor('Mmiit Resources');
+        $labour = $this->worker($mmiit, 'Gone');
+        $given = fn (string $on, array $more = []) => ['clab', ['entry_date' => '2026-10-20', 'handed_over_at' => $on, 'worker_id' => $labour->id, ...$more]];
+        $jim = ['jim_submitted_at' => '2026-10-30', 'plks_printed_at' => '2026-11-09'];
+        $processed = $jim + ['green_card_processed_at' => '2026-11-12', 'proforma_invoice' => 'PFHQP12611038185'];
+        $batch = $this->vdrBatch($mmiit, 'jim_received', '2026-10-01', [
+            'Agus' => $given('2026-10-22', $processed + ['green_card_received_at' => '2026-11-24']), 'Budi' => $given('2026-10-22', $processed), 'Citra' => $given('2026-10-22', ['plks_printed_at' => '2026-11-15'] + $jim),
+            'Dedi' => $given('2026-12-02', ['jim_submitted_at' => '2026-12-05']), 'Eko' => $given('2026-12-02'), 'Fajar' => $given('2026-12-01', ['no_plks_at' => '2026-12-05', 'no_plks_reason' => 'Went home.']),
+            'Gita' => $given('2026-12-01', $jim + ['no_green_card_at' => '2026-12-06', 'no_green_card_reason' => 'Ran away.']), 'Hadi' => $given('2026-12-01', ['worker_id' => null]), 'Indra' => ['clab', ['entry_date' => '2026-12-19']],
+        ]);
+        $this->vdrBatch($mmiit, 'completed', '2025-10-01', ['Lama' => $given('2025-11-01', ['jim_submitted_at' => '2025-11-01', 'plks_printed_at' => '2025-12-01'])], [], 'outsource');
+
+        $page = Livewire::actingAs(User::factory()->create(['modules' => ['vdr']]))->test(Index::class, ['report' => 'first-work-permits'])
+            ->assertSee('New workers handed over 01 Jan 2026 to 20 Dec 2026');
+        $rows = array_slice($this->exported($page), 1);
+        $this->assertSame([
+            ['Dedi', 'Submitted to JIM', ''], ['Eko', 'To submit to JIM', ''], ['Fajar', 'No PLKS', 'Went home.'], ['Gita', 'No green card', 'Ran away.'], ['Hadi', 'No PLKS', 'Their record in Labour was deleted.'],
+            ['Agus', 'Green card received', ''], ['Budi', 'Green card processed', ''], ['Citra', 'Received from JIM', ''],
+        ], array_map(fn (array $row) => [$row[0], $row[10], $row[11]], $rows));
+        $this->assertSame(['Agus', 'PAGUS', 'Mmiit Resources', (string) $batch->batch_no, '2026-10-22', '2026-10-30', '2026-11-09', '2026-11-12', '2026-11-24', 'PFHQP12611038185', 'Green card received', ''], $rows[5]);
+        // At JIM 10, 10, 16 and 10 days
+        $this->assertSame(['Handed over' => 8, 'Submitted to JIM' => 5, 'Received from JIM' => 4, 'Green card received' => 1, 'At JIM, on average' => '11.5 days', 'JIM to green card, on average' => '15.0 days'], $this->figures($page));
+
+        $months = $this->chartRows($page);
+        $this->assertCount(12, $months);
+        $this->assertSame([['month' => '2026-10-01', 'plks' => 0, 'green_card' => 2, 'received' => 1], ['month' => '2026-12-01', 'plks' => 2, 'green_card' => 0, 'received' => 0]], [$months[9], $months[11]]);
+        $this->assertSame([['month' => '2026-10-01', 'jim' => 12.0, 'green_card' => 15.0], ['month' => '2026-12-01', 'jim' => 10.0, 'green_card' => null]], $this->chartRows($page, 1));
+        $page->set('tab', 'charts')->assertSee('Waiting for green card')->set('tab', 'report');
+
+        $page->set('filters.result', 'to_submit');
+        $this->assertSame(['Eko'], array_column(array_slice($this->exported($page), 1), 0));
+        $page->set('filters.result', 'all')->set('filters.period', null)->set('filters.type', 'outsource');
+        // Its batch ended with the PLKS, before green cards were kept: nobody waits for one
+        $this->assertSame([['Lama', 'Green card not recorded', 'Before SKIM kept it.']], array_map(fn (array $row) => [$row[0], $row[10], $row[11]], array_slice($this->exported($page), 1)));
+        $this->assertSame([0, 0], [array_sum(array_column($this->chartRows($page), 'green_card')), array_sum(array_column($this->chartRows($page), 'received'))]);
+        $this->get(route('reports.print', 'first-work-permits'))->assertOk()->assertSee('PFHQP12611038185');
+    }
+
+    public function test_outsource_renewal_results_are_a_vdr_report_that_links_to_the_renewal_only_for_those_who_open_it(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-20 10:00'));
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $renewal = OutsourceRenewal::create(['workorder_no' => OutsourceRenewal::nextWorkorderNo(today()), 'nationality' => 'Nepal', 'status' => 'submitted', 'submitted_at' => '2026-11-01', 'created_by' => 'Nurul Nadia']);
+        $renewal->addWorkers([...array_map(fn (string $name) => $this->worker($mega, $name, ['type' => 'outsource']), ['Aung Min', 'Ko Ko', 'Rahim Uddin', 'Zaw Lin', 'Still Going']), $this->worker(Contractor::clab(), 'Soe Naing', ['type' => 'outsource'])]);
+        foreach ([
+            'Aung Min' => ['outcome' => 'renewed', 'fomema_status' => 'suitable', 'fwcms_submitted_at' => '2026-11-10', 'epass_received_at' => '2026-12-01', 'completed_at' => '2026-12-08', 'new_permit_expires_at' => '2027-12-31'],
+            'Ko Ko' => ['outcome' => 'not_renewed', 'outcome_note' => 'Senarai Syak', 'epass_received_at' => '2026-12-03', 'completed_at' => '2026-12-03'],
+            'Rahim Uddin' => ['outcome' => 'com', 'fomema_status' => 'unfit', 'completed_at' => '2026-11-21'],
+            'Zaw Lin' => ['outcome' => 'not_submitted', 'completed_at' => '2025-12-31'], // before this year
+            'Soe Naing' => ['outcome' => 'renewed', 'fomema_status' => 'suitable', 'epass_received_at' => '2026-12-11'], // the ePass is here, the temporary pass is not
+        ] as $name => $result) {
+            $renewal->workers()->where('name', $name)->update($result);
+        }
+
+        $page = Livewire::actingAs(User::factory()->create(['modules' => ['vdr']]))->test(Index::class, ['report' => 'outsource-renewals'])
+            ->assertSee('Outsource workers whose renewal ended 01 Jan 2026 to 20 Dec 2026')->assertSee($renewal->workorder_no)->assertDontSee(route('outsource-renewals.show', $renewal));
+        $this->assertSame([
+            ['Soe Naing', 'CLAB', '2026-12-11', '40', 'Renewed'], ['Ko Ko', 'Mega Bina Sdn. Bhd.', '2026-12-03', '32', 'Not renewed'],
+            ['Aung Min', 'Mega Bina Sdn. Bhd.', '2026-12-01', '30', 'Renewed'], ['Rahim Uddin', 'Mega Bina Sdn. Bhd.', '2026-11-21', '20', 'Unfit, sent home (COM)'],
+        ], array_map(fn (array $row) => [$row[0], $row[2], $row[7], $row[8], $row[10]], array_slice($this->exported($page), 1)));
+        // A new permit expiry only for those renewed: the others' is the one planned
+        $this->assertSame(['', '2027-12-31'], [$this->exported($page)[2][9], $this->exported($page)[3][9]]);
+        $this->assertSame(['Workers' => 4, 'Renewed' => '2 (50%)', 'Not renewed' => 1, 'Not submitted' => 0, 'Sent home (COM)' => 1, 'Opened to renewed, on average' => '35.0 days'], $this->figures($page));
+        $months = $this->chartRows($page);
+        $this->assertSame(['month' => '2026-12-01', 'renewed' => 2, 'not_renewed' => 1, 'com' => 0], end($months));
+        $this->assertSame([['month' => '2026-12-01', 'days' => 35.0]], $this->chartRows($page, 1));
+
+        $page->set('filters.period', null)->set('filters.outcome', 'not_submitted');
+        $this->assertSame(['Zaw Lin'], array_column(array_slice($this->exported($page), 1), 0));
+        $this->get(route('reports.print', 'outsource-renewals'))->assertOk()->assertSee('Aung Min');
+
+        Livewire::actingAs(User::factory()->create(['modules' => ['vdr', 'renewal']]))->test(Index::class, ['report' => 'outsource-renewals'])->assertSee(route('outsource-renewals.show', $renewal));
+        $this->actingAs(User::factory()->create(['modules' => ['renewal']]))->get(route('reports.index', 'outsource-renewals'))->assertForbidden();
     }
 
     public function test_payments_received_lists_a_days_receipts_for_the_payment_types_picked(): void

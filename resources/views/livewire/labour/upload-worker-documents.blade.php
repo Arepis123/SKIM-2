@@ -131,6 +131,11 @@
                                 @if ($isPassport)
                                     <flux:input wire:model="newDetails.passport.issue_place" label="Place of issue" />
                                     <flux:date-picker wire:model="newDetails.passport.expires_at" label="Passport expiry" :min="today()->addDay()->toDateString()" selectable-header />
+                                    <flux:field>
+                                        <flux:label badge="Optional">Reason for change</flux:label>
+                                        @include('livewire.labour.partials.passport-reason', ['model' => 'newDetails.passport.reason'])
+                                        <flux:error name="newDetails.passport.reason" />
+                                    </flux:field>
                                 @else
                                     <flux:date-picker wire:model="newDetails.permit.expires_at" label="Permit expiry"
                                         :max="\App\Models\Worker::latestPermitExpiry($worker->permit_expires_at)->toDateString()" selectable-header />

@@ -52,6 +52,7 @@ class Index extends Component
         $areas['Approvals']['stand-ins'] = 'Stand-Ins'; // Configuration\StandIns
         $areas['Approvals']['status-lists'] = 'Status Lists'; // Configuration\StatusLists
         $areas['Renewal']['fomema-fees'] = 'FOMEMA Fees'; // Settings: Configuration\FomemaFees
+        $areas['Renewal']['green-card-fee'] = 'Green Card Fee'; // a Setting: Configuration\GreenCardFee
 
         $areas['Finance']['receipt-fees'] = 'Receipt Fees'; // Settings: Configuration\ReceiptFees
         $areas['Finance']['country-fees'] = 'Fees by Country'; // kept on each nationality: Configuration\CountryFees

@@ -243,12 +243,12 @@ class WorkerDetailsTest extends TestCase
             ->assertSee('Another worker has this passport no.')
             ->set('uploads.0.file_no', '')->call('submit')->assertHasErrors('uploads.0.file_no')
             ->set('uploads.0.file_no', 'c 3194402')->set('numberChoices.passport', 'new')->call('submit')->assertHasErrors(['newDetails.passport.expires_at' => 'required'])
-            ->set('newDetails.passport.issue_place', 'Medan')->set('newDetails.passport.expires_at', '2036-01-31')->call('submit')->assertHasNoErrors();
+            ->set('newDetails.passport.issue_place', 'Medan')->set('newDetails.passport.expires_at', '2036-01-31')->set('newDetails.passport.reason', 'Pages full')->call('submit')->assertHasNoErrors();
         $this->assertSame('1 document uploaded. New passport C3194402; E2087904 is now the old passport no.', session('toast'));
         $page->set('docType', 'passport')->assertSee('C3194402-PASS-1.pdf');
         $worker->refresh();
         $this->assertSame(['C3194402', 'E2087904', 'Medan', '2036-01-31'], [$worker->passport_no, $worker->old_passport_no, $worker->passport_issue_place, $worker->passport_expires_at->toDateString()]);
-        $this->assertSame(['E2087904', 'New passport uploaded'], [$worker->pastPassports()->sole()->passport_no, $worker->pastPassports()->sole()->note]);
+        $this->assertSame(['E2087904', 'New passport uploaded', 'Pages full'], [$worker->pastPassports()->sole()->passport_no, $worker->pastPassports()->sole()->note, $worker->pastPassports()->sole()->reason]);
 
         // A mistake in the no. put right by an upload: corrected in place, nothing kept or moved.
         $upload()->set('incoming', [$pdf('passport-scan.pdf')])->set('uploads.0.file_no', 'C3194403')
@@ -452,7 +452,7 @@ class WorkerDetailsTest extends TestCase
         $worker->update(['date_of_birth' => null]);
         $edit('bank')->call('addRow', 'bank_accounts')->set('form.bank_accounts.0.bank_name', 'Maybank')->set('form.bank_accounts.0.account_no', '114012345678')
             ->call('submit')->assertHasNoErrors()->assertRedirect($tab('biodata'));
-        $this->assertSame([['bank_name' => 'Maybank', 'account_no' => '114012345678']], $worker->fresh()->savedBankAccounts());
+        $this->assertSame([['bank_name' => 'Maybank', 'account_no' => '114012345678', 'holder_name' => null]], $worker->fresh()->savedBankAccounts());
         $edit()->call('submit')->assertHasNoErrors()->assertRedirect(route('labour.workers.show', $worker));
         $this->assertSame('Nothing changed.', session('toast'));
     }
@@ -471,10 +471,11 @@ class WorkerDetailsTest extends TestCase
 
         // A new passport added: the one it replaces is kept, with its place of issue and expiry, when, by whom and how
         $edit()->call('addRow', 'new_passport')->set('form.new_passport.0.passport_no', 'E3100200')->set('form.new_passport.0.issue_place', 'Medan')
-            ->set('form.new_passport.0.expires_at', '2036-03-01')->call('submit')->assertHasNoErrors();
+            ->set('form.new_passport.0.expires_at', '2036-03-01')->set('form.new_passport.0.reason', ' Passport lost ')->call('submit')->assertHasNoErrors();
         $passport = $worker->pastPassports()->sole();
-        $this->assertSame(['E2087904', 'Pematang Siantar', '2033-01-11', today()->toDateString(), 'Farah Aziz', 'Added in Edit Worker'],
-            [$passport->passport_no, $passport->issue_place, $passport->expires_at->toDateString(), $passport->replaced_on->toDateString(), $passport->replaced_by, $passport->note]);
+        $this->assertSame(['E2087904', 'Pematang Siantar', '2033-01-11', today()->toDateString(), 'Farah Aziz', 'Added in Edit Worker', 'Passport lost'],
+            [$passport->passport_no, $passport->issue_place, $passport->expires_at->toDateString(), $passport->replaced_on->toDateString(), $passport->replaced_by, $passport->note, $passport->reason]);
+        Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker->fresh()])->assertSeeInOrder(['Past passports and permits', 'E2087904', 'Added in Edit Worker', 'Passport lost']);
 
         // A new permit: at most a year after the one now, the one it replaces kept
         $edit()->call('addRow', 'new_permit')->set('form.new_permit.0.expires_at', $oldPermitExpiry->copy()->addYear()->addDay()->toDateString())
@@ -696,7 +697,7 @@ class WorkerDetailsTest extends TestCase
         $page->call('submit')->assertHasNoErrors();
 
         $worker->refresh();
-        $this->assertSame([['bank_name' => 'CIMB Bank', 'account_no' => '7001234567'], ['bank_name' => 'Maybank', 'account_no' => '114012345678']], $worker->savedBankAccounts());
+        $this->assertSame([['bank_name' => 'CIMB Bank', 'account_no' => '7001234567', 'holder_name' => null], ['bank_name' => 'Maybank', 'account_no' => '114012345678', 'holder_name' => null]], $worker->savedBankAccounts());
         $this->assertSame([true, 'CIMB Bank, Maybank'], [$worker->compliance()['bank']['ok'], $worker->compliance()['bank']['note']]);
         Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker])
             ->assertSeeInOrder(['Bank and contributions', 'Bank accounts', 'CIMB Bank', '7001234567', 'Maybank', '114012345678', 'Bank draft']);
@@ -713,8 +714,34 @@ class WorkerDetailsTest extends TestCase
             "bank_accounts.a{$maybank->id}.account_no" => ['label' => 'Maybank · Account no.', 'before' => '114012345678', 'after' => '114012345679', 'follows' => null],
         ], $page->instance()->changeList['bank']['changes']);
         $page->call('submit')->assertHasNoErrors();
-        $this->assertSame([['bank_name' => 'Maybank', 'account_no' => '114012345679']], $worker->fresh()->savedBankAccounts());
+        $this->assertSame([['bank_name' => 'Maybank', 'account_no' => '114012345679', 'holder_name' => null]], $worker->fresh()->savedBankAccounts());
         $this->assertSame(['bank_accounts' => ['CIMB Bank 7001234567, Maybank 114012345678', 'Maybank 114012345679']], ActivityLog::where('action', 'updated')->latest('id')->first()->fields);
+
+        // Whose name the account is in, added to the account on record: still one account
+        $account = $worker->fresh()->bankAccounts->sole();
+        $page = $edit()->set('form.bank_accounts.0.holder_name', ' Riadi Santoso ')->call('review');
+        $this->assertSame([
+            "bank_accounts.a{$account->id}.holder_name" => ['label' => 'Maybank · Account holder', 'before' => null, 'after' => 'Riadi Santoso', 'follows' => null],
+        ], $page->instance()->changeList['bank']['changes']);
+        $page->call('submit')->assertHasNoErrors();
+        $this->assertSame([$account->id, 'Riadi Santoso'], [$worker->fresh()->bankAccounts->sole()->id, $worker->fresh()->bankAccounts->sole()->holder_name]);
+        $this->assertSame(['bank_accounts' => ['Maybank 114012345679', 'Maybank 114012345679 (Riadi Santoso)']], ActivityLog::where('action', 'updated')->latest('id')->first()->fields);
+        Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker->fresh()])->assertSeeInOrder(['Bank accounts', '114012345679', 'Riadi Santoso', 'Bank draft']);
+    }
+
+    public function test_a_workers_email_is_optional_and_must_be_one(): void
+    {
+        $worker = $this->riadi($this->contractor(), $this->contractor());
+        $staff = User::factory()->create();
+        $edit = fn () => Livewire::actingAs($staff)->test(EditWorker::class, ['worker' => $worker->fresh()]);
+
+        $edit()->set('form.email', 'riadi at example')->call('submit')->assertHasErrors(['form.email' => 'email']);
+        $edit()->set('form.email', 'riadi@example.com')->call('submit')->assertHasNoErrors();
+        $this->assertSame('riadi@example.com', $worker->fresh()->email);
+        Livewire::actingAs($staff)->test(WorkerDetails::class, ['worker' => $worker->fresh()])->assertSeeInOrder(['Phone', 'Email', 'riadi@example.com', 'Current address']);
+
+        $edit()->set('form.email', '')->call('submit')->assertHasNoErrors();
+        $this->assertNull($worker->fresh()->email);
     }
 
     public function test_the_list_to_confirm_opens_only_for_changes_that_pass_and_closes_once_nothing_is_left(): void

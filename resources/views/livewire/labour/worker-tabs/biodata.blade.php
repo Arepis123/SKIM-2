@@ -34,6 +34,11 @@
             <flux:heading>{{ $worker->phone ?? '—' }}</flux:heading>
         </div>
 
+        <div>
+            <flux:text>Email</flux:text>
+            <flux:heading>{{ $worker->email ?? '—' }}</flux:heading>
+        </div>
+
         <div class="sm:col-span-2">
             <flux:text>Current address</flux:text>
             <flux:heading>{{ implode(', ', $worker->addressLines()) ?: '—' }}</flux:heading>
@@ -132,7 +137,12 @@
                     <div class="bank-account-list">
                         @foreach ($worker->bankAccounts as $account)
                             <flux:heading>{{ $account->bank_name ?? '—' }}</flux:heading>
-                            <flux:heading class="tabular">{{ $account->account_no ?? '—' }}</flux:heading>
+                            <div>
+                                <flux:heading class="tabular">{{ $account->account_no ?? '—' }}</flux:heading>
+                                @if ($account->holder_name)
+                                    <flux:text size="sm">{{ $account->holder_name }}</flux:text>
+                                @endif
+                            </div>
                         @endforeach
                     </div>
                 @endif
@@ -183,6 +193,7 @@
                         <flux:table.column>Replaced on</flux:table.column>
                         <flux:table.column>By</flux:table.column>
                         <flux:table.column>How</flux:table.column>
+                        <flux:table.column>Reason</flux:table.column>
                     </flux:table.columns>
                     <flux:table.rows>
                         @foreach ($pastPassports as $passport)
@@ -193,6 +204,7 @@
                                 <flux:table.cell>{{ $passport->replaced_on?->format('d M Y') ?? '—' }}</flux:table.cell>
                                 <flux:table.cell>{{ $passport->replaced_by ?? '—' }}</flux:table.cell>
                                 <flux:table.cell>{{ $passport->note ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $passport->reason ?? '—' }}</flux:table.cell>
                             </flux:table.row>
                         @endforeach
                         @if ($oldOnRecordOnly)
@@ -203,6 +215,7 @@
                                 <flux:table.cell>—</flux:table.cell>
                                 <flux:table.cell>—</flux:table.cell>
                                 <flux:table.cell>The old passport no. on the record</flux:table.cell>
+                                <flux:table.cell>—</flux:table.cell>
                             </flux:table.row>
                         @endif
                     </flux:table.rows>

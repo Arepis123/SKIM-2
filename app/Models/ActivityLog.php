@@ -114,7 +114,6 @@ class ActivityLog extends Model
         VdrWorkorder::class => 'vdr',
         VdrBatch::class => 'vdr',
         VdrBatchWorker::class => 'vdr',
-        VdrBiodata::class => 'vdr',
         VdrDocument::class => 'vdr',
         VdrLog::class => 'vdr',
         VdrQuota::class => 'vdr',
@@ -192,7 +191,7 @@ class ActivityLog extends Model
         OutsourceRenewalLog::class => ['relations' => ['renewal'], 'pointers' => ['outsource_renewal_id'], 'text' => 'remarks'],
         LocalTransferLog::class => ['relations' => ['transfer'], 'pointers' => ['local_transfer_id'], 'text' => 'remarks'],
         WorkerContract::class => ['relations' => ['worker'], 'pointers' => ['worker_id'], 'text' => null],
-        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id'], 'text' => null],
+        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id', 'outsource_renewal_worker_id', 'permit_renewal_worker_id', 'worker_id'], 'text' => null],
     ];
 
     /**
@@ -225,8 +224,11 @@ class ActivityLog extends Model
         'requested_by_name' => 'Requested by', 'decided_by_name' => 'Decided by', 'approver_id' => 'Approver',
         'retired_at' => 'Removed on', 'retired_by_id' => 'Removed by', 'on_behalf_of_name' => 'On behalf of', 'capacity' => 'Decided as',
         'approver_name' => 'Approver', 'stand_in_name' => 'Stand-in', 'starts_on' => 'From', 'ends_on' => 'To', 'set_by_name' => 'Set by', 'ended_by_name' => 'Ended by',
-        'cv_printed_at' => 'CV printed', 'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'plks_printed_at' => 'PLKS printed',
+        'cv_printed_at' => 'CV printed', 'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'plks_printed_at' => 'Received from JIM',
         'is_ptm' => 'PTM', 'ptm_at' => 'PTM on', 'no_plks_at' => 'No PLKS since', 'no_plks_reason' => 'No PLKS reason',
+        'no_green_card_at' => 'No green card since',
+        'gc_processed_at' => 'GC/TP processed', 'gc_processed_by' => 'GC/TP processed by', 'gc_by_employer' => 'Green card paid by the employer', 'gc_paid_at' => 'Green card paid',
+        'eclab_receipt_no' => 'e-CLAB receipt no.',
     ];
 
     /** Seeding and the legacy import write thousands of records: not a person's doing (withoutRecording). */
@@ -461,7 +463,7 @@ class ActivityLog extends Model
             $part instanceof ApprovalRequestStep => $part->name,
             $part instanceof DoneMark => $part->isUndo() ? 'done undone' : 'marked as done',
             $part instanceof WorkerContract => 'contract',
-            $part instanceof PaymentRequestWorker => $part->worker ? self::nameOf($part->worker) : 'worker',
+            $part instanceof PaymentRequestWorker => $part->name !== '' ? "{$part->name} ({$part->passport_no})" : 'worker',
             method_exists($part, 'stepLabel') => $part->isReturned() ? 'returned at “'.$part->stepLabel().'”' : $part->stepLabel(),
             default => 'tracking log',
         };

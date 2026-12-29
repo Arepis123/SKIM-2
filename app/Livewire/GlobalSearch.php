@@ -314,6 +314,7 @@ class GlobalSearch extends Component
             $this->edits('labour') ? ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave.create')] : null,
             $this->edits('local-transfer') ? ['key' => 'new-transfer', 'icon' => 'handshake', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')] : null,
             $this->edits('vdr') ? ['key' => 'new-workorder', 'icon' => 'id-card-lanyard', 'title' => 'New VDR workorder', 'words' => 'new workers quota visa', 'url' => route('vdr.workorders.create')] : null,
+            $this->edits('renewal') ? ['key' => 'new-payment-request', 'icon' => 'banknote', 'title' => 'New payment request', 'words' => 'renewal fomema lanjutan green card kad hijau bayaran', 'url' => route('payment-requests.create')] : null,
             $this->edits('finance') ? ['key' => 'new-payment-advice', 'icon' => 'send', 'title' => 'New payment advice', 'words' => 'finance quotation fees to pay bayaran', 'url' => route('finance.advices.create')] : null,
             $this->edits('finance') ? ['key' => 'new-receipt', 'icon' => 'receipt-text', 'title' => 'New receipt', 'words' => 'finance payment official resit bayaran', 'url' => route('finance.receipts.create')] : null,
         ]), $q);
@@ -337,8 +338,8 @@ class GlobalSearch extends Component
             $this->opens('local-transfer') ? ['key' => 'local-transfers', 'icon' => 'handshake', 'title' => 'All Local Transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'VDR', 'words' => 'statistics summary new workers', 'url' => route('vdr.dashboard')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-workorders', 'icon' => 'id-card-lanyard', 'title' => 'All VDRs', 'meta' => 'VDR', 'words' => 'workorders new workers visa batch pekerja baru', 'url' => route('vdr.workorders.index')] : null,
-            $this->opens('vdr') ? ['key' => 'vdr-candidates', 'icon' => 'users', 'title' => 'Candidates', 'meta' => 'VDR', 'words' => 'biodata new workers recruitment calon pekerja baru', 'url' => route('vdr.candidates.index')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-quotas', 'icon' => 'ticket', 'title' => 'Quota', 'meta' => 'VDR', 'words' => 'kuota kdn 446 clab client approval balance', 'url' => route('vdr.quotas.index')] : null,
+            $this->opens('renewal') ? ['key' => 'payment-requests', 'icon' => 'banknote', 'title' => 'Payment Requests', 'meta' => 'Renewal', 'words' => 'fomema lanjutan green card kad hijau to pay bayaran', 'url' => route('payment-requests.index')] : null,
             $this->opens('finance') ? ['key' => 'finance-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Finance', 'words' => 'statistics summary payments received', 'url' => route('finance.dashboard')] : null,
             $this->opens('finance') ? ['key' => 'payment-advices', 'icon' => 'send', 'title' => 'Payment Advices', 'meta' => 'Finance', 'words' => 'quotation fees to pay awaiting bayaran', 'url' => route('finance.advices.index')] : null,
             $this->opens('finance') ? ['key' => 'receipts', 'icon' => 'receipt-text', 'title' => 'All Receipts', 'meta' => 'Finance', 'words' => 'official receipt payment resit bayaran', 'url' => route('finance.receipts.index')] : null,

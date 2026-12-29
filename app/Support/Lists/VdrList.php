@@ -68,7 +68,8 @@ class VdrList extends ListDefinition
     public const NUMERIC = ['quota_left', 'batches_count'];
 
     /**
-     * Joined to the contractor and the quota approval, to search and sort by them.
+     * Joined to the contractor and the quota approval, to search and sort by them. The search also finds a batch by its
+     * no. or receipt no., and a worker in one by name, FWCMS ref., proforma invoice or the start of a passport no., theirs now in Labour too.
      *
      * @param  array{workerType: string, search: string, quota: string, stage: string, tag: string, waiting: bool, dueBack: bool, sortBy: string, sortDirection: string}  $filters
      */
@@ -78,6 +79,7 @@ class VdrList extends ListDefinition
         $direction = $filters['sortDirection'] === 'asc' ? 'asc' : 'desc';
         $search = trim($filters['search']);
         $term = '%'.$search.'%';
+        $passportNo = Worker::cleanPassportNo($search);
 
         return VdrWorkorder::query()
             ->select('vdr_workorders.*')
@@ -88,7 +90,13 @@ class VdrList extends ListDefinition
                 ->where('vdr_workorders.workorder_no', 'like', $term)
                 ->orWhere('contractors.name', 'like', $term)
                 ->orWhere('contractors.clab_id', 'like', $term)
-                ->orWhere('vdr_quotas.approval_no', 'like', $term)))
+                ->orWhere('vdr_quotas.approval_no', 'like', $term)
+                ->orWhere('vdr_workorders.ack_no', 'like', $term)
+                ->orWhereIn('vdr_workorders.id', VdrBatch::select('vdr_workorder_id')->where(fn ($q) => $q->where('receipt_no', 'like', $search.'%')->when(ctype_digit($search), fn ($q) => $q->orWhere('batch_no', (int) $search))))
+                ->orWhereIn('vdr_workorders.id', VdrBatch::select('vdr_batches.vdr_workorder_id')->join('vdr_batch_workers', 'vdr_batch_workers.vdr_batch_id', '=', 'vdr_batches.id')
+                    ->leftJoin('workers', 'workers.id', '=', 'vdr_batch_workers.worker_id')
+                    ->where(fn ($q) => $q->where('vdr_batch_workers.name', 'like', $term)->orWhere('vdr_batch_workers.fwcms_ref', 'like', $search.'%')->orWhere('vdr_batch_workers.proforma_invoice', 'like', $term)
+                        ->orWhere('vdr_batch_workers.passport_no', 'like', $passportNo.'%')->orWhere('workers.passport_no', 'like', $passportNo.'%')))))
             ->when(isset(VdrWorkorder::QUOTA_STATES[$filters['quota']]), fn ($q) => $q->quotaState($filters['quota']))
             ->when(isset(VdrBatch::STAGES[$filters['stage']]), fn ($q) => $q->whereHas('batches', fn ($q) => $q->atStage($filters['stage'])))
             ->when(isset(Tag::COLORS[$filters['tag']]), fn ($q) => $q->taggedBy($user, $filters['tag']))

@@ -10,7 +10,6 @@ use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrBatchWorker;
-use App\Models\VdrBiodata;
 use App\Models\VdrDocument;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
@@ -34,8 +33,7 @@ use Illuminate\Support\Str;
  * VDR sample data, all made up. Every active contractor has a workorder (a few have two) from the last
  * 16 months, with its quota approval, its Act 446 approval (now and then for fewer workers) and batches. Older
  * batches are further along: drafts are a few days old, completed ones months old. Some workers did not turn
- * up (PTM); the batch after one with PTM workers is a replacement batch. A pool of biodata not yet applied for
- * stands in for the recruitment system. About one workorder in four is for Outsource workers, the rest for Normal:
+ * up (PTM); the batch after one with PTM workers is a replacement batch. About one workorder in four is for Outsource workers, the rest for Normal:
  * their batches' workers come on an eVisa instead of a Calling Visa, and go to the contractor on CLAB's 12-month
  * contract (generated before the handover; half the outsource batches still waiting for their handover have it
  * already). Each worker's own contract row comes from WorkerContractSeeder. In a few batches that arrived, a worker is
@@ -43,7 +41,7 @@ use Illuminate\Support\Str;
  *
  * CLAB's own quotas (CLAB_QUOTAS): each batch went to FWCMS under the valid one expiring soonest with room for
  * it (a case-to-case quota for its contractor first), so the older ones are used up or expired. Workers handed
- * over to their contractor are in Labour, with their PLKS once the batch is complete; a rerun removes them first.
+ * over to their contractor are in Labour, with their permit once their PLKS is received; a rerun removes them first.
  *
  * Documents (samples, no file behind them): each workorder's letters, with its basic required documents ticked
  * off (the agreement with CLAB only from a new employer), and each batch's files as it reached each stage.
@@ -64,7 +62,7 @@ class VdrSeeder extends Seeder
 {
     private const OFFICERS = ['Nor Hayati Ahmad', 'Faizal Rahim', 'Lim Siew Peng', 'Aida Kamaruddin', 'Chong Mei Ling'];
 
-    /** Given names and family names per country, combined into candidate names. */
+    /** Given names and family names per country, combined into worker names. */
     private const NAMES = [
         'Indonesia' => [
             ['Budi', 'Agus', 'Dedi', 'Slamet', 'Joko', 'Hendra', 'Rudi', 'Wahyu', 'Eko', 'Bambang', 'Teguh', 'Yusuf', 'Arif', 'Sigit', 'Rahmat', 'Fajar', 'Iwan', 'Suparman', 'Dani', 'Andi'],
@@ -106,9 +104,6 @@ class VdrSeeder extends Seeder
         'India' => ['Coromandel Skill Placements'],
         'Vietnam' => ['Saigon Bridge Workforce JSC'],
     ];
-
-    /** CLAB's candidates not yet applied for, per country. */
-    private const SPARE_CLAB_BIODATA = ['Indonesia' => 40, 'Bangladesh' => 30, 'Nepal' => 20, 'Myanmar' => 15, 'India' => 10, 'Vietnam' => 8];
 
     private const QUOTA_SIZES = [5, 8, 10, 10, 12, 15, 15, 20, 25, 30, 40];
 
@@ -190,8 +185,6 @@ class VdrSeeder extends Seeder
         ['Contractor to confirm the country for the next batch.', 'Confirmed: same country as before.'],
     ];
 
-    private int $biodataNo = 0;
-
     /** @var array<string, ?User> Who ticks Received and Processed: the first on each status list. */
     private array $tickers = [];
 
@@ -229,7 +222,7 @@ class VdrSeeder extends Seeder
         $handedOver = DB::table('vdr_batch_workers')->whereNotNull('worker_id')->pluck('worker_id');
         $contractorIds = Worker::whereKey($handedOver)->distinct()->pluck('contractor_id');
         Worker::whereKey($handedOver)->delete();
-        foreach (['vdr_documents', 'vdr_logs', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders', 'vdr_biodata'] as $table) {
+        foreach (['vdr_documents', 'vdr_logs', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders'] as $table) {
             DB::table($table)->delete();
         }
 
@@ -285,7 +278,6 @@ class VdrSeeder extends Seeder
         }
 
         Carbon::setTestNow();
-        $this->spareBiodata($plans);
         // Last, so the rest of the data stays the same with or without them
         $this->documents($plans);
 
@@ -624,18 +616,11 @@ class VdrSeeder extends Seeder
         $ptmLeft = $batch['ptm'];
 
         for ($i = 0; $i < $batch['size']; $i++) {
-            $own = $this->chance(65);
-            $candidate = $this->biodata($batch['country'], $own ? $contractor : null, $batch['at']->copy()->subDays(mt_rand(5, 40)));
             $ptm = $rank >= 4 && $ptmLeft > 0 && ($ptmLeft >= $batch['size'] - $i || $this->chance(30));
             $ptmLeft -= $ptm ? 1 : 0;
 
             $model->workers()->create([
-                'vdr_biodata_id' => $candidate->id,
-                'name' => $candidate->name,
-                'passport_no' => $candidate->passport_no,
-                'nationality' => $candidate->nationality,
-                'recruiter_id' => $candidate->recruiter_id,
-                'biodata_type' => $candidate->type,
+                ...$this->biodata($batch['country'], $plan['workorder']->isOutsource(), $batch['at']),
                 'fwcms_ref' => $rank >= 2 ? sprintf('BPA/FWCMS/RDAW%010d', mt_rand(1000000000, 1999999999)) : null,
                 'cv_receipt_no' => $rank >= 3 ? sprintf('%s%07dG', $batch['at']->format('y'), mt_rand(1000000, 9999999)) : null,
                 'entry_date' => $rank >= 4 && ! $ptm ? min(today()->subDay(), $batch['at']->copy()->addDays(mt_rand(24, 38))) : null,
@@ -664,11 +649,11 @@ class VdrSeeder extends Seeder
      */
     private function history(VdrBatch $batch, array $plan): void
     {
-        $count = $plan['size'];
-        $workers = $count.' '.str('worker')->plural($count);
+        $names = $batch->workers()->pluck('name');
         $at = $batch->created_at->copy();
-        $this->log($batch, $at, "Batch registered as a draft with {$workers}.", $batch->attending_officer);
-        $this->log($batch->workorder, $at, "Batch {$batch->batch_no} registered: {$workers} from {$batch->country}.", $batch->attending_officer);
+        $this->log($batch, $at, 'Batch registered as a draft.', $batch->attending_officer);
+        $this->log($batch, $at, 'Added '.$names->count().' '.str('worker')->plural($names->count()).': '.$names->join(', ').'.', $batch->attending_officer);
+        $this->log($batch->workorder, $at, "Batch {$batch->batch_no} registered, for workers from {$batch->country}.", $batch->attending_officer);
 
         $rank = self::RANK[$plan['status']];
         if ($plan['status'] !== 'draft' || $plan['returned']) {
@@ -781,7 +766,7 @@ class VdrSeeder extends Seeder
 
     /**
      * Events after it was approved: FWCMS under a CLAB quota, the Calling Visa, arrival, handover (the workers
-     * who came join Labour) and the PLKS, or how it ended. Each also fills in the batch's date for it.
+     * who came join Labour), JIM with the PLKS and green cards, or how it ended. Each also fills in the batch's date for it.
      */
     private function afterApproval(VdrBatch $batch, array $plan, Carbon $approvedAt): void
     {
@@ -856,20 +841,56 @@ class VdrSeeder extends Seeder
         }
 
         $handedOver = $this->past($arrivedAt->copy()->addDays(mt_rand(7, 14))->setTime(mt_rand(9, 16), mt_rand(0, 59)));
-        $completed = $rank >= 6 ? $this->past($arrivedAt->copy()->addDays(mt_rand(30, 60))->setTime(mt_rand(9, 16), mt_rand(0, 59)))->max($handedOver->copy()->addDay()) : null;
+        $permitsAt = $rank >= 6 ? $this->past($arrivedAt->copy()->addDays(mt_rand(30, 60))->setTime(mt_rand(9, 16), mt_rand(0, 59)))->max($handedOver->copy()->addDay()) : null;
         // Outsource: the contract a couple of days before the handover, its year from the handover date
         $contractEnd = $outsource ? OutsourceContract::end($handedOver->copy()->startOfDay()) : null;
         if ($outsource) {
             $this->contract($batch, $handedOver->copy()->subDays(2)->max($arrivedAt->copy()->addHour()), $officer, $handedOver->copy()->startOfDay());
         }
-        $this->joinLabour($batch, $handedOver, $completed, $contractEnd);
+        $this->joinLabour($batch, $handedOver, $permitsAt, $contractEnd);
         $batch->update(['handed_over_at' => $handedOver->toDateString()]);
-        $this->log($batch, $handedOver, "Handed over to the contractor: {$came} ".str('worker')->plural($came).' added to Labour. PLKS applied for.'
+        $this->log($batch, $handedOver, "Handed over to the contractor: {$came} ".str('worker')->plural($came).' added to Labour.'
             .($contractEnd ? " On contract for one year, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $officer);
-        if ($completed) {
-            $batch->update(['completed_at' => $completed->toDateString()]);
-            $batch->workers()->whereNotNull('worker_id')->update(['plks_printed_at' => $completed->toDateString()]);
-            $this->log($batch, $completed, "PLKS issued for {$came} ".str('worker')->plural($came).'. Batch completed.', $officer);
+        $this->firstPermits($batch, $handedOver, $permitsAt, $officer);
+    }
+
+    /**
+     * After the handover: submitted to JIM a week later, the PLKS back on $permitsAt, or 17 days later in a batch still
+     * open, and the green cards processed 4 days after it and received 10 days after that, as in legacy. How far an open
+     * batch is goes by its number, not drawn, so the rest of the demo data stays the same: one in four is still to be
+     * submitted, one is with JIM, one has its PLKS, and one its green cards processed.
+     */
+    private function firstPermits(VdrBatch $batch, Carbon $handedOver, ?Carbon $permitsAt, string $officer): void
+    {
+        $workers = $batch->workers()->whereNotNull('worker_id')->with('labourWorker')->get();
+        $for = ' for '.$workers->count().' '.str('worker')->plural($workers->count());
+        $steps = $permitsAt ? 5 : $batch->batch_no % 4;
+        $submitted = $handedOver->copy()->addDays(7)->min($permitsAt?->copy()->subDay() ?? $handedOver->copy()->addDays(7));
+        $permitsAt ??= $submitted->copy()->addDays(17);
+        $processed = $permitsAt->copy()->addDays(4);
+        $received = $processed->copy()->addDays(10);
+        if ($steps === 5) {
+            [$processed, $received] = [$this->past($processed)->max($permitsAt), $this->past($received)->max($permitsAt)];
+        }
+        $invoice = sprintf('PFHQP1%s%06d', $processed->format('ym'), 30000 + $batch->batch_no);
+
+        foreach ([
+            [1, $submitted, 'jim_submitted', ['jim_submitted_at' => $submitted->toDateString()], "Submitted to JIM on {$submitted->format('d M Y')}{$for}."],
+            [2, $permitsAt, 'jim_received', ['plks_printed_at' => $permitsAt->toDateString()], "PLKS received from JIM{$for}."],
+            [3, $processed, 'jim_received', ['green_card_processed_at' => $processed->toDateString(), 'proforma_invoice' => $invoice], "Green cards processed on proforma invoice {$invoice}{$for}."],
+            [5, $received, 'completed', ['green_card_received_at' => $received->toDateString()], "Green cards received{$for}. Batch completed."],
+        ] as [$step, $at, $status, $dates, $event]) {
+            if ($steps < $step || $at->isFuture()) {
+                return;
+            }
+            $batch->workers()->whereNotNull('worker_id')->update($dates);
+            $batch->update(['status' => $status] + ($status === 'completed' ? ['completed_at' => $at->toDateString()] : []));
+            $this->log($batch, $at, $event, $officer);
+            if ($step === 2) {
+                $workers->filter(fn (VdrBatchWorker $worker) => $worker->labourWorker->permit_no === null)->each(fn (VdrBatchWorker $worker) => $worker->labourWorker->update([
+                    'permit_no' => sprintf('EP%06d%09dC%02d', $batch->batch_no, $worker->id, $worker->id % 100), 'permit_expires_at' => $permitsAt->copy()->addYear()->subDay()->toDateString(),
+                ]));
+            }
         }
     }
 
@@ -947,7 +968,7 @@ class VdrSeeder extends Seeder
     private function joinLabour(VdrBatch $batch, Carbon $handedOver, ?Carbon $permitsIssued, ?Carbon $contractEnd = null): void
     {
         $contractorId = $batch->workorder->contractor_id;
-        foreach ($batch->workers()->with('biodata', 'batch')->where('is_ptm', false)->get() as $worker) {
+        foreach ($batch->workers()->with('batch')->where('is_ptm', false)->get() as $worker) {
             $labour = Worker::create($worker->labourAttributes() + [
                 'contractor_id' => $contractorId,
                 'type' => $batch->workorder->worker_type,
@@ -1081,43 +1102,26 @@ class VdrSeeder extends Seeder
         return $at->copy()->min($this->now->copy()->subMinutes(30));
     }
 
-    /** Candidates not applied for yet: CLAB's for any contractor, and each open workorder's own. */
-    private function spareBiodata(array $plans): void
+    /**
+     * A made-up worker from $country, applied for on $appliedAt under a workorder for Normal or $outsource workers: mostly
+     * on the contractor's own biodata, now and then on CLAB's after an interview.
+     *
+     * @return array<string, mixed>
+     */
+    private function biodata(string $country, bool $outsource, CarbonInterface $appliedAt): array
     {
-        foreach (self::SPARE_CLAB_BIODATA as $country => $count) {
-            for ($i = 0; $i < $count; $i++) {
-                $this->biodata($country, null, today()->subDays(mt_rand(1, 120)));
-            }
-        }
-
-        foreach ($plans as $plan) {
-            $workorder = $plan['workorder']->load('quota', 'act446Quota');
-            if ($workorder->quotaProblem()) {
-                continue;
-            }
-            for ($i = mt_rand(2, 6); $i > 0; $i--) {
-                $this->biodata($plan['country'], $plan['contractor'], today()->subDays(mt_rand(1, 60)));
-            }
-        }
-    }
-
-    /** A made-up candidate from $country: the contractor's own if $contractor is given, otherwise CLAB's. */
-    private function biodata(string $country, ?Contractor $contractor, CarbonInterface $receivedAt): VdrBiodata
-    {
-        $this->biodataNo++;
         $this->passportNo++;
 
+        $roll = mt_rand(1, 100);
         $name = $this->name($country);
         $towns = WorkerProfileSeeder::TOWNS[$country];
 
-        return VdrBiodata::create([
-            'reference_no' => sprintf('BIO-%s-%05d', $receivedAt->format('y'), 10000 + $this->biodataNo),
-            'type' => $contractor ? 'own' : 'clab',
-            'contractor_id' => $contractor?->id,
+        return [
+            'biodata_type' => ($roll <= 65 ? 'own' : ($roll <= 72 ? 'clab_iv' : 'clab')).($outsource ? '_outsource' : ''),
             'name' => $name,
             'passport_no' => sprintf('%s%07d', self::PASSPORT_PREFIXES[$country], 3200000 + $this->passportNo * 37),
             'passport_issue_place' => $this->pick($towns),
-            'passport_expires_at' => $receivedAt->copy()->addYears(mt_rand(3, 9))->addDays(mt_rand(0, 364)),
+            'passport_expires_at' => $appliedAt->copy()->addYears(mt_rand(3, 9))->addDays(mt_rand(0, 364)),
             'nationality' => $country,
             'gender' => 'M',
             'date_of_birth' => today()->subYears(mt_rand(21, 42))->subDays(mt_rand(0, 364)),
@@ -1128,8 +1132,7 @@ class VdrSeeder extends Seeder
             'recruiter_id' => Recruiter::named($this->pick(self::RECRUITERS[$country]), $country)->id,
             'trade' => $this->chance(55) ? 'GW' : $this->pick($this->tradeCodes),
             'salary' => $this->pick([1700, 1700, 1800, 1900, 2000]),
-            'received_at' => $receivedAt,
-        ]);
+        ];
     }
 
     /** A name not given yet in this country, if one is left after a few tries. */

@@ -328,6 +328,9 @@ class Worker extends Model
     /** How the passport or permit being replaced now was replaced, kept with the past one: see replacing(). */
     private static ?string $replacedHow = null;
 
+    /** Why the passport being replaced now was replaced ("Passport lost"), if staff said. */
+    private static ?string $replacedWhy = null;
+
     /** Whether the change being saved puts a mistake right rather than replacing anything: see correcting(). */
     private static bool $correcting = false;
 
@@ -354,6 +357,7 @@ class Worker extends Model
                     'passport_no' => $worker->getOriginal('passport_no'),
                     'issue_place' => $worker->getOriginal('passport_issue_place'),
                     'expires_at' => $worker->getOriginal('passport_expires_at'),
+                    'reason' => self::$replacedWhy,
                 ] + $how);
             }
             if (! self::$correcting && ($replaced('permit_no') || $replaced('permit_expires_at'))) {
@@ -384,7 +388,7 @@ class Worker extends Model
             ->where(fn (Builder $stage) => $stage->whereNull('stage')->orWhereIn('stage', $stages))
             ->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())->with('renewal')->get();
         $lines = [
-            ...$openBeforeResult(PermitRenewalWorker::query(), ['approved', 'submitted']),
+            ...$openBeforeResult(PermitRenewalWorker::query(), ['approved', 'submitted', 'paid']),
             ...$openBeforeResult(OutsourceRenewalWorker::query(), ['approved', 'submitted', 'paid']),
         ];
         $by = auth()->user()?->name ?? ActivityLog::SKIM;
@@ -419,46 +423,43 @@ class Worker extends Model
     /**
      * The passport no. changed here while the VDR batch the worker came in is still open: the batch's copy of it, which
      * its letters and Record PLKS show, follows, and its tracking log says so. A new passport does until their PLKS is
-     * issued: from then on the batch keeps the one it was issued on, unless that is the no. put right. A mistake put
-     * right also corrects their biodata as a candidate, where it was keyed in: the wrong no. may be someone else's.
+     * issued: from then on the batch keeps the one it was issued on, unless that is the no. put right.
      *
      * @param  ?string  $before  the passport no. before this change
      * @param  bool  $corrected  it was put right (correcting()), not replaced
      */
     private function carryPassportToOpenBatch(?string $before, bool $corrected): void
     {
-        $place = $this->passport_no === null ? null : $this->vdrBatchWorker()->with('batch', 'biodata')->first();
+        $place = $this->passport_no === null ? null : $this->vdrBatchWorker()->with('batch')->first();
         if (! $place?->batch?->isWithFwcms() || $place->passport_no === $this->passport_no
-            || ($place->stage() === null && ! ($corrected && $place->passport_no === $before))) {
+            || (($place->stage() === null || $place->plks_printed_at !== null) && ! ($corrected && $place->passport_no === $before))) {
             return;
         }
 
         VdrLog::event($place->batch, $corrected
             ? "Passport no. of {$place->name} corrected from {$place->passport_no} to {$this->passport_no} in Labour."
             : "New passport {$this->passport_no} for {$place->name} (was {$place->passport_no}), from their record in Labour.", auth()->user()?->name ?? ActivityLog::SKIM);
-        $place->update(['passport_no' => $this->passport_no]);
-        if ($corrected && $place->biodata?->passport_no === $before) {
-            $place->biodata->update(['passport_no' => $this->passport_no]);
-        }
+        $place->update($this->only(['passport_no', 'passport_issue_place', 'passport_expires_at']));
     }
 
     /**
-     * Runs $change with $how ("PLKS renewal 100379/12/26", "Edit Worker"…) kept on any passport or permit it replaces.
+     * Runs $change with $how ("PLKS renewal 100379/12/26", "Edit Worker"…) kept on any passport or permit it replaces,
+     * and $passportReason on a passport.
      *
      * @template T
      *
      * @param  Closure(): T  $change
      * @return T
      */
-    public static function replacing(string $how, Closure $change): mixed
+    public static function replacing(string $how, Closure $change, ?string $passportReason = null): mixed
     {
-        $before = self::$replacedHow;
-        self::$replacedHow = $how;
+        $before = [self::$replacedHow, self::$replacedWhy];
+        [self::$replacedHow, self::$replacedWhy] = [$how, $passportReason];
 
         try {
             return $change();
         } finally {
-            self::$replacedHow = $before;
+            [self::$replacedHow, self::$replacedWhy] = $before;
         }
     }
 
@@ -639,18 +640,18 @@ class Worker extends Model
     /**
      * The worker's bank accounts as setBankAccounts takes them.
      *
-     * @return list<array{bank_name: ?string, account_no: ?string}>
+     * @return list<array{bank_name: ?string, account_no: ?string, holder_name: ?string}>
      */
     public function savedBankAccounts(): array
     {
-        return self::bankAccountRows($this->bankAccounts->map(fn (WorkerBankAccount $account) => $account->only('bank_name', 'account_no'))->all());
+        return self::bankAccountRows($this->bankAccounts->map(fn (WorkerBankAccount $account) => $account->only('bank_name', 'account_no', 'holder_name'))->all());
     }
 
     /**
-     * Gives the worker exactly these bank accounts (bank and account no.), logged on the worker as a change to its
-     * "Bank accounts".
+     * Gives the worker exactly these bank accounts (bank, account no. and whose name it is in), logged on the worker as a
+     * change to its "Bank accounts".
      *
-     * @param  list<array{bank_name?: ?string, account_no?: ?string}>  $accounts
+     * @param  list<array{bank_name?: ?string, account_no?: ?string, holder_name?: ?string}>  $accounts
      */
     public function setBankAccounts(array $accounts): void
     {
@@ -662,7 +663,7 @@ class Worker extends Model
         }
 
         DB::transaction(function () use ($accounts): void {
-            $kept = array_map(fn (array $account) => $this->bankAccounts()->firstOrCreate($account)->id, $accounts);
+            $kept = array_map(fn (array $account) => $this->bankAccounts()->updateOrCreate(Arr::only($account, ['bank_name', 'account_no']), Arr::only($account, 'holder_name'))->id, $accounts);
             $this->bankAccounts()->whereNotIn('id', $kept)->delete();
         });
         $this->unsetRelation('bankAccounts');
@@ -671,10 +672,10 @@ class Worker extends Model
     }
 
     /**
-     * Bank accounts as kept: trimmed, blanks as null, an account with neither left out, each account once, by bank.
+     * Bank accounts as kept: trimmed, blanks as null, one with neither bank nor account no. left out, each account once, by bank.
      *
      * @param  array<mixed>  $accounts
-     * @return list<array{bank_name: ?string, account_no: ?string}>
+     * @return list<array{bank_name: ?string, account_no: ?string, holder_name: ?string}>
      */
     public static function bankAccountRows(array $accounts): array
     {
@@ -682,7 +683,7 @@ class Worker extends Model
 
         return collect($accounts)
             ->filter(fn (mixed $account) => is_array($account))
-            ->map(fn (array $account) => ['bank_name' => $text($account['bank_name'] ?? null), 'account_no' => $text($account['account_no'] ?? null)])
+            ->map(fn (array $account) => ['bank_name' => $text($account['bank_name'] ?? null), 'account_no' => $text($account['account_no'] ?? null), 'holder_name' => $text($account['holder_name'] ?? null)])
             ->reject(fn (array $account) => $account['bank_name'] === null && $account['account_no'] === null)
             ->unique(fn (array $account) => mb_strtolower($account['bank_name'].'|'.$account['account_no']))
             ->sortBy(fn (array $account) => mb_strtolower($account['bank_name'].'|'.$account['account_no']))
@@ -690,13 +691,13 @@ class Worker extends Model
     }
 
     /**
-     * Bank accounts as one line, for the activity log: "Maybank 114012345678, CIMB Bank 7001234567".
+     * Bank accounts as one line, for the activity log: "Maybank 114012345678 (Budi Santoso), CIMB Bank 7001234567".
      *
-     * @param  list<array{bank_name: ?string, account_no: ?string}>  $accounts
+     * @param  list<array{bank_name: ?string, account_no: ?string, holder_name: ?string}>  $accounts
      */
     public static function bankAccountsSummary(array $accounts): ?string
     {
-        return collect($accounts)->map(fn (array $account) => trim($account['bank_name'].' '.$account['account_no']))->join(', ') ?: null;
+        return collect($accounts)->map(fn (array $account) => trim($account['bank_name'].' '.$account['account_no'].($account['holder_name'] ? " ({$account['holder_name']})" : '')))->join(', ') ?: null;
     }
 
     /**

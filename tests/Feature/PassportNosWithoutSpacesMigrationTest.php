@@ -33,7 +33,11 @@ class PassportNosWithoutSpacesMigrationTest extends TestCase
         $renewal->workers()->update(['new_passport_no' => 'n 4444444']);
         $changed = $hari->fresh()->updated_at;
 
+        // Run where it stands among the migrations: before the biodata left its own table
+        $later = include database_path('migrations/2026_12_29_215257_move_biodata_onto_vdr_batch_workers.php');
+        $later->down();
         (include database_path('migrations/2026_12_29_092440_save_passport_nos_without_spaces.php'))->up();
+        $later->up();
 
         $this->assertSame(['N2222222', 'N1111111'], [$ram->fresh()->passport_no, $ram->fresh()->old_passport_no]);
         $this->assertSame(['N0000000'], $ram->pastPassports()->pluck('passport_no')->all()); // the same passport: none is added

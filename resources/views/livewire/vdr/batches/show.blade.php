@@ -34,7 +34,7 @@
         $evisaOpen = $editsVdr && ($batch->evisaWaiting('submitted')->isNotEmpty() || $batch->evisaWaiting('printed')->isNotEmpty());
         $evisaAlongside = $evisaOpen && ($steps['visa']['modal'] ?? null) !== 'batch-evisa';
         $cvAlongside = $editsVdr && $batch->cvWaiting()->isNotEmpty() && ($steps['visa']['page'] ?? null) !== 'calling-visa';
-        $toArrive = in_array($batch->status, ['arrived', 'handed_over'], true) ? $batch->toArrive()->count() : 0;
+        $toArrive = in_array($batch->status, \App\Models\VdrBatch::ARRIVED_STAGES, true) ? $batch->toArrive()->count() : 0;
         $plksPrinted = $batch->workers->whereNotNull('plks_printed_at')->count();
         $standalone ??= false;
         $canMarkDone = $batch->canMarkDone(auth()->user());
@@ -102,11 +102,12 @@
                     @if ($quotaProblem)
                         <flux:tooltip :content="$quotaProblem">
                             <div>
-                                <flux:button disabled>Add workers</flux:button>
+                                <flux:button disabled>Add worker</flux:button>
                             </div>
                         </flux:tooltip>
                     @else
-                        <flux:button :href="route('vdr.batches.add-workers', ['batch' => $batch, ...$fromHere])" wire:navigate>Add workers</flux:button>
+                        <flux:button :href="route('vdr.batches.upload-workers', ['batch' => $batch, ...$fromHere])" wire:navigate>Upload workers</flux:button>
+                        <flux:button :href="route('vdr.batches.add-worker', ['batch' => $batch, ...$fromHere])" wire:navigate>Add worker</flux:button>
                     @endif
                 @elseif ($canSendBack)
                     <flux:button wire:click="startSendBack">Send back to draft</flux:button>
@@ -180,7 +181,7 @@
         </x-stat>
 
         <x-stat label="In this batch" icon="user-plus" color="blue" :value="$snapshot['this']">
-            {{ $batch->places_released_at ? $batch->workers->count().' given back' : 'OWN '.$types['own'].' · CLAB '.$types['clab'].($ptm ? ' · '.$ptm.' did not turn up' : '') }}
+            {{ $batch->places_released_at ? $batch->workers->count().' given back' : \App\Support\VdrBiodata::typeCountsLine($types).($ptm ? ' · '.$ptm.' did not turn up' : '') }}
         </x-stat>
 
         <x-stat label="Left after this batch" icon="calendar-clock" color="amber" :value="$snapshot['left']" :tone="$quota?->expiryTone()">
@@ -235,7 +236,9 @@
                         <flux:callout.text>
                             {{ $step['text'] }}
                             @if ($key === 'plks' && $plksPrinted)
-                                {{ $plksPrinted }} issued so far, {{ $step['workers']->count() }} to go.
+                                {{ $plksPrinted }} received so far, {{ $step['workers']->count() }} to go.
+                            @elseif ($key === 'green-card' && ($gcToProcess = $batch->greenCardWaiting('processed')->count()))
+                                {{ $gcToProcess }} still to be processed.
                             @endif
                             <x-info :about="$step['action']">
                                 @foreach ($step['info'] as $point)
@@ -263,16 +266,19 @@
         @elseif ($batch->status === 'completed')
             @php
                 $noPlks = $batch->workers->whereNotNull('no_plks_at')->count();
+                $noGreenCard = $batch->workers->whereNotNull('no_green_card_at')->count();
                 $inLabour = $batch->workers->whereNotNull('worker_id')->whereNull('no_plks_at')->count();
+                // Of batches completed before SKIM kept the green card, none was recorded
+                $greenCards = ! $noGreenCard && $batch->workers->contains(fn ($worker) => $worker->green_card_received_at !== null);
             @endphp
             <div class="approval-callout is-info">
                 <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$batch->completed_at?->format('d M Y')"
                     :text="$noPlks && ! $plksPrinted ? 'None of its workers got a work permit (PLKS).'
-                        : $inLabour.' '.str('worker')->plural($inLabour).' now in Labour with their work permits (PLKS).'.($noPlks ? ' '.$noPlks.' left without one.' : '')" />
+                        : $inLabour.' '.str('worker')->plural($inLabour).' now in Labour with their work '.str('permit')->plural($inLabour).' (PLKS)'.($greenCards ? ' and '.str('green card')->plural($inLabour) : '').'.'.($noPlks ? ' '.$noPlks.' left without one.' : '').($noGreenCard ? ' '.$noGreenCard.' got no green card.' : '')" />
             </div>
         @elseif ($editable)
             <div class="approval-callout is-info" x-data="{ open: true }" x-show="open">
-                <flux:callout icon="pencil" color="sky" heading="Draft: workers can still be added or taken out">
+                <flux:callout icon="pencil" color="sky" heading="Draft: workers can still be added, changed or taken out">
                     <flux:callout.text>
                         Each worker uses one place in the workorder's quota.
                         @if ($myTick)
@@ -319,7 +325,7 @@
         @endif
 
         {{-- Workers who did not turn up: their places stay used, and a replacement batch can apply for others --}}
-        @if ($ptm && in_array($batch->status, ['visa_approved', 'arrived', 'handed_over', 'completed'], true))
+        @if ($ptm && in_array($batch->status, ['visa_approved', ...\App\Models\VdrBatch::ARRIVED_STAGES, 'completed'], true))
             <div class="approval-callout" x-data="{ open: true }" x-show="open">
                 <flux:callout color="amber" icon="user-x" :heading="$ptm.' '.str('worker')->plural($ptm).' did not turn up (PTM)'"
                     :text="'Their places stay used. A replacement batch applies for other workers'.($quotaProblem ? ', once the workorder has places: '.lcfirst($quotaProblem) : ' in their place, using places of its own.')" inline>
@@ -528,13 +534,37 @@
                             <flux:heading>{{ $dates('handed_over_at') }}</flux:heading>
                         </div>
                         <div>
-                            <flux:text>PLKS issued</flux:text>
+                            <flux:text>Submitted to JIM</flux:text>
+                            <flux:heading>{{ $dates('jim_submitted_at') }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>Received from JIM</flux:text>
                             <flux:heading>{{ $dates('plks_printed_at') }}</flux:heading>
                         </div>
                         @if ($batch->workers->whereNotNull('no_plks_at')->isNotEmpty())
                             <div>
                                 <flux:text>No PLKS will come</flux:text>
                                 <flux:heading>{{ $dates('no_plks_at') }}</flux:heading>
+                            </div>
+                        @endif
+                        <div>
+                            <flux:text>Green card processed</flux:text>
+                            <flux:heading>{{ $dates('green_card_processed_at') }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>Green card received</flux:text>
+                            <flux:heading>{{ $dates('green_card_received_at') }}</flux:heading>
+                        </div>
+                        @if ($batch->workers->whereNotNull('no_green_card_at')->isNotEmpty())
+                            <div>
+                                <flux:text>No green card will come</flux:text>
+                                <flux:heading>{{ $dates('no_green_card_at') }}</flux:heading>
+                            </div>
+                        @endif
+                        @if (($invoices = $batch->workers->pluck('proforma_invoice')->filter()->unique())->isNotEmpty())
+                            <div>
+                                <flux:text>Proforma {{ str('invoice')->plural($invoices->count()) }}</flux:text>
+                                <flux:heading>{{ $invoices->join(', ') }}</flux:heading>
                             </div>
                         @endif
                         @if ($batch->rejected_at)
@@ -692,7 +722,7 @@
             <form wire:submit="removeWorker" class="modal-form">
                 <div>
                     <flux:heading size="lg">Take {{ $removing->name }} out of batch {{ $batch->batch_no }}?</flux:heading>
-                    <flux:text class="card-header-text">The place goes back to the quota, and the biodata can be picked again.</flux:text>
+                    <flux:text class="card-header-text">The place goes back to the quota. Their details here are deleted.</flux:text>
                 </div>
 
                 <div class="modal-actions">

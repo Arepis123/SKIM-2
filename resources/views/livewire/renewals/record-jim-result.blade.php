@@ -34,7 +34,7 @@
         <flux:card size="sm">
             <flux:heading>Result from JIM</flux:heading>
             <flux:text class="card-header-text">
-                Submitted to JIM {{ match (true) {
+                Submitted to FWCMS/JIM {{ match (true) {
                     ! $firstSubmitted => '',
                     $firstSubmitted->isSameDay($lastSubmitted) => 'on '.$firstSubmitted->format('d M Y'),
                     default => 'from '.$firstSubmitted->format('d M Y').' to '.$lastSubmitted->format('d M Y'),

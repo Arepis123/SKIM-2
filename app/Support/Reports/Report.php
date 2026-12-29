@@ -33,6 +33,9 @@ abstract class Report
         WorkerHeadcount::class,
         PermitPassportExpiry::class,
         VdrQuotaUsage::class,
+        VdrWorkerProgress::class,
+        FirstWorkPermits::class,
+        OutsourceRenewals::class,
         PlksRenewals::class,
         DailyReceipts::class,
     ];
@@ -353,6 +356,33 @@ abstract class Report
             (bool) $to => 'until '.$to->format('d M Y'),
             default => null,
         };
+    }
+
+    /**
+     * $rows by the month of their $date, for a chart: each month of the range $field, one without rows empty. A range
+     * open at the start begins with the first month that has rows.
+     *
+     * @param  Collection<int, object>  $rows
+     * @return Collection<string, Collection<int, object>> by the first of the month, "2026-12-01"
+     */
+    protected function byMonth(Collection $rows, string $date, string $field): Collection
+    {
+        $byMonth = $rows->groupBy(fn (object $row) => substr($row->{$date}, 0, 7).'-01');
+        [$from, $to] = $this->days($field);
+        $last = ($to ?? CarbonImmutable::today())->startOfMonth();
+
+        $months = collect();
+        for ($month = ($from ?? CarbonImmutable::parse($byMonth->keys()->min() ?? 'today'))->startOfMonth(); $month->lte($last); $month = $month->addMonth()) {
+            $months[$month->toDateString()] = $byMonth->get($month->toDateString(), collect());
+        }
+
+        return $months;
+    }
+
+    /** Whole days from one date to another, as the database gives them. */
+    protected static function daysBetween(string $from, string $to): int
+    {
+        return (int) CarbonImmutable::parse($from)->diffInDays(CarbonImmutable::parse($to));
     }
 
     /**

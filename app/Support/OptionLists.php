@@ -66,8 +66,8 @@ class OptionLists
             'area' => 'Labour',
             'label' => 'Work Trades',
             'item' => 'trade',
-            'description' => "CIDB construction trades: a worker's trade, and a VDR candidate's. Records keep the code, so a trade's name can change at any time.",
-            'used_in' => ['worker_trades' => 'code', 'vdr_biodata' => 'trade'],
+            'description' => "CIDB construction trades: a worker's trade, and that of one in a VDR batch. Records keep the code, so a trade's name can change at any time.",
+            'used_in' => ['worker_trades' => 'code', 'vdr_batch_workers' => 'trade'],
             'code' => 10,
         ],
         'banks' => [
@@ -76,6 +76,14 @@ class OptionLists
             'item' => 'bank',
             'description' => "The banks to choose from for a worker's bank account.",
             'used_in' => ['worker_bank_accounts' => 'bank_name'],
+        ],
+        'passport-change-reasons' => [
+            'area' => 'Labour',
+            'label' => 'Passport Change Reasons',
+            'item' => 'reason',
+            'description' => "The reasons offered when a worker's new passport is keyed in. Staff may still type a reason of their own, or leave it blank.",
+            'used_in' => ['worker_past_passports' => 'reason'],
+            'suggestions' => true,
         ],
         'leave-reasons' => [
             'area' => 'Labour',

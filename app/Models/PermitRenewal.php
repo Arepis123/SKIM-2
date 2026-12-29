@@ -7,6 +7,7 @@ use App\Models\Concerns\AsksAboutRunaways;
 use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasPaymentAdvices;
 use App\Models\Concerns\HasTags;
+use App\Models\Concerns\PaysForWorkers;
 use App\Models\Concerns\ProcessedThenApproved;
 use App\Notifications\PermitRenewalNotice;
 use App\Support\AdvisedWork;
@@ -37,9 +38,10 @@ use Illuminate\Support\Facades\Mail;
  * (from e-CLAB, only the payment's ref. no.), and can take workers out. Operation then tick Processed, which sends it for
  * approval (ProcessedThenApproved): its workers are Renewal In-Progress from then (IN_PROGRESS_SUBSTATUS), Active or
  * Inactive as they were. Once approved, each worker goes on alone (PermitRenewalWorker::stage): staff submit them
- * to Immigration (JIM), putting on hold one Immigration hold up (HOLD_REASONS) to submit later; record JIM's result for
- * each as it comes back (a renewed permit is saved on the worker's record and makes them Hired) and the CIDB temporary
- * pass. How a worker finishes depends on where the application came from (nextActionFor()): from e-CLAB, staff upload
+ * to Immigration (FWCMS/JIM), putting on hold one Immigration hold up (HOLD_REASONS) to submit later; ask for the
+ * Lanjutan payment, which JIM wait for (PaymentRequest; the user, 29 Dec 2026); record JIM's result for each as it comes
+ * back (a renewed permit is saved on the worker's record and makes them Hired); process their green card with CIDB and ask
+ * for its payment; and record the CIDB temporary pass. How a worker finishes depends on where the application came from (nextActionFor()): from e-CLAB, staff upload
  * the ePass and the temporary pass to the e-CLAB portal; at the counter, staff tell the contractor the ePass is ready (by
  * email from SKIM with the ePass, emailContractor(), or by phone), then hand the passports back (at the counter or by
  * reverse courier). A worker not
@@ -49,7 +51,7 @@ use Illuminate\Support\Facades\Mail;
  */
 class PermitRenewal extends Model
 {
-    use AsksAboutRunaways, CanBeMarkedDone, HasPaymentAdvices, HasTags, ProcessedThenApproved;
+    use AsksAboutRunaways, CanBeMarkedDone, HasPaymentAdvices, HasTags, PaysForWorkers, ProcessedThenApproved;
 
     protected $guarded = [];
 
@@ -80,16 +82,19 @@ class PermitRenewal extends Model
         'processing' => 'Not with JIM after '.self::PROCESSING_DAYS.' days',
         'held' => 'Worker on hold over '.self::HOLD_DAYS.' days',
         'jim' => 'With JIM over '.self::JIM_DAYS.' days, no PLKS yet',
+        'unpaid' => 'Payment request not paid',
     ];
 
     public const STAGES = [
         'draft' => ['label' => 'Draft', 'color' => 'zinc'],
         'in_approval' => ['label' => 'In approval', 'color' => 'amber'],
         'approved' => ['label' => 'Approved', 'color' => 'teal'],
-        'submitted' => ['label' => 'Submitted to JIM', 'color' => 'blue'],
-        'jim_received' => ['label' => 'Received from JIM', 'color' => 'sky'],
-        'tp_received' => ['label' => 'TP CIDB received', 'color' => 'violet'],
-        'contractor_told' => ['label' => 'Contractor notified', 'color' => 'purple'],
+        'submitted' => ['label' => 'Submitted to FWCMS/JIM', 'color' => 'blue'],
+        'paid' => ['label' => 'Lanjutan paid', 'color' => 'sky'],
+        'jim_received' => ['label' => 'Received from JIM', 'color' => 'indigo'],
+        'gc_processed' => ['label' => 'Processed GC/TP', 'color' => 'violet'],
+        'tp_received' => ['label' => 'TP CIDB received', 'color' => 'purple'],
+        'contractor_told' => ['label' => 'Contractor notified', 'color' => 'fuchsia'],
         'approval_rejected' => ['label' => 'Rejected: to close off', 'color' => 'red'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
         'rejected' => ['label' => 'Rejected', 'color' => 'red'],
@@ -115,22 +120,42 @@ class PermitRenewal extends Model
     public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
     /** A worker's stages after the approval, in order (PermitRenewalWorker::stage): the renewal's is its least advanced worker's (syncStage()). */
-    public const WORKER_STAGES = ['approved', 'submitted', 'jim_received', 'tp_received', 'contractor_told', 'completed'];
+    public const WORKER_STAGES = ['approved', 'submitted', 'paid', 'jim_received', 'gc_processed', 'tp_received', 'contractor_told', 'completed'];
+
+    /** What a worker waits for once Lanjutan is paid (PaysForWorkers). */
+    private const AFTER_LANJUTAN = "Waiting for JIM's result.";
+
+    /** The green card steps, the same in an outsource renewal: processed with CIDB, then paid (NEXT_ACTIONS). */
+    public const PROCESS_GREEN_CARD = [
+        'text' => 'Process the green card renewal on CIDB CIMS, then record the date and the proforma invoice.',
+        'info' => ['Then ask for its payment: CIDB give the TP once it is paid.', 'If the employer pays CIDB, tick so: there is nothing to request.'],
+    ];
+
+    public const REQUEST_GREEN_CARD = [
+        'text' => 'Ask for the green card payment, so CIDB give the TP.',
+        'info' => ['One request can cover several proforma invoices.', 'Once Finance mark it paid, record the TP as it comes.'],
+    ];
 
     /**
-     * After the approval: what staff record next for the workers at each stage (for e-CLAB, see ECLAB_NEXT_ACTIONS),
-     * in a modal on the renewal page, or on a page of its own (the route named by 'page'). Each is for the workers ticked:
-     * the others wait at the stage, so no one waits for a worker held up. 'text' is the one line shown; 'info' the
-     * points behind it, in an Info tooltip.
+     * After the approval: what staff record next for the workers at each step (IsPaidForInRenewal::nextStep(): a stage, or
+     * gc_paid once the green card is paid; for e-CLAB, see ECLAB_NEXT_ACTIONS), in a modal on the renewal page, on a page
+     * of its own (the route named by 'page'), or as a payment request ('pay': its purpose), made in Renewal > Payment
+     * Requests. Each is for the workers ticked: the others wait at the step, so no one waits for a worker held up. 'text'
+     * is the one line shown; 'info' the points behind it, in an Info tooltip.
      */
     public const NEXT_ACTIONS = [
-        'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
-            'text' => 'Take the application and the passports to JIM, then record the date.',
+        'approved' => ['action' => 'Submit to FWCMS/JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
+            'text' => 'Submit the application on FWCMS and take the passports to JIM, then record the date.',
             'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to amend), put them on hold to submit later. The others don\'t wait.']],
-        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
+        'submitted' => ['action' => 'Request Lanjutan payment', 'icon' => 'banknote', 'pay' => 'lanjutan',
+            'text' => 'Ask for the Lanjutan payment, so JIM renew the permits.',
+            'info' => ['One request can be for the workers of several renewals, at most RM 50,000: SKIM splits them over as many as it takes.', "Once Finance mark it paid, JIM's result can be recorded."]],
+        'paid' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as their passport comes back.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
-        'jim_received' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
+        'jim_received' => ['action' => 'Process GC/TP', 'icon' => 'id-card-lanyard', 'modal' => 'renewal-green-card'] + self::PROCESS_GREEN_CARD,
+        'gc_processed' => ['action' => 'Request green card payment', 'icon' => 'banknote', 'pay' => 'green_card'] + self::REQUEST_GREEN_CARD,
+        'gc_paid' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.',
             'info' => ['The CIDB temporary pass (TP CIDB, Perakuan Pendaftaran Personel Binaan) is the slip CIDB CIMS gives once the green card renewal is paid.']],
         'tp_received' => ['action' => 'Notify contractor', 'icon' => 'mail', 'modal' => 'renewal-tell',
@@ -142,10 +167,10 @@ class PermitRenewal extends Model
 
     /** Where a renewal from e-CLAB differs (nextActionFor()): it goes to JIM without the passports, and ends in the e-CLAB portal. */
     public const ECLAB_NEXT_ACTIONS = [
-        'approved' => ['action' => 'Submit to JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
-            'text' => 'Submit the application to JIM, then record the date.',
+        'approved' => ['action' => 'Submit to FWCMS/JIM', 'icon' => 'send', 'modal' => 'renewal-jim-submit',
+            'text' => 'Submit the application on FWCMS, then record the date.',
             'info' => ['If Immigration hold a worker up (Special Pass, Senarai Syak or details to amend), put them on hold to submit later. The others don\'t wait.']],
-        'submitted' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
+        'paid' => ['action' => 'Record JIM result', 'icon' => 'stamp', 'page' => 'renewals.jim-result',
             'text' => "Record each worker's result as it comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
         'tp_received' => ['action' => 'Upload to e-CLAB', 'icon' => 'upload', 'modal' => 'renewal-eclab-upload',
@@ -259,8 +284,9 @@ class PermitRenewal extends Model
 
     /**
      * A FOLLOW_UPS key: unprocessed, a draft Operation have not processed; processing, received more than
-     * PROCESSING_DAYS days ago with a worker not submitted to JIM yet (one on hold is held, not this); held, a worker on
-     * hold more than HOLD_DAYS days; jim, a worker submitted to JIM more than JIM_DAYS days ago with no result yet.
+     * PROCESSING_DAYS days ago with a worker not submitted to FWCMS/JIM yet (one on hold is held, not this); held, a
+     * worker on hold more than HOLD_DAYS days; jim, a worker submitted more than JIM_DAYS days ago with no result yet;
+     * unpaid, a worker on a Lanjutan or green card request not paid yet.
      */
     public function scopeFollowUp(Builder $query, string $kind): Builder
     {
@@ -271,8 +297,9 @@ class PermitRenewal extends Model
                     ->orWhere(fn (Builder $q) => $q->inProgress()->whereHas('workers', fn (Builder $w) => $w->where('stage', 'approved')->whereNull('hold_reason')))),
             'held' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->where('stage', 'approved')->whereNotNull('hold_reason')
                 ->whereDate('held_at', '<', today()->subDays(self::HOLD_DAYS)->toDateString())),
-            'jim' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->where('stage', 'submitted')
+            'jim' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->whereIn('stage', ['submitted', 'paid'])
                 ->whereDate('jim_submitted_at', '<', today()->subDays(self::JIM_DAYS)->toDateString())),
+            'unpaid' => $query->inProgress()->whereHas('workers.paymentRequests', fn (Builder $p) => $p->whereIn('payment_requests.status', PaymentRequest::OPEN_STAGES)),
             default => $query,
         };
     }
@@ -563,36 +590,25 @@ class PermitRenewal extends Model
         return in_array($this->status, self::openWorkerStages(), true);
     }
 
-    /** What staff record next for the workers at $stage (NEXT_ACTIONS, or ECLAB_NEXT_ACTIONS from e-CLAB), or null. */
-    public function nextActionFor(string $stage): ?array
+    /** What staff record next for the workers at $step (NEXT_ACTIONS, or ECLAB_NEXT_ACTIONS from e-CLAB), or null. */
+    public function nextActionFor(string $step): ?array
     {
-        return ($this->isFromEclab() ? self::ECLAB_NEXT_ACTIONS[$stage] ?? null : null) ?? self::NEXT_ACTIONS[$stage] ?? null;
+        return ($this->isFromEclab() ? self::ECLAB_NEXT_ACTIONS[$step] ?? null : null) ?? self::NEXT_ACTIONS[$step] ?? null;
     }
 
     /**
-     * What staff record next: for each stage some workers are at, earliest first, its action and those workers; the
-     * workers on hold apart (held), as they wait for Immigration.
+     * What staff record next: for each step some workers are at, earliest first, its action and those workers; the workers
+     * on hold apart (held), as they wait for Immigration, and those whose payment request is not paid yet (waiting).
      *
-     * @return list<array{stage: string, action: string, icon: string, text: string, info?: list<string>, modal?: string, page?: string, workers: Collection<int, PermitRenewalWorker>, held: Collection<int, PermitRenewalWorker>}>
+     * @return list<array{stage: string, action: string, icon: string, text: string, info?: list<string>, modal?: string, page?: string, pay?: string, workers: Collection<int, PermitRenewalWorker>, held: Collection<int, PermitRenewalWorker>, waiting: Collection<int, PermitRenewalWorker>}>
      */
     public function pendingSteps(): array
     {
-        if (! $this->isAfterApproval()) {
-            return [];
-        }
-
-        return collect(self::openWorkerStages())
-            ->map(fn (string $stage) => [$stage, $this->workers->where('stage', $stage), $this->nextActionFor($stage)])
-            ->filter(fn (array $step) => $step[1]->isNotEmpty() && $step[2])
-            ->map(fn (array $step) => $step[2] + [
-                'stage' => $step[0],
-                'workers' => $step[1]->reject->isOnHold()->values(),
-                'held' => $step[1]->filter->isOnHold()->values(),
-            ])->values()->all();
+        return $this->isAfterApproval() ? $this->stepsOf(fn (string $step) => $this->nextActionFor($step)) : [];
     }
 
     /**
-     * To Immigration (JIM): the workers in $submitIds go (with their passports from the counter); every other worker
+     * To Immigration (FWCMS/JIM): the workers in $submitIds go (with their passports from the counter); every other worker
      * still to submit stays, on hold for the reason in $holds, to submit once Immigration let them. A worker submitted
      * keeps the hold they had, as history. A hold for a Special Pass is only noted: nothing is applied for or approved
      * here (the user, 23 Dec 2026); Special Pass applications are made, and approved, in the contractor's Special Pass tab.
@@ -622,7 +638,7 @@ class PermitRenewal extends Model
             }
 
             $this->syncStage($by, $on, implode(' ', array_filter([
-                $submitted->isNotEmpty() ? 'Submitted to JIM'.$this->forWhom($submitted).'.' : null,
+                $submitted->isNotEmpty() ? 'Submitted to FWCMS/JIM'.$this->forWhom($submitted).'.' : null,
                 $held->isNotEmpty() ? 'On hold: '.$held->map(fn (PermitRenewalWorker $w) => "{$w->name} (".self::HOLD_REASONS[$holds[$w->id]].')')->join(', ').'.' : null,
                 $note,
             ])));
@@ -630,7 +646,7 @@ class PermitRenewal extends Model
     }
 
     /**
-     * JIM's result for the workers in $results, as it comes back (the others stay with JIM): renewed until a new date, or
+     * JIM's result for the workers in $results, their Lanjutan paid, as it comes back (the others stay with JIM): renewed until a new date, or
      * not renewed (with why). A renewed permit is saved on the worker's record, with the new passport if one was given,
      * and the worker is Hired, whatever their substatus was. A worker not renewed, still Renewal In-Progress, gets the
      * substatus and status staff chose, or else the ones they had before the renewal (see leaveWithoutPermit()).
@@ -640,7 +656,7 @@ class PermitRenewal extends Model
     public function recordJimResult(User $by, CarbonInterface $on, ?string $refNo, array $results): void
     {
         $this->load('workers.labourWorker');
-        $withJim = $this->workers->where('stage', 'submitted')->keyBy('id');
+        $withJim = $this->workersAtStep('paid')->keyBy('id');
         abort_unless($results !== [] && array_diff(array_keys($results), $withJim->keys()->all()) === [], 400);
         $refNo = trim((string) $refNo) ?: null;
 
@@ -676,13 +692,49 @@ class PermitRenewal extends Model
     }
 
     /**
-     * The CIDB temporary pass (TP CIDB) is in for the workers renewed in $ids.
+     * Ask for the Lanjutan or the green card payment ($purpose) of the workers in $amounts, of any PLKS renewals: one
+     * request can be for the workers of several (PaymentRequest::ask).
+     *
+     * @param  array<int|string, float|string|null>  $amounts  renewal worker ID => their amount
+     * @return Collection<int, PaymentRequest>
+     */
+    public static function requestPayment(User $by, string $purpose, array $amounts): Collection
+    {
+        return PaymentRequest::ask($by, 'plks', $purpose, $amounts, function (array $ids) use ($purpose) {
+            PermitRenewalWorker::whereKey($ids)->lockForUpdate()->pluck('id');
+
+            return PermitRenewalWorker::waitingToBePaidFor($purpose)->whereKey($ids)->with('renewal.workers', 'paymentRequests')->get()
+                ->filter(fn (PermitRenewalWorker $worker) => $worker->canBeInPaymentFor($purpose));
+        });
+    }
+
+    /**
+     * The PLKS payment requests its workers are on: Lanjutan and green card ones for them in this renewal, and FOMEMA ones
+     * asked for before it, up to a year before it was received (or since, while it is still being worked on).
+     *
+     * @return Builder<PaymentRequest>
+     */
+    public function paymentRequests(): Builder
+    {
+        $lines = $this->workers()->reorder()->getQuery();
+
+        return PaymentRequest::query()->where('kind', 'plks')->where(fn (Builder $query) => $query
+            ->whereHas('lines', fn (Builder $line) => $line->whereIn('permit_renewal_worker_id', (clone $lines)->select('permit_renewal_workers.id')))
+            ->orWhere(fn (Builder $query) => $query->whereIn('purpose', PaymentRequest::FOMEMA_PURPOSES)
+                ->where('created_at', '>=', $this->submitted_at->copy()->subYearNoOverflow())
+                ->when($this->completed_at ?? $this->closed_at, fn (Builder $query, CarbonInterface $ended) => $query->where('created_at', '<', $ended->copy()->addDay()))
+                ->whereHas('lines', fn (Builder $line) => $line->whereIn('payment_request_workers.worker_id', (clone $lines)->whereNotNull('permit_renewal_workers.worker_id')->select('permit_renewal_workers.worker_id')))))
+            ->latest('id');
+    }
+
+    /**
+     * The CIDB temporary pass (TP CIDB) is in for the workers in $ids, their green card paid.
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      */
     public function recordTp(User $by, CarbonInterface $on, array $ids): void
     {
-        $workers = $this->workersAt('jim_received', $ids);
+        $workers = $this->workersAt('gc_paid', $ids);
 
         DB::transaction(function () use ($by, $on, $workers) {
             $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);
@@ -803,7 +855,7 @@ class PermitRenewal extends Model
     }
 
     /**
-     * A worker still to submit who won't go to JIM (Immigration keep them held up, say): out of the renewal without a
+     * A worker still to submit who won't go to FWCMS/JIM (Immigration keep them held up, say): out of the renewal without a
      * new permit, with why; their status as for a permit not renewed.
      */
     public function leaveOut(PermitRenewalWorker $worker, User $by, string $reason, ?string $substatus = null, ?string $status = null): void
@@ -813,8 +865,8 @@ class PermitRenewal extends Model
 
         DB::transaction(function () use ($worker, $by, $reason, $substatus, $status) {
             $worker->update(['outcome' => 'not_submitted', 'outcome_note' => $reason] + $this->leaveWithoutPermit($by, today()));
-            $worker->putBackStatus("Not submitted to JIM in PLKS renewal {$this->workorder_no}.", $by->name, $substatus, $status);
-            $this->syncStage($by, today(), "{$worker->name} ({$worker->passport_no}) will not be submitted to JIM: {$reason}");
+            $worker->putBackStatus("Not submitted to FWCMS/JIM in PLKS renewal {$this->workorder_no}.", $by->name, $substatus, $status);
+            $this->syncStage($by, today(), "{$worker->name} ({$worker->passport_no}) will not be submitted to FWCMS/JIM: {$reason}");
         });
     }
 
@@ -830,22 +882,22 @@ class PermitRenewal extends Model
     }
 
     /**
-     * The workers in $ids, every one at $stage (else a 400).
+     * The workers in $ids, every one at $step (else a 400).
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      * @return Collection<int, PermitRenewalWorker>
      */
-    private function workersAt(string $stage, array $ids): Collection
+    private function workersAt(string $step, array $ids): Collection
     {
         $this->load('workers');
-        $workers = $this->workers->where('stage', $stage)->whereIn('id', array_map('intval', $ids))->values();
+        $workers = $this->workersAtStep($step)->whereIn('id', array_map('intval', $ids))->values();
         abort_unless($ids !== [] && $workers->count() === count(array_unique($ids)), 400);
 
         return $workers;
     }
 
     /** " for Aung Min and Kyaw Zin", or " for 5 workers": nothing when it is every worker in the renewal. */
-    private function forWhom(Collection $workers): string
+    public function forWhom(Collection $workers): string
     {
         return match (true) {
             $workers->count() === $this->workers->count() => '',
@@ -1038,7 +1090,7 @@ class PermitRenewal extends Model
 
     protected function approvedNext(): string
     {
-        return 'Next: submit it to JIM.';
+        return 'Next: submit it to FWCMS/JIM.';
     }
 
     protected function logEvent(string $remarks, string $by): void

@@ -43,8 +43,8 @@ class ApprovalRequest extends Model
         'special_pass' => ['label' => 'Special pass', 'icon' => 'id-card', 'module' => 'contractor'],
         'local_transfer' => ['label' => 'Local transfer', 'icon' => 'handshake', 'module' => 'local-transfer', 'next' => 'Hand over the workers.'],
         'vdr_batch' => ['label' => 'VDR batch', 'icon' => 'id-card-lanyard', 'module' => 'vdr', 'next' => 'Submit the batch to FWCMS.'],
-        'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to JIM.'],
-        'outsource_renewal' => ['label' => 'Outsource renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal on FWCMS.'],
+        'permit_renewal' => ['label' => 'PLKS renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to FWCMS/JIM.'],
+        'outsource_renewal' => ['label' => 'Outsource renewal', 'icon' => 'repeat-2', 'module' => 'renewal', 'next' => 'Submit the renewal to FWCMS/JIM.'],
         'payment_request' => ['label' => 'Payment request', 'icon' => 'banknote', 'module' => 'renewal', 'next' => 'Finance pay it.'],
     ];
 
@@ -109,7 +109,7 @@ class ApprovalRequest extends Model
             VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
             PermitRenewal::class => ['contractor', 'workers'],
             OutsourceRenewal::class => ['workers.contractor'],
-            PaymentRequest::class => ['renewal', 'contractor', 'workers.contractor'],
+            PaymentRequest::class => ['renewal', 'contractor', 'receipt', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
         ])];
     }
 
@@ -211,7 +211,9 @@ class ApprovalRequest extends Model
             ->orWhereHasMorph('subject', [OutsourceRenewal::class], fn ($s) => $s->where('workorder_no', 'like', $like)
                 ->orWhere('nationality', 'like', $like))
             ->orWhereHasMorph('subject', [PaymentRequest::class], fn ($s) => $s->where('reference_no', 'like', $like)
-                ->orWhereHas('renewal', fn ($r) => $r->where('workorder_no', 'like', $like))));
+                ->orWhereHas('contractor', $named)
+                ->orWhereHas('renewal', fn ($r) => $r->where('workorder_no', 'like', $like))
+                ->orWhereHas('lines.permitRenewalWorker.renewal', fn ($r) => $r->where('workorder_no', 'like', $like))));
     }
 
     public function typeLabel(): string
@@ -244,8 +246,8 @@ class ApprovalRequest extends Model
         if ($this->subject_type === 'local_transfer' && $this->subject?->isOutsource() && ! $this->subject->hasContract()) {
             return 'Generate the contract, then hand over the workers.';
         }
-        if ($this->subject_type === 'payment_request' && $this->subject?->purpose === 'lanjutan') {
-            return 'Finance pay it by FPX on FWCMS.';
+        if ($this->subject_type === 'payment_request' && $this->subject) {
+            return 'Finance '.lcfirst($this->subject->howToPay()).'.';
         }
 
         return self::TYPES[$this->subject_type]['next'] ?? '';
@@ -336,7 +338,7 @@ class ApprovalRequest extends Model
             'vdr_batch' => "{$s->workers->count()} new ".($s->workorder->isOutsource() ? 'outsource ' : '').str('worker')->plural($s->workers->count())." from {$s->country} for {$s->workorder->contractor->name}, workorder {$s->workorder->workorder_no}",
             'permit_renewal' => "{$s->workers->count()} work ".str('permit')->plural($s->workers->count())." to renew for {$s->contractor->name}, workorder {$s->workorder_no}",
             'outsource_renewal' => "{$s->workers->whereNull('outcome')->count()} outsource work ".str('permit')->plural($s->workers->whereNull('outcome')->count())." to renew, {$s->nationality}, {$s->batchLabel()}, workorder {$s->workorder_no}",
-            'payment_request' => "{$s->purposeLabel()} payment of {$s->amountLabel()} for {$s->workers_count} outsource ".str('worker')->plural($s->workers_count).", outsource renewal {$s->renewal->workorder_no}",
+            'payment_request' => "{$s->purposeLabel()} payment of {$s->amountLabel()} for {$s->workers_count} ".($s->isPlks() ? 'normal' : 'outsource').' '.str('worker')->plural($s->workers_count).", {$s->forLabel()}",
             default => '',
         };
     }
@@ -360,7 +362,7 @@ class ApprovalRequest extends Model
             // Its reference is the workorder number, already in the Reference column
             'permit_renewal' => [$s->contractor->name, [$s->workers->count().' '.str('permit')->plural($s->workers->count()), $s->isSpecialPass() ? 'Special Pass' : null]],
             'outsource_renewal' => ['Outsource · '.$s->nationality, [$s->workers->whereNull('outcome')->count().' '.str('permit')->plural($s->workers->whereNull('outcome')->count()), $s->batchLabel()]],
-            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, 'outsource'), "WO {$s->renewal->workorder_no}"]],
+            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, $s->isPlks() ? 'normal' : 'outsource'), $s->isPlks() ? $s->forLabel() : "WO {$s->renewal->workorder_no}"]],
             default => ['', []],
         };
 
@@ -402,7 +404,7 @@ class ApprovalRequest extends Model
             'vdr_batch' => route('vdr.batches.show', $s),
             'permit_renewal' => route('renewals.show', $s),
             'outsource_renewal' => route('outsource-renewals.show', $s),
-            'payment_request' => route('outsource-renewals.show', ['renewal' => $s->outsource_renewal_id, 'tab' => 'payments']),
+            'payment_request' => route('payment-requests.show', $s),
             default => null,
         };
     }

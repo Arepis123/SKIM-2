@@ -83,10 +83,6 @@
             @endunless
 
             <div @class(['header-group', 'dark' => $boxMenu])>
-                <flux:tooltip content="Help">
-                    <flux:button icon="circle-question-mark" icon:variant="outline" href="#" :variant="$boxMenu ? 'ghost' : 'subtle'" size="sm" aria-label="Help" />
-                </flux:tooltip>
-
                 <flux:tooltip content="Settings">
                     <flux:button icon="settings" icon:variant="outline" href="{{ route('settings') }}" wire:navigate :variant="$boxMenu ? 'ghost' : 'subtle'" size="sm" aria-label="Settings" />
                 </flux:tooltip>

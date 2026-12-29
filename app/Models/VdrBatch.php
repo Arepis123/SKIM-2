@@ -9,6 +9,7 @@ use App\Notifications\VdrBatchNotice;
 use App\Support\AdvisedWork;
 use App\Support\OutsourceContract;
 use App\Support\StatusLists;
+use App\Support\VdrBiodata;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -18,6 +19,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection as SupportCollection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification as Notifier;
@@ -34,9 +36,10 @@ use Illuminate\Support\Facades\Notification as Notifier;
  * Once approved it is submitted to FWCMS under one of CLAB's quotas (each worker uses a place in it too). From then on
  * each worker goes on alone, with their own dates (VdrBatchWorker::stage()): they get a visa, their Calling Visa (CV) or
  * their eVisa, whichever is printed first; arrive, or do not (PTM); are handed over to the contractor (becoming a worker
- * in Labour); and get their work permit (PLKS). The others wait at their own stage meanwhile (pendingSteps()). The
- * batch's status is that of its furthest worker, its dates are the first of each, and it ends once no worker is waited
- * for (moveOn()). Until the first one arrives, staff can close the batch.
+ * in Labour); are submitted to Immigration (JIM) and get their first work permit (PLKS); and then their CIDB green card.
+ * The others wait at their own stage meanwhile (pendingSteps()). The batch's status is that of its furthest worker, its
+ * dates are the first of each, and it ends once no worker is waited for (moveOn()): as CLAB's PLKS workorder did, with
+ * the last PLKS and green card received. Until the first one arrives, staff can close the batch.
  * Batch numbers run across all workorders. A replacement batch replaces workers who did not turn up, and uses quota
  * places like any other batch.
  *
@@ -66,6 +69,8 @@ class VdrBatch extends Model
         'visa_approved' => ['label' => 'Visa approved', 'color' => 'sky'],
         'arrived' => ['label' => 'Arrived', 'color' => 'violet'],
         'handed_over' => ['label' => 'Handed over', 'color' => 'indigo'],
+        'jim_submitted' => ['label' => 'Submitted to JIM', 'color' => 'purple'],
+        'jim_received' => ['label' => 'Received from JIM', 'color' => 'cyan'],
         'approval_rejected' => ['label' => 'Rejected: to close off', 'color' => 'red'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
         'rejected_in_approval' => ['label' => 'Rejected in approval', 'color' => 'red'],
@@ -81,6 +86,9 @@ class VdrBatch extends Model
         'draft' => ['tick' => 'received', 'label' => 'Received by Operation', 'action' => 'Mark as received'],
         'received' => ['tick' => 'processed', 'label' => 'Processed by Operation Assistant', 'action' => 'Mark as processed'],
     ];
+
+    /** From the first arrival until it ends. */
+    public const ARRIVED_STAGES = ['arrived', 'handed_over', 'jim_submitted', 'jim_received'];
 
     /** Stages a batch ends in. */
     public const ENDED_STAGES = ['completed', 'rejected_in_approval', 'rejected', 'closed'];
@@ -105,10 +113,16 @@ class VdrBatch extends Model
             'info' => ["Outsource workers go to the contractor on CLAB's contract, usually for a year.", 'Then hand the workers over.']],
         'handover' => ['action' => 'Hand over', 'icon' => 'handshake', 'modal' => 'batch-handover',
             'text' => 'Hand the workers over to the contractor.',
-            'info' => ['They are added to Labour, and their work permits (PLKS) are applied for.']],
+            'info' => ['They are added to Labour. Next, submit them to JIM for their work permits (PLKS).']],
+        'jim' => ['action' => 'Submit to JIM', 'icon' => 'landmark', 'modal' => 'batch-jim',
+            'text' => 'Record the date the workers are submitted to Immigration (JIM) for their first work permits (PLKS).',
+            'info' => ['Record those submitted so far, and the rest later.', 'If a worker has left and no PLKS will come, record that from the ⋯ menu of their row below.']],
         'plks' => ['action' => 'Record PLKS', 'icon' => 'id-card', 'page' => 'plks',
-            'text' => "Record each worker's work permit (PLKS) once Immigration issue it.",
-            'info' => ['Record those issued so far, and the rest later.', 'If a worker has left and no PLKS will come, record that from the ⋯ menu of their row below.',
+            'text' => "Record each worker's work permit (PLKS) once it is received from JIM.",
+            'info' => ['Record those received so far, and the rest later.', 'If a worker has left and no PLKS will come, record that from the ⋯ menu of their row below.']],
+        'green-card' => ['action' => 'Record green card', 'icon' => 'credit-card', 'modal' => 'batch-green-card',
+            'text' => "Record each worker's CIDB green card (GC) once it is processed, with its proforma invoice, then once it is received.",
+            'info' => ['Record those ready so far, and the rest later. A green card is recorded as processed before it can be recorded as received.', 'If a worker has left and no green card will come, record that from the ⋯ menu of their row below.',
                 'Once no worker is waited for, the batch is complete.']],
     ];
 
@@ -231,7 +245,7 @@ class VdrBatch extends Model
     }
 
     /**
-     * Batches at $stage (STAGES). From FWCMS until the last PLKS, those with a worker waiting there: one batch can be at
+     * Batches at $stage (STAGES). From FWCMS until the last green card, those with a worker waiting there: one batch can be at
      * several stages, its workers coming on different dates.
      */
     public function scopeAtStage(Builder $query, string $stage): Builder
@@ -293,19 +307,73 @@ class VdrBatch extends Model
         return self::BRANCHES[$this->branch] ?? $this->branch;
     }
 
-    /** Apply for these candidates in this batch: each becomes a batch worker and uses a quota place. */
-    public function addWorkers(iterable $biodata): void
+    /**
+     * Workers applied for in this draft, one for each of $rows, each using a quota place. Their details are cleaned and
+     * checked first (VdrBiodata::cleaned(), rules()); what may have changed since is checked again here, with the batch
+     * and its workorder locked, so two staff can't use the last place.
+     *
+     * @param  array<int, array<string, ?string>>  $rows  their details, by VdrBiodata::LABELS column
+     * @param  ?string  $from  the file they are from, for the tracking log
+     * @return array<int, ?string> why each wasn't added, by the row's key, or null for those who were
+     */
+    public function addWorkers(User $by, array $rows, ?string $from = null): array
     {
-        foreach ($biodata as $candidate) {
-            $this->workers()->create([
-                'vdr_biodata_id' => $candidate->id,
-                'name' => $candidate->name,
-                'passport_no' => $candidate->passport_no,
-                'nationality' => $candidate->nationality,
-                'recruiter_id' => $candidate->recruiter_id,
-                'biodata_type' => $candidate->type,
-            ]);
-        }
+        return DB::transaction(function () use ($by, $rows, $from): array {
+            if ($problem = $this->whileDraft()) {
+                return array_map(fn (): string => $problem, $rows);
+            }
+            $workorder = VdrWorkorder::whereKey($this->vdr_workorder_id)->lockForUpdate()->firstOrFail();
+
+            $added = [];
+            $problems = array_map(function (array $details) use ($workorder, &$added): ?string {
+                $problem = $workorder->quotaProblem() ?? VdrBatchWorker::passportProblem($details['passport_no'], held: true);
+                if ($problem === null) {
+                    $added[] = $this->workers()->create([...$details, 'nationality' => $this->country])->name;
+                }
+
+                return $problem;
+            }, $rows);
+            if ($added !== []) {
+                VdrLog::event($this, 'Added '.count($added).' '.str('worker')->plural(count($added)).($from === null ? '' : " from {$from}").': '.implode(', ', $added).'.', $by->name);
+            }
+
+            return $problems;
+        }, attempts: 3);
+    }
+
+    /**
+     * $worker's details changed to $details, cleaned and checked, while the batch is a draft.
+     *
+     * @param  array<string, ?string>  $details
+     * @return ?string why they weren't (the batch was received first, or someone else has the passport no. now), or null once they are
+     */
+    public function changeWorker(User $by, VdrBatchWorker $worker, array $details): ?string
+    {
+        return DB::transaction(function () use ($by, $worker, $details): ?string {
+            $worker = $this->workers()->findOrFail($worker->id);
+            $problem = $this->whileDraft()
+                ?? ($details['passport_no'] === $worker->passport_no ? null : VdrBatchWorker::passportProblem($details['passport_no'], $worker, held: true));
+            if ($problem !== null) {
+                return $problem;
+            }
+
+            $was = "{$worker->name} ({$worker->passport_no})";
+            if ($worker->fill($details)->isDirty()) {
+                $worker->save();
+                $now = "{$worker->name} ({$worker->passport_no})";
+                VdrLog::event($this, "Details of {$was} changed".($now === $was ? '.' : ": now {$now}."), $by->name);
+            }
+
+            return null;
+        }, attempts: 3);
+    }
+
+    /** The batch locked and read again: why its workers can't change now, or null while it is a draft. */
+    private function whileDraft(): ?string
+    {
+        static::whereKey($this->id)->lockForUpdate()->first();
+
+        return $this->refresh()->canChangeWorkers() ? null : "Batch {$this->batch_no} is no longer a draft, so its workers can't change.";
     }
 
     /**
@@ -335,13 +403,11 @@ class VdrBatch extends Model
     /**
      * How many workers came from each kind of biodata.
      *
-     * @return array{own: int, clab: int}
+     * @return array<string, int> by VdrBiodata::TYPES key
      */
     public function biodataTypeCounts(): array
     {
-        $counts = $this->workers->countBy('biodata_type');
-
-        return ['own' => $counts['own'] ?? 0, 'clab' => $counts['clab'] ?? 0];
+        return $this->workers->countBy('biodata_type')->all();
     }
 
     // ----- Once approved -----
@@ -354,7 +420,8 @@ class VdrBatch extends Model
 
     /**
      * What staff can record now, once it is approved: each step (NEXT_ACTIONS) with the workers waiting for it. First
-     * what CLAB does itself, the contract and the handover; then what it waits for: a visa, an arrival, a PLKS.
+     * what CLAB does itself, the contract, the handover and submitting them to JIM; then what it waits for: a visa, an
+     * arrival, a PLKS, a green card.
      *
      * @return array<string, array{action: string, icon: string, text: string, info: list<string>, page?: string, modal?: string, workers: Collection<int, VdrBatchWorker>}>
      */
@@ -368,9 +435,11 @@ class VdrBatch extends Model
         foreach ([
             'contract' => $this->contractWaiting(),
             'handover' => $this->handoverWaiting(),
+            'jim' => $this->jimWaiting(),
             'visa' => $this->visaWaiting(),
             'arrival' => $this->workersAt('visa_approved'),
             'plks' => $this->plksWaiting(),
+            'green-card' => $this->workersAt('jim_received'),
         ] as $step => $workers) {
             if ($workers->isNotEmpty()) {
                 $steps[$step] = ($step === 'visa' && $this->workorder->isOutsource() ? self::EVISA_ACTION : self::NEXT_ACTIONS[$step]) + ['workers' => $workers];
@@ -437,7 +506,8 @@ class VdrBatch extends Model
     /**
      * After a step is recorded for some of its workers ($event, for the tracking log): the batch stands where its
      * furthest worker does, with the first of each date. Once no worker is waited for it ends, and is ticked as done:
-     * completed as of the last PLKS (or PTM, or worker said to get no PLKS), or closed when none of them came.
+     * completed as of the last green card (or PTM, or worker said to get no PLKS or green card), or closed when none of
+     * them came.
      */
     private function moveOn(User $by, string $event): void
     {
@@ -445,11 +515,13 @@ class VdrBatch extends Model
         $first = fn (string $date): ?CarbonInterface => $workers->pluck($date)->filter()->min();
         $visa = $workers->map(fn (VdrBatchWorker $worker) => $worker->visaPrintedAt())->push($this->visa_approved_at)->filter()->min();
         $dates = ['visa_approved_at' => $visa, 'arrived_at' => $first('entry_date'), 'handed_over_at' => $first('handed_over_at')];
-        $last = $workers->flatMap(fn (VdrBatchWorker $worker) => [$worker->plks_printed_at, $worker->no_plks_at, $worker->ptm_at])->filter()->max();
+        $last = $this->lastWaitedFor();
 
         $status = match (true) {
             $workers->every('is_ptm', true) => 'closed',
             $workers->every(fn (VdrBatchWorker $worker) => $worker->stage() === null) => 'completed',
+            $first('plks_printed_at') !== null => 'jim_received',
+            $first('jim_submitted_at') !== null => 'jim_submitted',
             $dates['handed_over_at'] !== null => 'handed_over',
             $dates['arrived_at'] !== null => 'arrived',
             $visa !== null => 'visa_approved',
@@ -534,7 +606,7 @@ class VdrBatch extends Model
         if (! $this->isWithFwcms()) {
             return new Collection;
         }
-        $workers = $this->workers->where('is_ptm', false)->whereNull('no_plks_at');
+        $workers = $this->workers->where('is_ptm', false)->whereNull('no_plks_at')->whereNull('no_green_card_at');
 
         return ($step === 'submitted'
             ? $workers->whereNull('evisa_submitted_at')
@@ -727,14 +799,14 @@ class VdrBatch extends Model
     /**
      * Hand the workers in $ids over to the contractor: each becomes a worker in Labour of the workorder's type (Normal or
      * Outsource), with their biodata and VDR application (VdrBatchWorker::labourAttributes), employed by the contractor
-     * from that day, and their work permit (PLKS) is applied for. Those not in it are handed over later.
+     * from that day. Next they are submitted to JIM. Those not in it are handed over later.
      *
      * @param  list<int|string>  $ids  batch worker IDs
      */
     public function handOver(User $by, CarbonInterface $on, array $ids): void
     {
         $this->recording(function () use ($by, $on, $ids) {
-            $workers = $this->chosen($this->handoverWaiting(), $ids)->load('biodata', 'batch');
+            $workers = $this->chosen($this->handoverWaiting(), $ids)->load('batch');
             abort_if($this->handoverProblem($workers) !== null, 400);
             $contractor = $this->workorder->contractor;
             $outsource = $this->workorder->isOutsource();
@@ -762,7 +834,7 @@ class VdrBatch extends Model
             $count = $workers->count();
             $periods = $outsource ? $workers->unique('contract_months')->map(fn (VdrBatchWorker $worker) => OutsourceContract::periodLabel($worker->contract_months)
                 .", due back with CLAB by {$worker->contractEndsAt()->format('d M Y')}")->join('; ') : '';
-            $this->moveOn($by, "Handed over to the contractor: {$count} ".str('worker')->plural($count).' added to Labour. PLKS applied for.'
+            $this->moveOn($by, "Handed over to the contractor: {$count} ".str('worker')->plural($count).' added to Labour.'
                 .($periods !== '' ? " On contract for {$periods}." : ''));
         });
     }
@@ -824,67 +896,133 @@ class VdrBatch extends Model
         return $query->withMin('placedContracts as due_back_at', 'ends_at');
     }
 
-    /** Workers handed over whose work permit (PLKS) has not been printed yet. */
-    public function plksWaiting(): Collection
+    // ----- First work permit: JIM, PLKS and green card -----
+
+    /** Workers handed over who are still to be submitted to JIM. */
+    public function jimWaiting(): Collection
     {
         return $this->workersAt('handed_over');
     }
 
     /**
-     * Immigration issued work permits (PLKS) on $on: each is recorded on the worker in Labour. The batch is complete
-     * once no worker is waited for, as of the last one.
+     * The workers in $ids were submitted to Immigration (JIM) on $on, for their first work permits (PLKS).
      *
-     * @param  array<int, array{permit_no: string, expires_at: string}>  $permits  by batch worker ID, for those issued
+     * @param  list<int|string>  $ids  batch worker IDs
+     */
+    public function submitToJim(User $by, CarbonInterface $on, array $ids): void
+    {
+        $this->recording(function () use ($by, $on, $ids) {
+            $workers = $this->chosen($this->jimWaiting(), $ids);
+            $workers->each->update(['jim_submitted_at' => $on]);
+            $this->moveOn($by, "Submitted to JIM on {$on->format('d M Y')}".$this->soFar($workers->count(), 'jim_submitted_at'));
+        });
+    }
+
+    /** Workers submitted to JIM whose work permit (PLKS) has not come back yet. */
+    public function plksWaiting(): Collection
+    {
+        return $this->workersAt('jim_submitted');
+    }
+
+    /**
+     * Work permits (PLKS) received from JIM on $on: each is recorded on the worker in Labour.
+     *
+     * @param  array<int, array{permit_no: string, expires_at: string}>  $permits  by batch worker ID, for those received
      */
     public function recordPermits(User $by, array $permits, CarbonInterface $on): void
     {
         $this->recording(function () use ($by, $permits, $on) {
-            $issued = $this->chosen($this->plksWaiting(), array_keys($permits));
-            foreach ($issued as $worker) {
+            $received = $this->chosen($this->plksWaiting(), array_keys($permits));
+            foreach ($received as $worker) {
                 Worker::replacing("VDR batch {$this->batch_no}", fn () => $worker->labourWorker?->update(['permit_no' => trim($permits[$worker->id]['permit_no']), 'permit_expires_at' => $permits[$worker->id]['expires_at']]));
                 $worker->update(['plks_printed_at' => $on]);
             }
-
-            $done = $this->workers->whereNotNull('plks_printed_at')->count();
-            $this->moveOn($by, 'PLKS issued'.($this->progress($issued->count(), $done, $this->workers->where('is_ptm', false)->whereNull('no_plks_at')->count())
-                ?? " for {$done} ".str('worker')->plural($done).'.'));
+            $this->moveOn($by, 'PLKS received from JIM'.$this->soFar($received->count(), 'plks_printed_at'));
         });
     }
 
     /**
-     * $worker, handed over, left before their work permit (PLKS) was issued, so none will come, as of $on: the batch no
-     * longer waits for it. Their place stays used, and their record in Labour is changed there. If no other worker is
-     * waited for, the batch is complete.
+     * Workers with their PLKS whose green card (GC) is still to be processed, or was processed and is still to be
+     * received: it must be recorded as processed first (CLAB, 29 Dec 2026).
+     *
+     * @param  'processed'|'received'  $step
      */
-    public function recordNoPlks(User $by, VdrBatchWorker $worker, string $reason, CarbonInterface $on): void
+    public function greenCardWaiting(string $step): Collection
+    {
+        $workers = $this->workersAt('jim_received');
+
+        return ($step === 'processed' ? $workers->whereNull('green_card_processed_at') : $workers->whereNotNull('green_card_processed_at'))->values();
+    }
+
+    /**
+     * The CIDB green cards of the workers in $ids were processed, on one $proformaInvoice (if known), or received, on
+     * $on. The batch is complete once no worker is waited for, as of the last one.
+     *
+     * @param  'processed'|'received'  $step
+     * @param  list<int|string>  $ids  batch worker IDs
+     */
+    public function recordGreenCards(User $by, string $step, CarbonInterface $on, array $ids, ?string $proformaInvoice = null): void
+    {
+        $proformaInvoice = $step === 'processed' && trim((string) $proformaInvoice) !== '' ? trim($proformaInvoice) : null;
+
+        $this->recording(function () use ($by, $step, $on, $ids, $proformaInvoice) {
+            $workers = $this->chosen($this->greenCardWaiting($step), $ids);
+            $workers->each->update(["green_card_{$step}_at" => $on] + ($proformaInvoice ? ['proforma_invoice' => $proformaInvoice] : []));
+            $this->moveOn($by, "Green cards {$step}".($proformaInvoice ? " on proforma invoice {$proformaInvoice}" : '').$this->soFar($workers->count(), "green_card_{$step}_at"));
+        });
+    }
+
+    /** " for 1 worker: 1 of 2 so far.", or " for 2 workers." once all who can have $date have it: not PTM, nor left before it, nor with a green card received but never recorded as processed, as some in legacy. */
+    private function soFar(int $now, string $date): string
+    {
+        $done = $this->workers->whereNotNull($date)->count();
+        $out = $this->workers->filter(fn (VdrBatchWorker $worker) => $worker->{$date} === null && ($worker->is_ptm || $worker->no_plks_at !== null || $worker->no_green_card_at !== null || $worker->green_card_received_at !== null))->count();
+
+        return $this->progress($now, $done, $this->workers->count() - $out) ?? " for {$done} ".str('worker')->plural($done).'.';
+    }
+
+    /** Workers waited for who can be said to get no $paper (VdrBatchWorker::NONE_TO_COME). */
+    public function canGetNone(string $paper): Collection
+    {
+        return collect(VdrBatchWorker::NONE_TO_COME[$paper]['stages'])->reduce(fn (Collection $workers, string $stage) => $workers->concat($this->workersAt($stage)), new Collection)->sortBy('id')->values();
+    }
+
+    /**
+     * $worker, handed over, left before their $paper (VdrBatchWorker::NONE_TO_COME) came, so none will, as of $on: the
+     * batch no longer waits for it. Their place stays used, and their record in Labour is changed there. If no other
+     * worker is waited for, the batch is complete.
+     */
+    public function recordNone(User $by, VdrBatchWorker $worker, string $paper, string $reason, CarbonInterface $on): void
     {
         $reason = trim($reason);
 
-        $this->recording(function () use ($by, $worker, $reason, $on) {
-            $worker = $this->chosen($this->plksWaiting(), [$worker->id])->first();
-            $worker->update(['no_plks_at' => $on, 'no_plks_reason' => $reason]);
-            $this->moveOn($by, "No PLKS will come for {$worker->name}: {$reason}".(preg_match('/[.!?]$/', $reason) ? '' : '.'));
+        $this->recording(function () use ($by, $worker, $paper, $reason, $on) {
+            $none = VdrBatchWorker::NONE_TO_COME[$paper];
+            $worker = $this->chosen($this->canGetNone($paper), [$worker->id])->first();
+            $worker->update([$none['at'] => $on, $none['reason'] => $reason]);
+            $this->moveOn($by, "No {$none['name']} will come for {$worker->name}: {$reason}".(preg_match('/[.!?]$/', $reason) ? '' : '.'));
         });
     }
 
     /**
-     * Whether $worker, said to get no PLKS, can wait for it again: while the batch is open, or when it ended with them and
-     * a Super Admin undid its tick.
+     * Whether $worker, said to get no $paper, can wait for it again: while the batch is open, or when it ended with them
+     * and a Super Admin undid its tick.
      */
-    public function canUndoNoPlks(VdrBatchWorker $worker): bool
+    public function canUndoNone(VdrBatchWorker $worker, string $paper): bool
     {
-        return $worker->no_plks_at !== null && $worker->worker_id !== null && ! $this->isDone()
+        return $worker->{VdrBatchWorker::NONE_TO_COME[$paper]['at']} !== null && $worker->worker_id !== null && ! $this->isDone()
             && ($this->isWithFwcms() || $this->status === 'completed');
     }
 
-    /** $worker's PLKS will come after all, or they were marked by mistake: the batch waits for it again. */
-    public function undoNoPlks(User $by, VdrBatchWorker $worker): void
+    /** $worker's $paper will come after all, or they were marked by mistake: the batch waits for it again. */
+    public function undoNone(User $by, VdrBatchWorker $worker, string $paper): void
     {
-        $this->recording(function () use ($by, $worker) {
+        $this->recording(function () use ($by, $worker, $paper) {
+            $none = VdrBatchWorker::NONE_TO_COME[$paper];
             $worker = $this->workers->findOrFail($worker->id);
-            abort_unless($this->canUndoNoPlks($worker), 400);
-            $worker->update(['no_plks_at' => null, 'no_plks_reason' => null]);
-            $this->moveOn($by, "No PLKS undone: {$worker->name}'s PLKS is still to come.");
+            abort_unless($this->canUndoNone($worker, $paper), 400);
+            $worker->update([$none['at'] => null, $none['reason'] => null]);
+            $this->moveOn($by, "No {$none['name']} undone: {$worker->name}'s {$none['name']} is still to come.");
         });
     }
 
@@ -904,6 +1042,155 @@ class VdrBatch extends Model
             $this->endWith("Batch closed: {$reason}", $by);
             $this->closeNotices();
         });
+    }
+
+    // ----- Bulk Edit: what was recorded of its workers, put right -----
+
+    /** What can be put right of its workers once they are with FWCMS: a batch worker's columns, as the page names them. */
+    public const CORRECTABLE = [
+        'biodata_type' => 'Biodata type', 'recruiter_id' => 'Recruiter', 'fwcms_ref' => 'FWCMS ref.', 'cv_receipt_no' => 'CV receipt', 'cv_printed_at' => 'CV printed',
+        'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'entry_date' => 'Entry date', 'jim_submitted_at' => 'Submitted to JIM', 'plks_printed_at' => 'Received from JIM',
+        'green_card_processed_at' => 'Green card processed', 'proforma_invoice' => 'Proforma invoice', 'green_card_received_at' => 'Green card received',
+    ];
+
+    /** Those a step records, with the date that says it was: until then there is nothing to put right. */
+    private const RECORDED_BY = [
+        'cv_receipt_no' => 'cv_printed_at', 'cv_printed_at' => 'cv_printed_at', 'evisa_submitted_at' => 'evisa_submitted_at',
+        'evisa_printed_at' => 'evisa_printed_at', 'entry_date' => 'entry_date', 'jim_submitted_at' => 'jim_submitted_at', 'plks_printed_at' => 'plks_printed_at',
+        'green_card_processed_at' => 'green_card_processed_at', 'proforma_invoice' => 'green_card_processed_at', 'green_card_received_at' => 'green_card_received_at',
+    ];
+
+    /** Those the worker's record in Labour got at the handover, by its column there. */
+    private const COPIED_TO_LABOUR = [
+        'biodata_type' => 'biodata_type', 'recruiter_id' => 'recruiter_id', 'fwcms_ref' => 'fwcms_ref', 'cv_receipt_no' => 'cv_receipt_no', 'entry_date' => 'entered_at',
+    ];
+
+    /** Whether what was recorded can be put right: from FWCMS on, and on a completed batch once a Super Admin undid its tick. */
+    public function canCorrect(): bool
+    {
+        return ! $this->isDone() && ($this->isWithFwcms() || $this->status === 'completed');
+    }
+
+    /**
+     * What can be put right for all of $workers at once: a step's date only where it is recorded for each of them.
+     *
+     * @param  Collection<int, VdrBatchWorker>  $workers
+     * @return array<string, string> of CORRECTABLE
+     */
+    public function correctable(Collection $workers): array
+    {
+        return array_filter(self::CORRECTABLE, fn (string $column): bool => ! isset(self::RECORDED_BY[$column])
+            || $workers->every(fn (VdrBatchWorker $worker): bool => $worker->{self::RECORDED_BY[$column]} !== null), ARRAY_FILTER_USE_KEY);
+    }
+
+    /**
+     * What is wrong with $changes for $workers, by the column changed: a date out of order with another of a worker's.
+     * Only what changes is checked, so a gap from before doesn't stop another correction.
+     *
+     * @param  Collection<int, VdrBatchWorker>  $workers
+     * @param  array<string, string>  $changes  by CORRECTABLE column, a date as Y-m-d
+     * @return array<string, string>
+     */
+    public function correctionProblems(Collection $workers, array $changes): array
+    {
+        $problems = [];
+        foreach ($workers as $worker) {
+            $after = $worker->replicate()->fill($changes);
+            $dates = [
+                'submitted to FWCMS' => [$this->fwcms_submitted_at, []],
+                'CV printed' => [$after->cv_printed_at, ['cv_printed_at']],
+                'eVisa submitted' => [$after->evisa_submitted_at, ['evisa_submitted_at']],
+                'eVisa printed' => [$after->evisa_printed_at, ['evisa_printed_at']],
+                'their visa' => [$after->visaPrintedAt(), ['cv_printed_at', 'evisa_printed_at']],
+                'the arrival' => [$after->entry_date, ['entry_date']],
+                'the contract start' => [$after->handed_over_at ? null : $after->contract_starts_at, []],
+                'the handover' => [$after->handed_over_at, []],
+                'submitted to JIM' => [$after->jim_submitted_at, ['jim_submitted_at']],
+                'received from JIM' => [$after->plks_printed_at, ['plks_printed_at']],
+                'green card processed' => [$after->green_card_processed_at, ['green_card_processed_at']],
+                'green card received' => [$after->green_card_received_at, ['green_card_received_at']],
+            ];
+            foreach ([
+                ['submitted to FWCMS', 'CV printed'], ['submitted to FWCMS', 'eVisa submitted'], ['eVisa submitted', 'eVisa printed'], ['their visa', 'the arrival'],
+                ['the arrival', 'the contract start'], ['the arrival', 'the handover'], ['the handover', 'submitted to JIM'],
+                ['submitted to JIM', 'received from JIM'], ['received from JIM', 'green card processed'], ['received from JIM', 'green card received'], ['green card processed', 'green card received'],
+            ] as [$first, $then]) {
+                [$earlier, $later] = [$dates[$first][0], $dates[$then][0]];
+                $changed = array_values(array_intersect([...$dates[$then][1], ...$dates[$first][1]], array_keys($changes)))[0] ?? null;
+                if ($changed !== null && $earlier && $later && $earlier->gt($later)) {
+                    $problems[$changed] ??= "{$worker->name}: {$then} ({$later->format('d M Y')}) can't be before {$first} ({$earlier->format('d M Y')}).";
+                }
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * $changes put right for the workers in $ids. A worker's record in Labour follows where it still has what was wrong. The batch's own dates follow too, and it stays where it is: nothing is recorded or taken back.
+     *
+     * @param  list<int|string>  $ids  batch worker IDs
+     * @param  array<string, string>  $changes  by CORRECTABLE column, a date as Y-m-d
+     */
+    public function correct(User $by, array $ids, array $changes): void
+    {
+        $this->recording(function () use ($by, $ids, $changes) {
+            abort_unless($this->canCorrect() && $changes !== [], 400);
+            $workers = $this->chosen($this->workers, $ids)->load('labourWorker', 'recruiter');
+            abort_if(array_diff_key($changes, $this->correctable($workers)) !== [] || $this->correctionProblems($workers, $changes) !== [], 400);
+
+            $was = collect($changes)->map(fn (string $value, string $column) => $workers->map(fn (VdrBatchWorker $worker) => self::correctionShown($column, $worker->{$column}))->unique()->values());
+            foreach ($workers as $worker) {
+                $this->correctWorker($worker, $changes);
+            }
+
+            $dates = [];
+            if (array_intersect_key($changes, ['cv_printed_at' => true, 'evisa_printed_at' => true])) {
+                $dates['visa_approved_at'] = $this->workers->map(fn (VdrBatchWorker $worker) => $worker->visaPrintedAt())->filter()->min();
+            }
+            if (isset($changes['entry_date'])) {
+                $dates['arrived_at'] = $this->workers->pluck('entry_date')->filter()->min();
+            }
+            if (array_intersect_key($changes, ['plks_printed_at' => true, 'green_card_received_at' => true]) && $this->status === 'completed') {
+                $dates['completed_at'] = $this->lastWaitedFor();
+            }
+            $this->update($dates);
+
+            VdrLog::event($this, "Corrected for {$this->named($workers)}: ".collect($changes)
+                ->map(fn (string $value, string $column) => self::CORRECTABLE[$column].' now '.self::correctionShown($column, $value)
+                    .' (was '.($was[$column]->count() > 3 ? 'different for each' : $was[$column]->join(', ', ' or ')).')')->join('; ').'.', $by->name);
+        });
+    }
+
+    /** $worker changed to $changes, with their record in Labour where it still has what was wrong. */
+    private function correctWorker(VdrBatchWorker $worker, array $changes): void
+    {
+        $was = $worker->only(array_keys($changes));
+        $worker->update($changes);
+        $labour = array_filter(array_intersect_key(self::COPIED_TO_LABOUR, $changes),
+            fn (string $theirs, string $column): bool => $worker->labourWorker !== null && $worker->labourWorker->{$theirs} == $was[$column], ARRAY_FILTER_USE_BOTH);
+        if ($labour !== []) {
+            $worker->labourWorker->update(collect($labour)->mapWithKeys(fn (string $theirs, string $column) => [$theirs => $changes[$column]])->all());
+        }
+    }
+
+    /** A CORRECTABLE column's value as people read it, for the tracking log. */
+    private static function correctionShown(string $column, mixed $value): string
+    {
+        return match (true) {
+            $value === null || $value === '' => 'blank',
+            $column === 'biodata_type' => VdrBiodata::TYPES[$value] ?? (string) $value,
+            $column === 'recruiter_id' => Recruiter::find($value)?->name ?? (string) $value,
+            $value instanceof CarbonInterface => $value->format('d M Y'),
+            (self::RECORDED_BY[$column] ?? null) === $column => Carbon::parse($value)->format('d M Y'),
+            default => (string) $value,
+        };
+    }
+
+    /** The last date on which a worker stopped being waited for: their green card, no PLKS or green card to come, or PTM. The PLKS ended a batch until 29 Dec 2026. */
+    private function lastWaitedFor(): ?CarbonInterface
+    {
+        return $this->workers->flatMap(fn (VdrBatchWorker $worker) => [$worker->plks_printed_at, $worker->green_card_received_at, $worker->no_plks_at, $worker->no_green_card_at, $worker->ptm_at])->filter()->max();
     }
 
     /** The step that ends the batch: kept on the tracking log, and the batch is ticked as done (CanBeMarkedDone). */
@@ -1174,12 +1461,12 @@ class VdrBatch extends Model
         return $count === 0 ? [] : ['places' => [
             'label' => 'Give the quota places back',
             'text' => $count.' '.str('place')->plural($count).' in workorder '.$this->workorder->workorder_no.' '.($count === 1 ? 'is' : 'are').' free again, and '
-                .($count === 1 ? 'its candidate' : 'its candidates').' can be applied for in another batch.',
+                .($count === 1 ? 'its worker' : 'its workers').' can be applied for in another batch.',
             'otherwise' => 'Its workers keep their quota places, and can\'t be applied for in another batch.',
         ]];
     }
 
-    /** Its workers stay listed on the batch, no longer tied to their biodata: each can be applied for again. */
+    /** Its workers stay listed on the batch, and each can be applied for again (VdrBatchWorker::passportProblem()). */
     protected function undo(array $ticked, User $by): void
     {
         if (! in_array('places', $ticked, true)) {
@@ -1187,9 +1474,8 @@ class VdrBatch extends Model
         }
 
         $count = $this->workers()->count();
-        VdrBatchWorker::where('vdr_batch_id', $this->id)->update(['vdr_biodata_id' => null]);
         $this->update(['places_released_at' => now(), 'places_released_by' => $by->name]);
-        $this->logEvent($count.' quota '.str('place')->plural($count).' given back. '.($count === 1 ? 'Its candidate' : 'Its candidates').' can be applied for again.', $by->name);
+        $this->logEvent($count.' quota '.str('place')->plural($count).' given back. '.($count === 1 ? 'Its worker' : 'Its workers').' can be applied for again.', $by->name);
     }
 
     // ----- Its payment advice (HasPaymentAdvices) -----

@@ -11,12 +11,15 @@ use App\Livewire\Concerns\MarksDone;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
+use App\Models\Recruiter;
 use App\Models\VdrBatch;
 use App\Models\VdrBatchWorker;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
 use App\Support\OutsourceContract;
 use App\Support\StatusLists;
+use App\Support\VdrBiodata;
+use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
@@ -25,6 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -37,8 +41,9 @@ use Livewire\Component;
  * step by step; meanwhile whoever ticked Processed can take it back to draft here. Rejected for good, they choose here
  * whether its quota places go back, and it is closed off (ClosesOffRejection).
  * Once approved, staff record each step for the workers it is for (VdrBatch::pendingSteps()), as each worker goes on
- * alone: eVisas, arrival (or PTM), an outsource batch's contracts and the handover here, ticking the workers, and FWCMS,
- * the Calling Visa and PLKS, with an entry for every worker, on RecordStage. Until the first worker arrives, they can
+ * alone: eVisas, arrival (or PTM), an outsource batch's contracts, the handover, JIM and the green cards here, ticking the
+ * workers, and FWCMS, the Calling Visa and PLKS, with an entry for every worker, on RecordStage. What was recorded wrong is put right for the
+ * workers ticked in the list with Bulk Edit (VdrBatch::correct()). Until the first worker arrives, they can
  * close the batch. Its letters print from here too.
  */
 #[Layout('layouts.app')]
@@ -63,10 +68,10 @@ class Show extends Component implements ViewOnlyInModule
     /** What must be put right in a received batch sent back to its draft. */
     public string $sendBackReason = '';
 
-    /** The date of the step being recorded: arrived, handed over, no PLKS, rejected or closed, or the contract's start. */
+    /** The date of the step being recorded: arrived, handed over, submitted to JIM, no PLKS, rejected or closed, or the contract's start. */
     public string $actionDate = '';
 
-    /** @var list<string> the batch workers a step is recorded for: arrival, contract or handover */
+    /** @var list<string> the batch workers a step is recorded for: arrival, contract, handover, JIM or green card */
     public array $progressIds = [];
 
     /** What is recorded of them at the arrival: arrived, or did not turn up (ptm). */
@@ -78,14 +83,37 @@ class Show extends Component implements ViewOnlyInModule
     /** @var list<string> the batch workers whose eVisas were */
     public array $evisaIds = [];
 
-    /** The worker whose PLKS will not come. */
-    public ?int $noPlksId = null;
+    /** What happened to the green cards being recorded: processed or received. */
+    public string $greenCardStep = 'processed';
 
-    /** Why FWCMS rejected the batch, why it is closed, or why a worker's PLKS will not come. */
+    /** The proforma invoice they were processed on, if known: one for all of them. */
+    public string $proformaInvoice = '';
+
+    /** The worker who will get none, and of what: a VdrBatchWorker::NONE_TO_COME key. */
+    public ?int $noneId = null;
+
+    #[Locked]
+    public string $nonePaper = 'plks';
+
+    /** Why FWCMS rejected the batch, why it is closed, or why a worker's PLKS or green card will not come. */
     public string $actionReason = '';
 
     /** Outsource: how long the contract runs, in months (usually 12). */
     public string $contractMonths = '';
+
+    /** @var list<string> the batch workers ticked in the table, for Bulk Edit */
+    public array $tickedIds = [];
+
+    /** @var list<int> those Bulk Edit is open for: the ones ticked, or one worker from their row */
+    #[Locked]
+    public array $correctingIds = [];
+
+    /** @var array<string, ?string> what they have, by VdrBatch::CORRECTABLE column, to change: blank where they differ */
+    public array $corrections = [];
+
+    /** @var array<string, string> $corrections as the window opened: only what changed since is saved */
+    #[Locked]
+    public array $correctionsBefore = [];
 
     public function viewOnlyModule(): string
     {
@@ -145,7 +173,7 @@ class Show extends Component implements ViewOnlyInModule
         Flux::modal('batch-remove-worker')->show();
     }
 
-    /** Take a worker out of the draft: their place goes back to the quota, and their biodata can be picked again. */
+    /** Take a worker out of the draft: their place goes back to the quota. */
     public function removeWorker(): void
     {
         abort_unless($this->batch->canChangeWorkers(), 400);
@@ -261,8 +289,8 @@ class Show extends Component implements ViewOnlyInModule
     }
 
     /**
-     * Open the window of $step (VdrBatch::NEXT_ACTIONS), when it is recorded here. The contract and the handover start
-     * with every worker waiting ticked; for an arrival, staff tick who came that day, unless only one is waited for.
+     * Open the window of $step (VdrBatch::NEXT_ACTIONS), when it is recorded here. The contract, the handover and JIM
+     * start with every worker waiting ticked; for an arrival, staff tick who came that day, unless only one is waited for.
      */
     public function startProgress(string $step): void
     {
@@ -271,6 +299,11 @@ class Show extends Component implements ViewOnlyInModule
 
         if ($pending['modal'] === 'batch-evisa') {
             $this->startEvisa();
+
+            return;
+        }
+        if ($pending['modal'] === 'batch-green-card') {
+            $this->startGreenCard();
 
             return;
         }
@@ -460,47 +493,107 @@ class Show extends Component implements ViewOnlyInModule
         $this->done('batch-handover', "Handed over to {$this->batch->workorder->contractor->name}: {$this->counted($chosen)} added to Labour.");
     }
 
-    /** From a worker's row, once handed over: they left before their work permit (PLKS) was issued, so none will come. */
-    public function startNoPlks(int $workerId): void
+    /** The workers ticked were submitted to Immigration (JIM) on this date. The others can be later. */
+    public function submitToJim(): void
     {
-        abort_unless($this->batch->plksWaiting()->contains('id', $workerId), 400);
-        $this->reset('actionReason');
-        $this->resetValidation();
-        $this->noPlksId = $workerId;
-        $this->actionDate = today()->toDateString();
-        Flux::modal('batch-no-plks')->show();
+        $chosen = $this->validateProgress($this->batch->jimWaiting(), fn (Collection $chosen) => [
+            'actionDate' => $this->dateRules($chosen->max('handed_over_at')),
+        ], fn (Collection $chosen): array => [
+            'actionDate.after_or_equal' => "It can't be before the handover ({$chosen->max('handed_over_at')?->format('d M Y')}).",
+        ], ['actionDate' => 'date']);
+
+        $this->batch->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $chosen->modelKeys());
+        $this->done('batch-jim', "Submitted to JIM: {$this->counted($chosen)}. Record each PLKS once it is received.");
     }
 
-    /** The batch no longer waits for the worker's PLKS. Recorded by someone else meanwhile, the window says so. */
-    public function recordNoPlks(): void
+    /** Tick the workers whose green cards were processed, or received: first what is still to be processed. */
+    public function startGreenCard(): void
     {
-        $worker = $this->batch->plksWaiting()->firstWhere('id', $this->noPlksId);
-        if ($worker === null) {
-            return;
-        }
-        $this->validate([
-            'actionReason' => ['required', 'string', 'max:255'],
-            'actionDate' => $this->dateRules($worker->handed_over_at),
-        ], [
-            'actionDate.after_or_equal' => "{$worker->name} was handed over on {$worker->handed_over_at->format('d M Y')}.",
-        ], ['actionReason' => 'reason', 'actionDate' => 'date']);
+        $toProcess = $this->batch->greenCardWaiting('processed')->isNotEmpty();
+        abort_unless($toProcess || $this->batch->greenCardWaiting('received')->isNotEmpty(), 400);
+        $this->reset('progressIds', 'proformaInvoice');
+        $this->resetValidation();
+        $this->greenCardStep = $toProcess ? 'processed' : 'received';
+        $this->actionDate = today()->toDateString();
+        Flux::modal('batch-green-card')->show();
+    }
 
-        $this->batch->recordNoPlks(auth()->user(), $worker, $this->actionReason, Carbon::parse($this->actionDate));
-        $this->done('batch-no-plks', "No PLKS will come for {$worker->name}.".match (true) {
+    /** The other step lists other workers. */
+    public function updatedGreenCardStep(): void
+    {
+        $this->reset('progressIds');
+        $this->resetValidation();
+    }
+
+    public function recordGreenCards(): void
+    {
+        abort_unless(in_array($this->greenCardStep, ['processed', 'received'], true), 400);
+        $processed = $this->greenCardStep === 'processed';
+        $since = fn (Collection $chosen): ?CarbonInterface => $chosen->max($processed ? 'plks_printed_at' : 'green_card_processed_at');
+        $chosen = $this->validateProgress($this->batch->greenCardWaiting($this->greenCardStep), fn (Collection $chosen) => [
+            'actionDate' => $this->dateRules($since($chosen)),
+            'proformaInvoice' => ['nullable', 'string', 'max:255'],
+        ], fn (Collection $chosen): array => [
+            'actionDate.after_or_equal' => 'It can\'t be before '.($processed ? 'their PLKS was received from JIM' : 'their green card was processed')." ({$since($chosen)?->format('d M Y')}).",
+        ], ['actionDate' => 'date', 'proformaInvoice' => 'proforma invoice']);
+
+        $this->batch->recordGreenCards(auth()->user(), $this->greenCardStep, Carbon::parse($this->actionDate), $chosen->modelKeys(), $this->proformaInvoice);
+        $this->batch->refresh();
+        $left = $this->batch->greenCardWaiting($this->greenCardStep)->count();
+        $this->done('batch-green-card', "Green card {$this->greenCardStep} for {$this->counted($chosen)}.".match (true) {
             $this->batch->status === 'completed' => " Batch {$this->batch->batch_no} is complete.",
-            ($left = $this->batch->plksWaiting()->count()) > 0 => " {$left} still ".($left === 1 ? 'waits' : 'wait').' for theirs.',
+            $left > 0 => " {$left} still ".($left === 1 ? 'waits' : 'wait').' for theirs.',
             default => '',
         });
     }
 
-    /** A worker's PLKS will come after all, or they were marked by mistake. */
-    public function undoNoPlks(int $workerId): void
+    /** From a worker's row, once handed over: they left before their $paper (VdrBatchWorker::NONE_TO_COME) came, so none will. */
+    public function startNone(int $workerId, string $paper): void
+    {
+        abort_unless(isset(VdrBatchWorker::NONE_TO_COME[$paper]) && $this->batch->canGetNone($paper)->contains('id', $workerId), 400);
+        $this->reset('actionReason');
+        $this->resetValidation();
+        $this->noneId = $workerId;
+        $this->nonePaper = $paper;
+        $this->actionDate = today()->toDateString();
+        Flux::modal('batch-none')->show();
+    }
+
+    /** The batch no longer waits for the worker's PLKS, or green card. Recorded by someone else meanwhile, the window says so. */
+    public function recordNone(): void
+    {
+        $worker = $this->batch->canGetNone($this->nonePaper)->firstWhere('id', $this->noneId);
+        if ($worker === null) {
+            return;
+        }
+        [$since, $event] = match (true) {
+            $worker->plks_printed_at !== null => [$worker->plks_printed_at, "'s PLKS was received from JIM"],
+            $worker->jim_submitted_at !== null => [$worker->jim_submitted_at, ' was submitted to JIM'],
+            default => [$worker->handed_over_at, ' was handed over'],
+        };
+        $this->validate([
+            'actionReason' => ['required', 'string', 'max:255'],
+            'actionDate' => $this->dateRules($since),
+        ], [
+            'actionDate.after_or_equal' => "{$worker->name}{$event} on {$since->format('d M Y')}.",
+        ], ['actionReason' => 'reason', 'actionDate' => 'date']);
+
+        $this->batch->recordNone(auth()->user(), $worker, $this->nonePaper, $this->actionReason, Carbon::parse($this->actionDate));
+        $this->done('batch-none', 'No '.VdrBatchWorker::NONE_TO_COME[$this->nonePaper]['name']." will come for {$worker->name}.".match (true) {
+            $this->batch->status === 'completed' => " Batch {$this->batch->batch_no} is complete.",
+            ($left = $this->batch->canGetNone($this->nonePaper)->count()) > 0 => " {$left} still ".($left === 1 ? 'waits' : 'wait').' for theirs.',
+            default => '',
+        });
+    }
+
+    /** A worker's PLKS or green card will come after all, or they were marked by mistake. */
+    public function undoNone(int $workerId, string $paper): void
     {
         $worker = $this->batch->workers()->findOrFail($workerId);
-        abort_unless($this->batch->canUndoNoPlks($worker), 400);
-        $this->batch->undoNoPlks(auth()->user(), $worker);
+        abort_unless(isset(VdrBatchWorker::NONE_TO_COME[$paper]) && $this->batch->canUndoNone($worker, $paper), 400);
+        $this->batch->undoNone(auth()->user(), $worker, $paper);
         $this->batch->refresh();
-        Flux::toast(variant: 'success', text: "The batch waits for {$worker->name}'s PLKS again.");
+        Flux::toast(variant: 'success', text: "The batch waits for {$worker->name}'s ".VdrBatchWorker::NONE_TO_COME[$paper]['name'].' again.');
     }
 
     /**
@@ -524,6 +617,81 @@ class Show extends Component implements ViewOnlyInModule
         ] + ($messages ? $messages($chosen) : []), $attributes);
 
         return $chosen;
+    }
+
+    // ----- Bulk Edit -----
+
+    /** @return Collection<int, VdrBatchWorker> the workers Bulk Edit is open for */
+    #[Computed]
+    public function correcting(): Collection
+    {
+        return $this->batch->workers->whereIn('id', $this->correctingIds)->values();
+    }
+
+    /** @return Collection<int, Recruiter> by name: shown ones, and those the workers have */
+    #[Computed]
+    public function recruiterOptions(): Collection
+    {
+        return Recruiter::where('is_active', true)->orWhereIn('id', $this->correcting->pluck('recruiter_id')->filter())->orderBy('name')->get();
+    }
+
+    /** Bulk Edit, for the workers ticked, or for one from their row: filled in with what they all have. */
+    public function startCorrect(?int $workerId = null): void
+    {
+        abort_unless($this->batch->canCorrect(), 400);
+        $workers = $this->batch->workers->whereIn('id', $workerId ? [$workerId] : array_map(intval(...), $this->tickedIds));
+        abort_if($workers->isEmpty(), 400);
+
+        $this->resetValidation();
+        $this->correctingIds = $workers->modelKeys();
+        unset($this->correcting, $this->recruiterOptions);
+        $this->corrections = $this->correctionsBefore = collect(VdrBatch::CORRECTABLE)->map(function (string $label, string $column) use ($workers): string {
+            $values = $workers->map(fn (VdrBatchWorker $worker) => $worker->{$column} instanceof CarbonInterface ? $worker->{$column}->toDateString() : (string) $worker->{$column})->unique();
+
+            return $values->count() === 1 ? $values->first() : '';
+        })->all();
+        Flux::modal('batch-correct')->show();
+    }
+
+    /** Saves what was changed in Bulk Edit, for every worker it is open for. A field left as it was, or blank, stays. */
+    public function correct(): void
+    {
+        // The batch ended meanwhile: the window says so
+        if (! $this->batch->canCorrect() || $this->correcting->isEmpty()) {
+            return;
+        }
+
+        $changes = collect(array_intersect_key($this->corrections, VdrBatch::CORRECTABLE))->map(fn ($value) => is_scalar($value) ? trim((string) $value) : '')
+            ->reject(fn (string $value, string $column) => $value === '' || $value === ($this->correctionsBefore[$column] ?? ''))->all();
+        if (array_diff_key($changes, $this->batch->correctable($this->correcting))) {
+            $this->addError('corrections', 'What was recorded for these workers has changed since. Close this and try again.');
+
+            return;
+        }
+
+        $date = ['bail', 'date_format:Y-m-d', 'before_or_equal:today'];
+        $this->validate(collect(array_intersect_key([
+            'biodata_type' => [Rule::in(array_keys(VdrBiodata::typesFor($this->batch->workorder)))],
+            'recruiter_id' => [Rule::in($this->recruiterOptions->modelKeys())],
+            'fwcms_ref' => ['string', 'max:50'], 'cv_receipt_no' => ['string', 'max:50'], 'proforma_invoice' => ['string', 'max:255'],
+        ], $changes) + array_fill_keys(array_keys($changes), $date))->mapWithKeys(fn (array $rules, string $column) => ["corrections.{$column}" => $rules])->all(), [
+            'corrections.*.before_or_equal' => 'The date cannot be in the future.',
+        ], collect(VdrBatch::CORRECTABLE)->mapWithKeys(fn (string $label, string $column) => ["corrections.{$column}" => lcfirst($label)])->all());
+
+        foreach ($this->batch->correctionProblems($this->correcting, $changes) as $column => $problem) {
+            $this->addError("corrections.{$column}", $problem);
+        }
+        if ($this->getErrorBag()->isNotEmpty()) {
+            return;
+        }
+
+        $workers = $this->correcting;
+        if ($changes) {
+            $this->batch->correct(auth()->user(), $workers->modelKeys(), $changes);
+        }
+        $this->done('batch-correct', $changes ? collect($changes)->keys()->map(fn (string $column) => VdrBatch::CORRECTABLE[$column])->join(', ', ' and ')." changed for {$this->counted($workers)}." : 'Nothing changed.');
+        $this->reset('tickedIds', 'correctingIds', 'corrections', 'correctionsBefore');
+        unset($this->correcting, $this->recruiterOptions);
     }
 
     private function counted(Collection $workers): string
@@ -562,7 +730,7 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('progressIds', 'arrivalOutcome', 'evisaIds', 'noPlksId', 'actionReason', 'actionDate', 'contractMonths');
+        $this->reset('progressIds', 'arrivalOutcome', 'evisaIds', 'noneId', 'proformaInvoice', 'actionReason', 'actionDate', 'contractMonths');
         $this->batch->refresh();
     }
 

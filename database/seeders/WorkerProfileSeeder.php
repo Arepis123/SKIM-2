@@ -205,7 +205,7 @@ class WorkerProfileSeeder extends Seeder
         $visa = $entered->copy()->subDays(mt_rand(14, 60));
 
         return [
-            'biodata_type' => $this->chance(65) ? 'own' : 'clab',
+            'biodata_type' => ($this->chance(65) ? 'own' : 'clab').($w->type === 'outsource' ? '_outsource' : ''),
             'source_country' => $w->nationality,
             'quota_approval_no' => sprintf('KDN/%05d/QB%s%06d', $this->pick(self::PAST_QUOTA_PREFIXES), $visa->format('y'), mt_rand(100000, 999999)),
             'fwcms_ref' => sprintf('BPA/FWCMS/RDAW%010d', mt_rand(1000000000, 1999999999)),

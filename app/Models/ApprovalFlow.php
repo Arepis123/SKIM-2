@@ -35,9 +35,10 @@ class ApprovalFlow extends Model
         'vdr_batch' => ['label' => 'VDR batch', 'module' => 'vdr', 'where' => 'VDR'],
         'permit_renewal' => ['label' => 'PLKS renewal', 'module' => 'renewal', 'where' => 'Renewal, PLKS'],
         'outsource_renewal' => ['label' => 'Outsource renewal', 'module' => 'renewal', 'where' => 'Renewal, Outsource'],
-        'payment_lanjutan' => ['label' => 'Lanjutan payment', 'module' => 'renewal', 'where' => 'Outsource renewal, Payment Requests tab'],
-        'payment_fomema' => ['label' => 'FOMEMA checkup payment', 'module' => 'renewal', 'where' => 'Outsource renewal, Payment Requests tab'],
-        'payment_fomema_appeal' => ['label' => 'FOMEMA appeal payment', 'module' => 'renewal', 'where' => 'Outsource renewal, Payment Requests tab'],
+        'payment_lanjutan' => ['label' => 'Lanjutan payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
+        'payment_fomema' => ['label' => 'FOMEMA checkup payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
+        'payment_fomema_appeal' => ['label' => 'FOMEMA appeal payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
+        'payment_green_card' => ['label' => 'Green card payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
     ];
 
     protected function casts(): array

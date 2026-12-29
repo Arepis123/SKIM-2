@@ -70,7 +70,7 @@
                         </flux:field>
                     @else
                         <flux:select wire:model="country" variant="listbox" label="Workers from" placeholder="Any country" clearable>
-                            @foreach (\App\Models\VdrBiodata::COUNTRIES as $option)
+                            @foreach (\App\Support\VdrBiodata::COUNTRIES as $option)
                                 <flux:select.option :value="$option">{{ $option }}</flux:select.option>
                             @endforeach
                         </flux:select>

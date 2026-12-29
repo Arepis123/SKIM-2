@@ -1,4 +1,4 @@
-{{-- VDR > Workorder > Register batch: the batch's details, then its workers from the biodata --}}
+{{-- VDR > Workorder > Register batch: the batch's details. Its workers are added on its own page. --}}
 <div class="list-page">
     @php $backUrl = route('vdr.workorders.show', $workorder); @endphp
 
@@ -19,12 +19,25 @@
         </div>
     </div>
 
+    <x-callout-stack>
+        @error('form')
+            <div class="approval-callout">
+                <flux:callout variant="danger" icon="circle-exclamation-point" :heading="$message" />
+            </div>
+        @enderror
+
+        <div class="approval-callout is-info">
+            @include('livewire.vdr.partials.quota-places')
+        </div>
+    </x-callout-stack>
+
     <form wire:submit="submit" class="application-form">
         <flux:card size="sm">
             <flux:heading>Batch details</flux:heading>
+            <flux:text class="card-header-text">Register the batch first. You add its workers next, all from one country.</flux:text>
             <div class="form-grid card-form">
-                <flux:select wire:model.live="country" variant="listbox" label="Country" placeholder="Choose the workers' country">
-                    @foreach (\App\Models\VdrBiodata::COUNTRIES as $option)
+                <flux:select wire:model="country" variant="listbox" label="Country" placeholder="Choose the workers' country">
+                    @foreach (\App\Support\VdrBiodata::COUNTRIES as $option)
                         <flux:select.option :value="$option">{{ $option }}</flux:select.option>
                     @endforeach
                 </flux:select>
@@ -69,14 +82,10 @@
             @endif
         </flux:card>
 
-        <flux:card size="sm" class="table-card">
-            @include('livewire.vdr.partials.biodata-picker', ['country' => $this->pickingCountry()])
-        </flux:card>
-
         <div class="settings-actions">
             <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
             <flux:button type="submit" variant="primary" :disabled="(bool) $workorder->quotaProblem()">
-                Register batch{{ count($biodataIds) ? ' ('.count($biodataIds).')' : '' }}
+                Register batch
             </flux:button>
         </div>
     </form>

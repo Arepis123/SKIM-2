@@ -63,8 +63,8 @@
                     Renewals
                 </x-stat>
 
-                <x-stat label="With JIM" icon="send" color="blue" :value="$stats['with_jim']" :href="route('renewals.index', ['stage' => 'submitted'])">
-                    {{ $stats['to_finish'] }} back from JIM{{ $stats['to_collect'] ? ' · '.$stats['to_collect'].' to collect' : '' }}
+                <x-stat label="With JIM" icon="send" color="blue" :value="$stats['with_jim']" :href="route('renewals.index', ['stage' => 'paid'])">
+                    {{ $stats['to_be_paid'] ? $stats['to_be_paid'].' to pay Lanjutan · ' : '' }}{{ $stats['to_finish'] }} back from JIM{{ $stats['to_collect'] ? ' · '.$stats['to_collect'].' to collect' : '' }}
                 </x-stat>
 
                 <x-stat label="Permits renewed" icon="id-card" color="teal" :value="number_format($stats['renewed'])">
@@ -187,7 +187,7 @@
                     Renewals
                 </x-stat>
 
-                <x-stat label="Payments not paid" icon="banknote" color="blue" :value="$outsource['payments']" :href="route('outsource-renewals.index', ['followUp' => 'unpaid'])">
+                <x-stat label="Payments not paid" icon="banknote" color="blue" :value="$outsource['payments']" :href="route('payment-requests.index', ['type' => 'outsource', 'status' => 'open'])">
                     {{ $outsource['payments'] ? 'RM '.number_format($outsource['payment_total']) : 'None waiting' }}{{ $outsource['to_pay'] ? ' · '.$outsource['to_pay'].' approved' : '' }}
                 </x-stat>
 

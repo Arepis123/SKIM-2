@@ -31,7 +31,7 @@
                         <flux:text inline>For the workers ticked below.</flux:text>
                         <x-info about="FOMEMA">
                             <p>CLAB does the FOMEMA medical. Register the workers on the FOMEMA portal, then key in each result here.</p>
-                            <p>Only a worker found suitable can be submitted on FWCMS.</p>
+                            <p>Only a worker found suitable can be submitted to FWCMS/JIM.</p>
                             <p>Unfit, or unfit after an appeal, the worker goes home (COM), processed in e-CLAB. A worker can appeal once.</p>
                         </x-info>
                     </div>

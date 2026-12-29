@@ -1,0 +1,143 @@
+<?php
+
+namespace App\Livewire\PaymentRequests;
+
+use App\Livewire\Concerns\SearchesContractors;
+use App\Models\Contractor;
+use App\Models\PaymentRequest;
+use App\Models\PaymentRequestWorker;
+use App\Models\Worker;
+use Flux\Flux;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Collection as SupportCollection;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Layout;
+use Livewire\Attributes\Title;
+use Livewire\Attributes\Url;
+use Livewire\Component;
+use Livewire\WithPagination;
+
+/**
+ * Renewal > Payment Requests: what CLAB pays out for the workers of its PLKS and outsource renewals (PaymentRequest),
+ * newest first. A row opens the request (Show), where it is marked paid, sent again or cancelled; its menu goes straight
+ * to one of those. New ones are asked for on a page of their own (Create).
+ */
+#[Layout('layouts.app')]
+#[Title('Payment Requests')]
+class Index extends Component
+{
+    use SearchesContractors, WithPagination;
+
+    #[Url(except: '')]
+    public string $search = '';
+
+    /** A PaymentRequest::KINDS key. */
+    #[Url(as: 'type', except: '')]
+    public string $kind = '';
+
+    /** A PaymentRequest::PURPOSES key. */
+    #[Url(as: 'for', except: '')]
+    public string $purpose = '';
+
+    /** A PaymentRequest::STAGES key, or 'open': those not paid yet, at any stage. */
+    #[Url(except: '')]
+    public string $status = '';
+
+    /** Null for a moment when the picker's x clears it. */
+    #[Url(as: 'contractor', except: '')]
+    public ?string $contractorId = '';
+
+    /** What is typed in the contractor picker. */
+    public string $contractorSearch = '';
+
+    public function mount(): void
+    {
+        if (session()->has('toast')) {
+            Flux::toast(variant: 'success', text: session('toast'));
+        }
+    }
+
+    public function updated(string $property): void
+    {
+        if (in_array($property, ['search', 'kind', 'purpose', 'status', 'contractorId'], true)) {
+            $this->contractorId ??= '';
+            $this->resetPage();
+        }
+    }
+
+    public function clearFilters(): void
+    {
+        $this->reset('search', 'kind', 'purpose', 'status', 'contractorId', 'contractorSearch');
+        $this->resetPage();
+    }
+
+    public function hasFilters(): bool
+    {
+        return trim($this->search) !== '' || $this->kind !== '' || $this->purpose !== '' || $this->status !== '' || (string) $this->contractorId !== '';
+    }
+
+    /** @return SupportCollection<int, string> the reference nos. of those approved, for the current user to pay and mark paid, longest waiting first */
+    #[Computed]
+    public function toPay(): SupportCollection
+    {
+        return PaymentRequest::toPayBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
+    }
+
+    /** @return SupportCollection<int, string> the reference nos. of those in approval at a step the current user decides, in Notifications */
+    #[Computed]
+    public function waitingForDecision(): SupportCollection
+    {
+        return PaymentRequest::waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
+    }
+
+    /** The callout's button: only those to pay. */
+    public function showToPay(): void
+    {
+        $this->clearFilters();
+        $this->status = 'approved';
+    }
+
+    /** The contractors of workers on a request, CLAB too. */
+    #[Computed]
+    public function contractorOptions(): Collection
+    {
+        return $this->contractorOptionsFor(
+            Contractor::includingClab()->where(fn (Builder $q) => $q
+                ->whereIn('contractors.id', PaymentRequest::query()->whereNotNull('contractor_id')->select('contractor_id'))
+                ->orWhereIn('contractors.id', Worker::query()->whereNotNull('contractor_id')
+                    ->whereIn('id', PaymentRequestWorker::query()->whereNotNull('worker_id')->select('worker_id'))->select('contractor_id'))),
+            $this->contractorSearch, (string) $this->contractorId);
+    }
+
+    #[Computed]
+    public function requests(): LengthAwarePaginator
+    {
+        $term = '%'.trim($this->search).'%';
+
+        return PaymentRequest::query()->with(PaymentRequest::forList())
+            ->when(isset(PaymentRequest::KINDS[$this->kind]), fn (Builder $query) => $query->where('kind', $this->kind))
+            ->when(isset(PaymentRequest::PURPOSES[$this->purpose]), fn (Builder $query) => $query->where('purpose', $this->purpose))
+            ->when($this->status === 'open', fn (Builder $query) => $query->whereIn('status', PaymentRequest::OPEN_STAGES))
+            ->when(isset(PaymentRequest::STAGES[$this->status]), fn (Builder $query) => $query->where('status', $this->status))
+            ->when((int) $this->contractorId, fn (Builder $query, int $id) => $query->forContractor($id))
+            ->when(trim($this->search) !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q
+                ->where('reference_no', 'like', $term)
+                ->orWhere('payment_ref', 'like', $term)
+                ->orWhere('eclab_receipt_no', 'like', $term)
+                ->orWhereHas('receipt', fn (Builder $receipt) => $receipt->where('receipt_no', 'like', $term))
+                ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))
+                ->orWhereHas('lines', fn (Builder $line) => $line->where(fn (Builder $l) => $l->where('name', 'like', $term)->orWhere('passport_no', 'like', $term)
+                    ->orWhereHas('permitRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
+                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))
+                    ->orWhereHas('outsourceRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term))))))
+            ->latest('id')->paginate(15);
+    }
+
+    public function render(): View
+    {
+        return view('livewire.payment-requests.index');
+    }
+}

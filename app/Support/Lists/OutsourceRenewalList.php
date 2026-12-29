@@ -3,7 +3,6 @@
 namespace App\Support\Lists;
 
 use App\Models\OutsourceRenewal;
-use App\Models\PaymentRequest;
 use App\Models\Tag;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -85,9 +84,7 @@ class OutsourceRenewalList extends ListDefinition
             ->when(isset(OutsourceRenewal::STAGES[$filters['stage']]), fn ($q) => $q->atStage($filters['stage']))
             ->when(isset(Tag::COLORS[$filters['tag']]), fn ($q) => $q->taggedBy($user, $filters['tag']))
             ->when(isset(OutsourceRenewal::FOLLOW_UPS[$filters['followUp']]), fn ($q) => $q->followUp($filters['followUp']))
-            // Waiting for you: to tick Processed on the renewal, or to mark one of its payment requests paid
-            ->when($filters['waiting'], fn ($q) => $q->where(fn ($q) => $q->waitingFor($user)
-                ->orWhereIn('outsource_renewals.id', PaymentRequest::toPayBy($user)->select('outsource_renewal_id'))))
+            ->when($filters['waiting'], fn ($q) => $q->waitingFor($user))
             ->orderBy($column, $direction)
             ->orderByDesc('outsource_renewals.id');
     }

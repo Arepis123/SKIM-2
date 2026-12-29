@@ -42,7 +42,7 @@ trait ProcessedThenApproved
     /** Its workers still to renew. */
     abstract protected function workersToRenew(): HasMany;
 
-    /** What Operation do once it is approved, in the notice: "Next: submit it to JIM." */
+    /** What Operation do once it is approved, in the notice: "Next: submit it to FWCMS/JIM." */
     abstract protected function approvedNext(): string;
 
     /**

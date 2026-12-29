@@ -184,7 +184,6 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(['Leave Application'], $titles($staff, 'menus'));
         $this->assertSame(['New leave application'], $titles($staff, 'actions'));
         $this->assertSame(['Change Status', 'Change Status'], $titles($this->search($this->staff(), 'change status'), 'menus'));
-        $this->assertSame(['Candidates'], $titles($this->search($this->staff(), 'candidates'), 'menus'));
 
         $management = $this->search($this->management(), 'a');
         $this->assertNotContains('All Labours', $titles($management, 'menus'));

@@ -1,21 +1,34 @@
-{{-- VDR > Candidates > Upload: many candidates from a file, each row reviewed before any is added, as Labour > Change Status does --}}
+{{-- VDR > Batch > Upload workers: many workers from a file, each row reviewed before any is added, as Labour > Change Status does --}}
 <div class="list-page">
     @php
-        $columns = collect(\App\Livewire\Vdr\Candidates\Import::COLUMNS);
-        $needed = $columns->where('required', true)->pluck('heading');
-        $optional = $columns->where('required', false)->pluck('heading');
+        $workorder = $batch->workorder;
+        $backUrl = $this->batchUrl();
+        $columns = collect(\App\Livewire\Vdr\Batches\UploadWorkers::COLUMNS);
+        $needed = \App\Support\VdrBiodata::neededFor($workorder);
     @endphp
 
-    <x-breadcrumbs :items="[
-        ['label' => 'VDR'],
-        ['label' => 'Candidates', 'href' => route('vdr.candidates.index')],
-        ['label' => 'Upload Candidates'],
-    ]" />
+    @unless ($fullPage)
+        <x-breadcrumbs :items="[
+            ['label' => 'VDR'],
+            ['label' => 'All VDRs', 'href' => route('vdr.workorders.index')],
+            ['label' => 'Workorder Details', 'href' => route('vdr.workorders.show', $workorder)],
+            ['label' => 'Batch Details', 'href' => $backUrl],
+            ['label' => 'Upload Workers'],
+        ]" />
+    @endunless
 
     <div>
-        <flux:heading size="xl" level="1">Upload Candidates</flux:heading>
-        <flux:subheading>Add many candidates at once from an Excel or CSV file. Every row is reviewed before any is added.</flux:subheading>
+        <flux:heading size="xl" level="1">Upload Workers</flux:heading>
+        @include('livewire.vdr.partials.batch-line')
     </div>
+
+    @unless ($applied)
+        <x-callout-stack>
+            <div class="approval-callout is-info">
+                @include('livewire.vdr.partials.quota-places')
+            </div>
+        </x-callout-stack>
+    @endunless
 
     @if (! $rows)
         {{-- Step 1: the file --}}
@@ -25,12 +38,12 @@
                     <div>
                         <flux:heading>Excel or CSV file</flux:heading>
                         <div class="card-header-text">
-                            <flux:text inline>One row per candidate, with the headings in the first row. Up to {{ \App\Livewire\Vdr\Candidates\Import::MAX_ROWS }} rows.</flux:text>
+                            <flux:text inline>One row per worker from {{ $batch->country }}, with the headings in the first row. Up to {{ \App\Livewire\Vdr\Batches\UploadWorkers::MAX_ROWS }} rows.</flux:text>
                             <x-info about="the file">
-                                <p>Needed: {{ $needed->join(', ', ' and ') }}.</p>
-                                <p>If you have them: {{ $optional->join(', ', ' and ') }}.</p>
+                                <p>Needed: {{ $columns->intersectByKeys($needed)->pluck('heading')->join(', ', ' and ') }}.</p>
+                                <p>If you have them: {{ $columns->diffKeys($needed)->pluck('heading')->join(', ', ' and ') }}.{{ $workorder->isOutsource() ? '' : ' CLAB BIO and CLAB BIO (IV) need their recruiter.' }}</p>
+                                <p>Biodata type is {{ collect(\App\Support\VdrBiodata::typesFor($workorder))->join(', ', ' or ') }}.</p>
                                 <p>Dates are written day first, as in 31/12/1995.</p>
-                                <p>OWN candidates need their contractor's CLAB ID.</p>
                             </x-info>
                         </div>
                     </div>
@@ -55,8 +68,8 @@
                 @enderror
 
                 <div class="settings-actions">
-                    <flux:button variant="filled" :href="route('vdr.candidates.index')" wire:navigate>Cancel</flux:button>
-                    <flux:button type="submit" variant="primary" :disabled="! $file">Review candidates</flux:button>
+                    <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
+                    <flux:button type="submit" variant="primary" :disabled="! $file || $workorder->quotaProblem()">Review workers</flux:button>
                 </div>
             </form>
         </flux:card>
@@ -83,7 +96,7 @@
         <flux:card size="sm" class="table-card">
             <div class="card-header">
                 <div>
-                    <flux:heading>{{ $applied ? 'Result' : 'Review candidates' }}</flux:heading>
+                    <flux:heading>{{ $applied ? 'Result' : 'Review workers' }}</flux:heading>
                     <flux:text class="card-header-text">
                         {{ count($rows) }} {{ Str::plural('row', count($rows)) }}:
                         {{ $ready }} {{ $applied ? 'added' : 'ready' }}{{ $problems ? ', '.$problems.' with '.Str::plural('problem', $problems).' (not added)' : '' }}.
@@ -93,7 +106,7 @@
                 <div class="flex items-center gap-2">
                     @if ($applied)
                         <flux:button size="sm" wire:click="startOver">Upload another file</flux:button>
-                        <flux:button size="sm" variant="primary" :href="route('vdr.candidates.index')" wire:navigate>View candidates</flux:button>
+                        <flux:button size="sm" variant="primary" :href="$backUrl" wire:navigate>Back to batch</flux:button>
                     @else
                         <flux:button size="sm" wire:click="startOver">Back</flux:button>
                         <flux:modal.trigger name="confirm-upload">
@@ -106,13 +119,12 @@
             <flux:table bleed container:class="directors-table" class="table-compact">
                 <flux:table.columns>
                     <flux:table.column align="end">Row</flux:table.column>
-                    <flux:table.column>Candidate</flux:table.column>
+                    <flux:table.column>Worker</flux:table.column>
                     <flux:table.column>Check</flux:table.column>
                     <flux:table.column>Passport no.</flux:table.column>
                     <flux:table.column>Passport expiry</flux:table.column>
                     <flux:table.column>Date of birth</flux:table.column>
-                    <flux:table.column>Country</flux:table.column>
-                    <flux:table.column>Biodata</flux:table.column>
+                    <flux:table.column>Biodata type</flux:table.column>
                     <flux:table.column>Trade</flux:table.column>
                     <flux:table.column>Recruiter</flux:table.column>
                 </flux:table.columns>
@@ -136,8 +148,7 @@
                             <flux:table.cell>{{ $details['passport_no'] ?? '—' }}</flux:table.cell>
                             <flux:table.cell class="tabular">{{ $this->shownDate($details['passport_expires_at']) }}</flux:table.cell>
                             <flux:table.cell class="tabular">{{ $this->shownDate($details['date_of_birth']) }}</flux:table.cell>
-                            <flux:table.cell>{{ $details['nationality'] ?? '—' }}</flux:table.cell>
-                            <flux:table.cell class="cell-wrap">{{ \App\Models\VdrBiodata::TYPES[$details['type']] ?? $details['type'] ?? '—' }}{{ $row['contractor'] ? ' · '.$row['contractor'] : '' }}</flux:table.cell>
+                            <flux:table.cell>{{ \App\Support\VdrBiodata::TYPES[$details['biodata_type']] ?? $details['biodata_type'] ?? '—' }}</flux:table.cell>
                             <flux:table.cell>{{ $tradeNames[$details['trade']] ?? $details['trade'] ?? '—' }}</flux:table.cell>
                             <flux:table.cell>{{ $row['recruiter'] ?? '—' }}</flux:table.cell>
                         </flux:table.row>
@@ -149,9 +160,9 @@
         <flux:modal name="confirm-upload" class="save-view-modal">
             <div class="modal-form">
                 <div>
-                    <flux:heading size="lg">Add {{ $this->counted($ready) }}?</flux:heading>
+                    <flux:heading size="lg">Add {{ $this->counted($ready) }} to batch {{ $batch->batch_no }}?</flux:heading>
                     <flux:text class="card-header-text">
-                        They can then be picked for a VDR batch.
+                        {{ $ready === 1 ? 'They use a place' : 'Each uses a place' }} in the workorder's quota.
                         @if ($problems)
                             The {{ $problems }} {{ Str::plural('row', $problems) }} with problems {{ $problems === 1 ? 'is' : 'are' }} skipped.
                         @endif
@@ -162,7 +173,7 @@
                     <flux:modal.close>
                         <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button variant="primary" wire:click="apply">Add candidates</flux:button>
+                    <flux:button variant="primary" wire:click="apply">Add workers</flux:button>
                 </div>
             </div>
         </flux:modal>

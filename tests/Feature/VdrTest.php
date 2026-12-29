@@ -7,12 +7,12 @@ use App\Livewire\ActivityLogs\Index as ActivityLogs;
 use App\Livewire\Configuration\StatusLists as StatusListsPage;
 use App\Livewire\Labour\WorkerDetails;
 use App\Livewire\Notifications\Index as Notifications;
-use App\Livewire\Vdr\Batches\AddWorkers;
 use App\Livewire\Vdr\Batches\Create as BatchCreate;
 use App\Livewire\Vdr\Batches\FullPage as BatchFullPage;
 use App\Livewire\Vdr\Batches\RecordStage;
 use App\Livewire\Vdr\Batches\Show as BatchShow;
-use App\Livewire\Vdr\Candidates\Index as CandidatesIndex;
+use App\Livewire\Vdr\Batches\UploadWorkers;
+use App\Livewire\Vdr\Batches\WorkerForm;
 use App\Livewire\Vdr\Dashboard as VdrDashboard;
 use App\Livewire\Vdr\Quotas\Form as QuotaForm;
 use App\Livewire\Vdr\Quotas\Index as QuotaIndex;
@@ -29,7 +29,6 @@ use App\Models\Tag;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrBatchWorker;
-use App\Models\VdrBiodata;
 use App\Models\VdrDocument;
 use App\Models\VdrLog;
 use App\Models\VdrQuota;
@@ -46,6 +45,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -109,15 +109,32 @@ class VdrTest extends TestCase
         return $workorder;
     }
 
-    private function biodata(string $name, string $type = 'clab', ?Contractor $contractor = null, string $country = 'Indonesia', string $recruiter = 'PT Cahaya Karya Nusantara'): VdrBiodata
+    /**
+     * A worker's biodata to apply for them with (VdrBiodata::LABELS), on a passport of their own.
+     *
+     * @return array<string, mixed>
+     */
+    private function biodata(string $name, string $type = 'clab', string $country = 'Indonesia', string $recruiter = 'PT Cahaya Karya Nusantara'): array
     {
         static $n = 0;
         $n++;
 
-        return VdrBiodata::create([
-            'reference_no' => sprintf('BIO-26-%05d', $n), 'type' => $type, 'contractor_id' => $contractor?->id, 'name' => $name,
-            'passport_no' => sprintf('C%07d', $n), 'nationality' => $country, 'recruiter_id' => Recruiter::named($recruiter, $country)->id, 'received_at' => today()->subWeek(),
-        ]);
+        return [
+            'name' => $name, 'passport_no' => sprintf('C%07d', $n), 'nationality' => $country, 'biodata_type' => $type, 'recruiter_id' => Recruiter::named($recruiter, $country)->id,
+            'passport_issue_place' => 'Surabaya', 'passport_expires_at' => today()->addYears(4)->toDateString(), 'gender' => 'M', 'date_of_birth' => today()->subYears(30)->toDateString(),
+            'place_of_birth' => 'Surabaya', 'trade' => 'GW', 'salary' => '1700',
+        ];
+    }
+
+    /** The Add Worker page of $batch, with $worker (biodata()) keyed in. */
+    private function keyIn(VdrBatch $batch, array $worker, ?User $by = null): Testable
+    {
+        $page = Livewire::actingAs($by ?? $this->staff())->test(WorkerForm::class, ['batch' => $batch]);
+        foreach (array_diff_key($worker, ['nationality' => true]) as $column => $value) {
+            $page->set("form.{$column}", (string) $value);
+        }
+
+        return $page;
     }
 
     /** A valid CLAB quota for any contractor and country, unless $attributes say otherwise. */
@@ -139,7 +156,7 @@ class VdrTest extends TestCase
             'batch_no' => VdrBatch::nextBatchNo(), 'status' => $status, 'country' => 'Indonesia', 'branch' => 'KL', 'submitted_at' => today()->subDays(10),
             'attending_officer' => 'Nurul Nadia', 'sender_name' => 'Encik Izzat', 'sender_phone' => '0123456789',
         ], $attributes));
-        $batch->addWorkers($workers);
+        $batch->workers()->createMany(array_map(fn (array $worker): array => [...$worker, 'biodata_type' => $worker['biodata_type'].($workorder->isOutsource() ? '_outsource' : '')], $workers));
         $reached = $status === 'completed' ? 3 : (int) array_search($status, VdrBatchWorker::STAGES, true);
         $batch->workers()->update([
             'cv_printed_at' => $reached >= 1 ? $batch->visa_approved_at ?? today()->subWeek() : null,
@@ -207,15 +224,17 @@ class VdrTest extends TestCase
         $this->get(route('vdr.batches.show', $batch))->assertOk()->assertSee('All VDRs');
 
         // The same page and actions, with no sidebar or breadcrumbs, and a Close button
-        $addUrl = route('vdr.batches.add-workers', ['batch' => $batch, 'full-page' => 1]);
+        $addUrl = route('vdr.batches.add-worker', ['batch' => $batch, 'full-page' => 1]);
         $this->get($url)->assertOk()->assertSee(['Batch '.$batch->batch_no, 'Agus Alwi', 'Close', $addUrl])->assertDontSee('All VDRs');
         Livewire::test(BatchFullPage::class, ['batch' => $batch])->assertHasNoErrors();
 
         // Its forms open as pages without the sidebar too, and go back to it
-        $this->get($addUrl)->assertOk()->assertSee(['Add workers', 'Batch '.$batch->batch_no])->assertDontSee('All VDRs');
-        Livewire::withQueryParams(['full-page' => 1])->test(AddWorkers::class, ['batch' => $batch])
-            ->set('biodataIds', [(string) $this->biodata('Budi Santoso')->id])->call('submit')
-            ->assertHasNoErrors()->assertRedirect($url);
+        $this->get($addUrl)->assertOk()->assertSee(['Add Worker', 'Batch '.$batch->batch_no])->assertDontSee('All VDRs');
+        $page = Livewire::withQueryParams(['full-page' => 1])->test(WorkerForm::class, ['batch' => $batch]);
+        foreach (array_diff_key($this->biodata('Budi Santoso'), ['nationality' => true]) as $column => $value) {
+            $page->set("form.{$column}", (string) $value);
+        }
+        $page->call('submit')->assertHasNoErrors()->assertRedirect($url);
 
         $this->actingAs(User::factory()->create(['role' => User::ROLE_MANAGEMENT]))->get($url)->assertForbidden();
     }
@@ -262,9 +281,9 @@ class VdrTest extends TestCase
         ob_start();
         $page->instance()->exportWorkers()->sendContent();
         $lines = array_values(array_filter(explode("\n", ob_get_clean())));
-        $this->assertStringStartsWith("\xEF\xBB\xBFNo.,Worker,\"Passport no.\",Biodata,Recruiter", $lines[0]);
+        $this->assertStringStartsWith("\xEF\xBB\xBFNo.,Worker,\"Passport no.\",\"Biodata type\",Recruiter", $lines[0]);
         $this->assertCount(3, $lines);
-        $this->assertStringStartsWith('1,"Bravo Santoso",'.$passports['Bravo Santoso'].',CLAB,"PT Maju Jaya"', $lines[1]);
+        $this->assertStringStartsWith('1,"Bravo Santoso",'.$passports['Bravo Santoso'].',"CLAB BIO","PT Maju Jaya"', $lines[1]);
         $this->assertStringEndsWith(',PTM', $lines[2]);
 
         $batch->update(['status' => 'draft']);
@@ -306,31 +325,31 @@ class VdrTest extends TestCase
         $this->get(route('vdr.batches.create', $workorder))->assertSee('The quota is used up');
     }
 
-    public function test_staff_register_a_draft_batch_from_the_biodata_with_the_next_batch_number(): void
+    public function test_staff_register_a_draft_batch_with_the_next_batch_number_then_add_its_workers(): void
     {
-        $contractor = $this->contractor('Mmiit Resources');
-        $workorder = $this->workorder($contractor);
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'));
         $this->batch($this->workorder($this->contractor('Tiang Utama Bhd.')), [$this->biodata('Hari Thapa', country: 'Nepal')], 'completed', ['batch_no' => 600]);
-        $own = $this->biodata('Agus Alwi', 'own', $contractor);
-        $clab = $this->biodata('Muhammad Zaeni');
+        $staff = $this->staff();
 
-        Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
+        Livewire::actingAs($staff)->test(BatchCreate::class, ['workorder' => $workorder])
+            ->assertSee('5 of 5 places left in the quota')
             ->assertSet('senderName', 'Encik Izzat')
             ->set('country', 'Indonesia')
             ->set('receiptNo', 'OR109143-KL')
-            ->set('biodataIds', [(string) $own->id, (string) $clab->id])
             ->call('submit')
             ->assertHasNoErrors()
             ->assertRedirect(route('vdr.batches.show', VdrBatch::where('batch_no', 601)->first()));
 
         $batch = VdrBatch::where('batch_no', 601)->sole();
-        $this->assertSame('draft', $batch->status);
-        $this->assertSame($workorder->id, $batch->vdr_workorder_id);
+        $this->assertSame(['draft', $workorder->id, 0, 'Add at least one worker first.'], [$batch->status, $batch->vdr_workorder_id, $batch->workers()->count(), $batch->tickProblem()]);
         // Whoever registers it attends to it; it has no person in charge until someone processes it
         $this->assertSame(['Nurul Nadia', null], [$batch->attending_officer, $batch->person_in_charge]);
-        $this->assertSame([['Agus Alwi', 'own', $own->passport_no], ['Muhammad Zaeni', 'clab', $clab->passport_no]],
-            $batch->workers->map(fn ($w) => [$w->name, $w->biodata_type, $w->passport_no])->all());
-        $this->assertSame(3, $workorder->quotaLeft());
+        $this->actingAs($staff)->get(route('vdr.batches.show', $batch))->assertSee(['No workers in this batch', route('vdr.batches.add-worker', $batch), route('vdr.batches.upload-workers', $batch)]);
+
+        $this->keyIn($batch, $this->biodata('Agus Alwi', 'own'), $staff)->call('submit')->assertHasNoErrors()->assertRedirect(route('vdr.batches.show', $batch));
+        $this->assertSame([['Agus Alwi', 'own', 'Indonesia']], $batch->workers()->get()->map(fn ($w) => [$w->name, $w->biodata_type, $w->nationality])->all());
+        $this->assertSame([4, null], [$workorder->quotaLeft(), $batch->fresh()->tickProblem()]);
+        $this->assertSame(['Added 1 worker: Agus Alwi.', 'Batch registered as a draft.'], $batch->logs()->pluck('remarks')->all());
     }
 
     /** @return array<string, list<string>> those batches also came from before SKIM */
@@ -343,13 +362,11 @@ class VdrTest extends TestCase
     public function test_a_batch_and_a_clab_quota_can_be_for_each_country_clab_brings_workers_from(string $country): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
-        $candidate = $this->biodata('Imran Khan', country: $country);
-
         $staff = $this->staff();
-        Livewire::actingAs($staff)->test(CandidatesIndex::class)->assertSee($country)->set('country', $country)->assertSee('Imran Khan')->set('country', 'Nepal')->assertDontSee('Imran Khan');
-        Livewire::actingAs($staff)->test(BatchCreate::class, ['workorder' => $workorder])->set('country', $country)->assertSee('Imran Khan')
-            ->set('biodataIds', [(string) $candidate->id])->call('submit')->assertHasNoErrors();
-        $this->assertSame([$country, $candidate->id], [$workorder->batches()->sole()->country, $workorder->workers()->sole()->vdr_biodata_id]);
+        Livewire::actingAs($staff)->test(BatchCreate::class, ['workorder' => $workorder])->set('country', $country)->call('submit')->assertHasNoErrors();
+        $batch = $workorder->batches()->sole();
+        $this->keyIn($batch, $this->biodata('Imran Khan', country: $country), $staff)->assertSee("The batch is for workers from {$country}.")->call('submit')->assertHasNoErrors();
+        $this->assertSame([$country, $country], [$batch->country, $batch->workers()->sole()->nationality]);
 
         Livewire::actingAs($staff)->test(QuotaForm::class)->set('approvalNo', 'KDN/21001/QB26000009')->set('approvedCount', '40')->set('country', $country)
             ->set('approvedAt', today()->subWeek()->toDateString())->set('expiresAt', today()->addYear()->toDateString())->call('submit')->assertHasNoErrors();
@@ -364,7 +381,6 @@ class VdrTest extends TestCase
         $page = Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
             ->assertSet('senderPhone', '+60123456789')
             ->set('country', 'Indonesia')
-            ->set('biodataIds', [(string) $this->biodata('Agus Alwi')->id])
             ->set('senderPhone', '12345')
             ->call('submit')
             ->assertHasErrors(['senderPhone' => 'regex'])
@@ -377,92 +393,39 @@ class VdrTest extends TestCase
 
     public function test_a_batch_cannot_take_more_workers_than_the_quota_has_places_left(): void
     {
-        $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 3);
-        $this->batch($workorder, [$this->biodata('Agus Alwi')], 'submitted');
-        $picked = collect(['Budi Santoso', 'Dedi Riyadi', 'Joko Susilo'])->map(fn ($name) => (string) $this->biodata($name)->id)->all();
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 2);
+        $draft = $this->batch($workorder, [$this->biodata('Agus Alwi')]);
+        $staff = $this->staff();
 
-        Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
-            ->set('country', 'Indonesia')
-            ->set('biodataIds', $picked)
-            ->call('submit')
-            ->assertHasErrors(['biodataIds'])
-            ->assertSee('Only 2 places left in the quota, and 3 workers selected.');
+        // Two staff with the form open for the one place left: whoever saves last is told
+        [$first, $second] = [$this->keyIn($draft, $this->biodata('Budi Santoso'), $staff)->assertSee('1 of 2 places left in the quota'), $this->keyIn($draft, $this->biodata('Dedi Riyadi'), $staff)];
+        $first->call('submit')->assertHasNoErrors();
+        $second->call('submit')->assertHasErrors('form')->assertSee('The quota is used up: all 2 approved workers have been applied for.');
+        $this->assertSame(['Agus Alwi', 'Budi Santoso'], $draft->workers()->pluck('name')->all());
 
+        Livewire::actingAs($staff)->test(BatchCreate::class, ['workorder' => $workorder])->set('country', 'Indonesia')->call('submit')->assertHasErrors('form');
         $this->assertSame(1, VdrBatch::count());
     }
 
     public function test_no_batch_can_be_registered_once_the_quota_has_expired(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'), expiresAt: today()->subDay()->toDateString());
-        $candidate = $this->biodata('Agus Alwi');
 
         Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
             ->set('country', 'Indonesia')
-            ->set('biodataIds', [(string) $candidate->id])
             ->call('submit')
-            ->assertHasErrors(['biodataIds'])
+            ->assertHasErrors('form')
             ->assertSee('The quota approval expired on '.today()->subDay()->format('d M Y').'.');
 
         $this->assertSame(0, VdrBatch::count());
     }
 
-    public function test_only_the_contractors_own_and_clabs_candidates_from_the_country_not_yet_applied_for_can_be_picked(): void
-    {
-        $contractor = $this->contractor('Mmiit Resources');
-        $other = $this->contractor('Tiang Utama Bhd.');
-        $workorder = $this->workorder($contractor);
-        $own = $this->biodata('Agus Alwi', 'own', $contractor);
-        $clab = $this->biodata('Budi Santoso', recruiter: 'PT Mitra Tenaga Sejahtera');
-        $othersOwn = $this->biodata('Dedi Riyadi', 'own', $other);
-        $nepali = $this->biodata('Hari Thapa', country: 'Nepal');
-        $taken = $this->biodata('Joko Susilo');
-        $this->batch($this->workorder($other), [$taken]);
-
-        $page = Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
-            ->set('country', 'Indonesia')
-            ->assertSee(['Agus Alwi', 'Budi Santoso'])
-            ->assertDontSee(['Dedi Riyadi', 'Hari Thapa', 'Joko Susilo']);
-
-        // Candidates can be found by their recruiter's name
-        $page->set('biodataSearch', 'Mitra Tenaga')->assertSee(['Budi Santoso', 'PT Mitra Tenaga Sejahtera'])->assertDontSee('Agus Alwi')
-            ->set('biodataSearch', '');
-
-        foreach ([$othersOwn, $nepali, $taken] as $candidate) {
-            $page->set('biodataIds', [(string) $candidate->id])->call('submit')->assertHasErrors('biodataIds')->assertSet('biodataIds', [])
-                ->assertSee("can no longer be applied for here: {$candidate->name}.");
-        }
-        $this->assertSame(1, VdrBatch::count());
-
-        // Another country: the choice starts again
-        $page->set('biodataIds', [(string) $own->id, (string) $clab->id])->set('country', 'Nepal')
-            ->assertSet('biodataIds', [])->assertSee('Hari Thapa')->assertDontSee('Agus Alwi');
-    }
-
-    public function test_a_country_with_many_candidates_lists_fifty_at_a_time(): void
-    {
-        $workorder = $this->workorder($this->contractor('Mmiit Resources'));
-        foreach (range(1, 51) as $i) {
-            $this->biodata(sprintf('Candidate %02d', $i));
-        }
-
-        $page = Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
-            ->set('country', 'Indonesia')
-            ->assertSee(['Candidate 01', 'Candidate 50', 'Showing 50 of 51 candidates.'])->assertDontSee('Candidate 51')
-            ->call('showMoreCandidates')
-            ->assertSee('Candidate 51')->assertDontSee('Showing 50 of 51');
-
-        // A new search starts from the top again
-        $page->set('biodataSearch', 'Candidate')->assertSet('candidatesShown', 50)->assertDontSee('Candidate 51');
-    }
-
     public function test_a_replacement_batch_needs_its_date_and_reason(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
-        $candidate = $this->biodata('Agus Alwi');
 
         Livewire::actingAs($this->staff())->test(BatchCreate::class, ['workorder' => $workorder])
             ->set('country', 'Indonesia')
-            ->set('biodataIds', [(string) $candidate->id])
             ->set('isReplacement', true)
             ->assertSet('replacementAt', today()->toDateString())
             ->set('replacementAt', '')
@@ -480,31 +443,29 @@ class VdrTest extends TestCase
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 3);
         $draft = $this->batch($workorder, [$agus = $this->biodata('Agus Alwi'), $this->biodata('Budi Santoso')]);
-        $more = [(string) $this->biodata('Dedi Riyadi')->id, (string) $this->biodata('Joko Susilo')->id];
         $staff = $this->staff();
 
-        // Adding: within the one place left
-        $this->actingAs($staff)->get(route('vdr.batches.show', $draft))->assertSee(route('vdr.batches.add-workers', $draft));
-        Livewire::actingAs($staff)->test(AddWorkers::class, ['batch' => $draft])
-            ->set('biodataIds', $more)->call('submit')->assertHasErrors(['biodataIds'])
-            ->set('biodataIds', [$more[0]])->call('submit')->assertHasNoErrors()
-            ->assertRedirect(route('vdr.batches.show', $draft));
+        // Adding: the last place taken, it goes back to the batch rather than on to another worker
+        $this->actingAs($staff)->get(route('vdr.batches.show', $draft))->assertSee(route('vdr.batches.add-worker', $draft));
+        $this->keyIn($draft, $this->biodata('Dedi Riyadi'), $staff)->call('saveAndAddAnother')->assertHasNoErrors()->assertRedirect(route('vdr.batches.show', $draft));
         $this->assertSame(0, $workorder->quotaLeft());
         $this->assertSame('Added 1 worker: Dedi Riyadi.', $draft->logs()->latest('id')->value('remarks'));
 
-        // Taking out: the place goes back, and the biodata can be picked again
+        // Taking out: the place goes back, and they can be applied for again
         $page = Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $draft]);
-        $page->call('confirmRemove', $draft->workers()->where('vdr_biodata_id', $agus->id)->value('id'))->call('removeWorker');
+        $page->call('confirmRemove', $draft->workers()->where('name', 'Agus Alwi')->value('id'))->call('removeWorker');
         $this->assertSame(1, $workorder->quotaLeft());
         $this->assertSame(['Budi Santoso', 'Dedi Riyadi'], $draft->workers()->pluck('name')->all());
-        $this->assertTrue(VdrBiodata::availableFor($workorder, 'Indonesia')->whereKey($agus->id)->exists());
+        $this->assertNull(VdrBatchWorker::passportProblem($agus['passport_no']));
 
         // Once the batch has left draft, its workers stay
         $draft->update(['status' => 'in_approval']);
         Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $draft])
-            ->assertDontSee('Add workers')
+            ->assertDontSee(['Add worker', 'Upload workers', 'Edit details'])
             ->call('confirmRemove', $draft->workers()->value('id'))->assertStatus(400);
-        Livewire::actingAs($staff)->test(AddWorkers::class, ['batch' => $draft])->assertRedirect(route('vdr.batches.show', $draft));
+        foreach ([WorkerForm::class, UploadWorkers::class] as $form) {
+            Livewire::actingAs($staff)->test($form, ['batch' => $draft])->assertRedirect(route('vdr.batches.show', $draft));
+        }
         $this->assertSame(2, $draft->workers()->count());
     }
 
@@ -669,6 +630,50 @@ class VdrTest extends TestCase
         $fromDashboard->set('quota', '')->assertDontSee('Quota: Expiring within')->assertSee('Alam Bina Sdn. Bhd.');
     }
 
+    public function test_the_list_finds_a_workorder_by_a_worker_or_batch_in_it(): void
+    {
+        $workorder = $this->workorder($this->contractor('Alam Bina Sdn. Bhd.'));
+        $batch = $this->batch($workorder, [$this->biodata('Agus Alwi')], 'handed_over', ['receipt_no' => 'RCP778']);
+        $workorder->update(['ack_no' => 'ACK5501']);
+        $agus = $batch->workers()->sole();
+        $labour = Worker::create(['name' => 'Agus Alwi', 'passport_no' => 'E9000001', 'nationality' => 'Indonesia', 'contractor_id' => $workorder->contractor_id, 'status' => 'active', 'substatus' => 'Hired']);
+        $agus->update(['fwcms_ref' => 'BPA/FWCMS/77', 'worker_id' => $labour->id]);
+        $this->batch($this->workorder($this->contractor('Bayu Timur Bhd.')), [$this->biodata('Budi Santoso')]);
+
+        $page = Livewire::actingAs($this->staff())->test(Index::class);
+        foreach ([strtolower($agus->passport_no), 'E 9000001', 'agus al', 'BPA/FWCMS/77', (string) $batch->batch_no, 'rcp778', 'ACK5501'] as $search) {
+            $page->set('search', $search)->assertSee('Alam Bina Sdn. Bhd.')->assertDontSee('Bayu Timur Bhd.');
+        }
+        $page->set('search', $batch->batch_no.'x')->assertDontSee('Alam Bina Sdn. Bhd.');
+    }
+
+    public function test_a_worker_is_found_among_a_workorders_batches_by_passport_no_even_view_only(): void
+    {
+        $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 20);
+        [$first, $second] = [$this->batch($workorder, [$this->biodata('Agus Alwi')]), $this->batch($workorder, [$this->biodata('Budi Santoso'), $this->biodata('Citra Dewi')], 'handed_over')];
+        $elsewhere = $this->batch($this->workorder($this->contractor('Alam Bina Sdn. Bhd.')), [$this->biodata('Dedi Wijaya')])->workers()->sole();
+        $budi = $second->workers()->firstWhere('name', 'Budi Santoso');
+        $labour = Worker::create(['name' => 'Budi Santoso', 'passport_no' => 'E9000001', 'nationality' => 'Indonesia', 'contractor_id' => $workorder->contractor_id, 'status' => 'active', 'substatus' => 'Hired']);
+        $budi->update(['worker_id' => $labour->id]);
+
+        $page = Livewire::actingAs(User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['vdr']]))
+            ->test(WorkorderShow::class, ['workorder' => $workorder])->assertDontSee('Worker here');
+        $found = fn () => $page->instance()->found['workers']->pluck('name')->all();
+
+        // The passport no. they were applied for with, then the one they have now in Labour, or a name
+        foreach ([strtolower($budi->passport_no), 'e 9000001', 'budi'] as $search) {
+            $page->set('workerSearch', $search)->assertSeeInOrder(['Budi Santoso', $budi->passport_no.', now E9000001', (string) $second->batch_no, 'Handed over', 'Worker here']);
+            $this->assertSame(['Budi Santoso'], $found());
+        }
+        $page->set('workerSearch', 'agus')->assertSeeInOrder(['Agus Alwi', (string) $first->batch_no, 'Draft', 'Worker here']);
+        $page->set('workerSearch', 'C00');
+        $this->assertCount(3, $found());
+
+        // Of this workorder only, and not for a letter or two
+        $page->set('workerSearch', $elsewhere->passport_no)->assertSee('No worker in these batches')->assertDontSee('Worker here');
+        $page->set('workerSearch', 'bu')->assertDontSee('Worker here')->assertDontSee('No worker in these batches');
+    }
+
     public function test_a_draft_is_received_then_processed_which_sends_it_to_its_approvers_in_the_processors_name(): void
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
@@ -816,7 +821,7 @@ class VdrTest extends TestCase
         $this->assertStringEndsWith('It is a draft again: put it right, then tick Received and Processed again.', $operation->notifications()->latest()->first()->data['text']);
         $this->assertSame(ApprovalDecided::class, $assistant->unreadNotifications()->sole()->type);
         Livewire::actingAs($operation)->test(BatchShow::class, ['batch' => $batch])
-            ->assertSee('Returned for correction by Chong Mei Ling')->assertSee("The sender's IC copy is missing.")->assertSee('Mark as received')->assertSee('Add workers');
+            ->assertSee('Returned for correction by Chong Mei Ling')->assertSee("The sender's IC copy is missing.")->assertSee('Mark as received')->assertSee('Add worker');
 
         // Both ticked again: a new round, from the first step
         $second = $this->processed($batch, $operation, $assistant);
@@ -1110,18 +1115,18 @@ class VdrTest extends TestCase
     {
         $contractor = $this->contractor('Mmiit Resources');
         $workorder = $this->workorder($contractor, approved: 5);
-        $candidates = [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso', 'own', $contractor), $this->biodata('Dedi Riyadi')];
-        $batch = $this->batch($workorder, $candidates);
+        $workers = [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso', 'own'), $this->biodata('Dedi Riyadi')];
+        $batch = $this->batch($workorder, $workers);
         $later = $this->batch($workorder, [$this->biodata('Joko Susilo')]);
         [$batch, $operation, $assistant] = $this->rejected($batch);
         $figures = fn (): array => [
             $workorder->fresh()->quotaUsed(), $workorder->fresh()->loadCount('workers')->quotaLeft(), VdrWorkorder::openPlacesLeft(),
             $workorder->quota->fresh()->used(), VdrQuota::ofKind('client')->withUsed()->sole()->balance(), VdrQuota::openByKind()['client']['places'],
             $later->fresh()->quotaSnapshot()['before'], array_values($workorder->fresh()->quotaLeftAfterEachBatch()),
-            VdrBiodata::availableFor($workorder, 'Indonesia')->count(),
+            count(array_filter($workers, fn (array $worker): bool => VdrBatchWorker::passportProblem($worker['passport_no']) === null)),
         ];
 
-        // Rejected, it isn't over yet: its places are used and its candidates held, and only whoever sent it closes it off
+        // Rejected, it isn't over yet: its places are used and its workers held, and only whoever sent it closes it off
         $this->assertSame(['approval_rejected', 'Rejected: to close off', false, 0], [$batch->status, $batch->stageLabel(), $batch->canClose(), VdrBatch::closeOffEnded()]);
         $this->assertSame([4, 1, 1, 4, 1, 1, 3, [2, 1], 0], $figures());
         $this->assertSame([1, 0], [VdrBatch::waitingFor($assistant)->whereKey($batch->id)->count(), VdrBatch::waitingFor($operation)->whereKey($batch->id)->count()]);
@@ -1131,19 +1136,20 @@ class VdrTest extends TestCase
             ->assertSee(['Rejected in approval by Lim Siew Peng', 'Reason: The project was cancelled.', 'Raju Pillai chooses what to undo'])->call('startCloseOff')->assertForbidden();
 
         Livewire::actingAs($assistant)->test(BatchShow::class, ['batch' => $batch])->call('startCloseOff')
-            ->assertSet('undo', ['places'])->assertSee("3 places in workorder {$workorder->workorder_no} are free again, and its candidates can be applied for in another batch.")
+            ->assertSet('undo', ['places'])->assertSee("3 places in workorder {$workorder->workorder_no} are free again, and its workers can be applied for in another batch.")
             ->call('closeOffRejection')->assertHasNoErrors()->assertSee(['Its quota places were given back.', '3 given back']);
 
         // Ended: the places are free in every count, and the batch still lists its workers
         $batch->refresh();
         $this->assertSame(['rejected_in_approval', 'Rejected in approval', true, 'Raju Pillai', 3], [$batch->status, $batch->stageLabel(), $batch->isDone(), $batch->places_released_by, $batch->workers()->count()]);
         $this->assertSame([1, 4, 4, 1, 4, 4, 0, [5, 4], 3], $figures());
-        $this->assertTrue($batch->logs()->where('remarks', '3 quota places given back. Its candidates can be applied for again.')->exists());
+        $this->assertTrue($batch->logs()->where('remarks', '3 quota places given back. Its workers can be applied for again.')->exists());
         $this->actingAs($operation)->get(route('vdr.workorders.show', $workorder))->assertSeeInOrder(['In 1 batch', (string) $batch->batch_no, 'Places given back', 'Rejected in approval'])->assertDontSee('In 2 batches');
 
-        // Its candidates go in another batch
-        Livewire::actingAs($operation)->test(AddWorkers::class, ['batch' => $later->fresh()])
-            ->set('biodataIds', collect($candidates)->map(fn (VdrBiodata $biodata) => (string) $biodata->id)->all())->call('submit')->assertHasNoErrors();
+        // Its workers go in another batch
+        foreach ($workers as $worker) {
+            $this->keyIn($later->fresh(), $worker, $operation)->call('submit')->assertHasNoErrors();
+        }
         $this->assertSame([4, 1], [$later->workers()->count(), $workorder->fresh()->quotaLeft()]);
     }
 
@@ -1167,7 +1173,7 @@ class VdrTest extends TestCase
             ->assertSee('The workers in it still use their quota places.');
         $this->assertSame(['rejected_in_approval', null, 3], [$batch->fresh()->status, $batch->fresh()->places_released_at, $workorder->fresh()->quotaLeft()]);
         $this->assertSame("Closed off after its rejection in approval. Its workers keep their quota places, and can't be applied for in another batch.", $batch->fresh()->done_note);
-        $this->assertSame(0, VdrBiodata::availableFor($workorder, 'Indonesia')->count());
+        $this->assertSame("Agus Alwi has this passport no. already, in batch {$batch->batch_no}.", VdrBatchWorker::passportProblem($batch->workers()->firstWhere('name', 'Agus Alwi')->passport_no));
     }
 
     public function test_whoever_sent_a_rejected_batch_is_reminded_each_morning_until_it_is_closed_off(): void
@@ -1195,18 +1201,15 @@ class VdrTest extends TestCase
         $workorder = $this->workorder($this->contractor('Mmiit Resources'), approved: 10);
         $workorder->act446Quota()->create(['approval_no' => 'JTKSM/446/26/01234', 'approved_count' => 6, 'approved_at' => today()->subMonth(), 'expires_at' => today()->addMonths(6)]);
         $this->batch($workorder, [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso'), $this->biodata('Dedi Riyadi'), $this->biodata('Joko Susilo')], 'submitted');
-        $picked = collect(['Eko Wijaya', 'Fajar Hidayat', 'Hendra Saputra'])->map(fn ($name) => (string) $this->biodata($name)->id)->all();
 
         $this->actingAs($this->staff())->get(route('vdr.workorders.show', $workorder))->assertOk()
             ->assertSee("Act 446 allows 6 of the quota's 10", false)
             ->assertSeeInOrder(['Places left', '2']);
 
-        Livewire::test(BatchCreate::class, ['workorder' => $workorder])
-            ->set('country', 'Indonesia')
-            ->set('biodataIds', $picked)
-            ->call('submit')
-            ->assertHasErrors(['biodataIds'])
-            ->assertSee('Only 2 places left in the quota, and 3 workers selected.');
+        $draft = $this->batch($workorder, [$this->biodata('Eko Wijaya')]);
+        $this->keyIn($draft, $this->biodata('Fajar Hidayat'))->assertSee('1 of 6 places left in the quota')->call('submit')->assertHasNoErrors();
+        $this->keyIn($draft, $this->biodata('Hendra Saputra'))->call('submit')->assertHasErrors('form')->assertSee('The Act 446 approval is used up: all 6 workers it allows have been applied for.');
+        $this->assertSame(6, $workorder->quotaUsed());
     }
 
     public function test_an_approved_batch_goes_to_fwcms_under_a_clab_quota_with_room_for_all_its_workers(): void
@@ -1250,16 +1253,14 @@ class VdrTest extends TestCase
         $this->get(route('vdr.batches.record', [$batch, 'arrival']))->assertNotFound();
     }
 
-    public function test_the_workers_who_arrive_are_handed_over_into_labour_and_their_plks_completes_the_batch(): void
+    public function test_the_workers_who_arrive_are_handed_over_into_labour_and_their_green_cards_complete_the_batch(): void
     {
         $contractor = $this->contractor('Mmiit Resources');
-        // The recruitment system supplies the candidate's details with the biodata
-        $agusBiodata = $this->biodata('Agus Alwi');
-        $agusBiodata->update([
+        $agusBiodata = [...$this->biodata('Agus Alwi'),
             'gender' => 'M', 'date_of_birth' => '1990-05-01', 'place_of_birth' => 'Medan', 'passport_issue_place' => 'Pematang Siantar',
             'passport_expires_at' => '2033-06-13', 'home_address' => 'Jl. Melati No. 7, RT.04/RW.017, Medan', 'next_of_kin_name' => 'Sri Alwi',
             'next_of_kin_relationship' => 'Wife', 'trade' => 'GW', 'salary' => 1700,
-        ]);
+        ];
         $batch = $this->batch($this->workorder($contractor), [$agusBiodata, $this->biodata('Budi Santoso'), $this->biodata('Dedi Riyadi')], 'submitted', [
             'clab_quota_id' => $this->clabQuota(10)->id, 'fwcms_submitted_at' => today()->subDays(20),
         ]);
@@ -1309,7 +1310,8 @@ class VdrTest extends TestCase
             ->assertSeeInOrder(['VDR application', $batch->workorder->workorder_no, (string) $batch->batch_no, 'CLAB', 'Indonesia', 'KDN/21001/QB2610000', 'BPA/FWCMS/RDAW1000000001', '26CV0000001'])
             ->assertSee(route('vdr.batches.show', $batch));
 
-        // The PLKS for each of them completes the batch, filled in with what Labour has already
+        // Submitted to JIM, then the PLKS of each, filled in with what Labour has already; their green cards complete the batch
+        $page->call('startProgress', 'jim')->call('submitToJim')->assertHasNoErrors();
         $labour[1]->update(['permit_no' => 'EP900516228180525F09', 'permit_expires_at' => today()->addMonths(11)]);
         $tooLate = Livewire::actingAs($staff)->test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])->assertSet("entries.{$budi}", 'EP900516228180525F09');
         Livewire::actingAs($staff)->test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])
@@ -1321,8 +1323,12 @@ class VdrTest extends TestCase
             ->call('submit')->assertHasErrors("permitExpiry.{$agus}")->assertSee('A work permit lasts a year: at most '.today()->addYear()->format('d M Y').'.')
             ->set("permitExpiry.{$agus}", today()->addYear()->subDay()->toDateString())
             ->call('submit')->assertHasNoErrors();
+        $this->assertSame(['jim_received', null], [$batch->fresh()->status, $batch->fresh()->completed_at]);
+        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])->call('startProgress', 'green-card')
+            ->set('progressIds', [(string) $agus, (string) $budi])->call('recordGreenCards')->assertHasNoErrors()
+            ->call('startProgress', 'green-card')->assertSet('greenCardStep', 'received')->set('progressIds', [(string) $agus, (string) $budi])->call('recordGreenCards')->assertHasNoErrors();
         $this->assertSame(['completed', today()->toDateString()], [$batch->fresh()->status, $batch->fresh()->completed_at->toDateString()]);
-        $this->assertSame(['Nurul Nadia', 'PLKS issued for 2 workers. Batch completed.'], [$batch->fresh()->done_by, $batch->fresh()->done_note]);
+        $this->assertSame(['Nurul Nadia', 'Green cards received for 2 workers. Batch completed.'], [$batch->fresh()->done_by, $batch->fresh()->done_note]);
         $this->assertSame(['EP900516228180525F01', today()->addYear()->subDay()->toDateString()], [$labour[0]->fresh()->permit_no, $labour[0]->fresh()->permit_expires_at->toDateString()]);
 
         // The same form left open elsewhere, saved after it: nothing changes, and its user is told
@@ -1330,7 +1336,7 @@ class VdrTest extends TestCase
         $this->assertStringStartsWith('Nothing saved: someone else has just changed the batch', session('toast'));
         $this->assertSame(['warning', 'EP900516228180525F01'], [session('toast_variant'), $labour[0]->fresh()->permit_no]);
 
-        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])->assertSeeInOrder(['PLKS issued for 2 workers. Batch completed.', 'Handed over to the contractor: 2 workers added to Labour.', 'Did not turn up (PTM): Dedi Riyadi.', '2 workers arrived on '.today()->subDays(3)->format('d M Y').': 2 of 3 so far, 1 still to arrive.', 'Calling Visa approved.']);
+        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])->assertSeeInOrder(['Green cards received for 2 workers. Batch completed.', 'PLKS received from JIM for 2 workers.', 'Submitted to JIM on '.today()->format('d M Y').' for 2 workers.', 'Handed over to the contractor: 2 workers added to Labour.', 'Did not turn up (PTM): Dedi Riyadi.', '2 workers arrived on '.today()->subDays(3)->format('d M Y').': 2 of 3 so far, 1 still to arrive.', 'Calling Visa approved.']);
     }
 
     public function test_a_batch_none_of_whose_workers_turned_up_is_closed_and_their_places_stay_used(): void
@@ -1376,7 +1382,7 @@ class VdrTest extends TestCase
     {
         $workorder = $this->workorder($this->contractor('Mmiit Resources'));
         $batch = $this->batch($workorder, [$this->biodata('Agus Alwi'), $this->biodata('Budi Santoso')], 'approved');
-        $batch->workers[0]->biodata->update(['trade' => 'GW']);
+        $batch->workers[0]->update(['trade' => 'GW']);
         $this->actingAs($this->staff());
 
         $this->get(route('vdr.batches.letter', [$batch, 'lampiran-a']))->assertOk()->assertSeeInOrder(['Lampiran A', 'Mmiit Resources', 'Agus Alwi', 'General Worker', 'PT Cahaya Karya Nusantara', 'Budi Santoso']);
@@ -1387,7 +1393,7 @@ class VdrTest extends TestCase
 
         $csv = $this->get(route('vdr.batches.lampiran-a-excel', $batch))->assertOk()->assertDownload("lampiran-a-batch-{$batch->batch_no}.csv")->streamedContent();
         $this->assertStringStartsWith("\xEF\xBB\xBFNo.,Name", $csv);
-        $this->assertStringContainsString('"Agus Alwi",'.$batch->workers[0]->passport_no.',Indonesia,M,,"General Worker","PT Cahaya Karya Nusantara",CLAB,', $csv);
+        $this->assertStringContainsString('"Agus Alwi",'.$batch->workers[0]->passport_no.',Indonesia,M,'.today()->subYears(30)->format('d/m/Y').',"General Worker","PT Cahaya Karya Nusantara","CLAB BIO",', $csv);
 
         // Handed over: the workers who came are handed over; the one who did not turn up is named as not handed over
         $batch->update(['status' => 'handed_over', 'visa_approved_at' => today()->subMonth(), 'arrived_at' => today()->subWeeks(2), 'handed_over_at' => today()->subWeek()]);

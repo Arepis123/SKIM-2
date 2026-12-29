@@ -36,7 +36,7 @@ class EditWorker extends Component
 
     /** Editable sections, in page order: title, the details tab it is shown on, and the worker fields it edits. */
     public const SECTIONS = [
-        'personal' => ['title' => 'Personal details', 'tab' => 'biodata', 'fields' => ['name', 'gender', 'date_of_birth', 'place_of_birth', 'nationality', 'phone', 'address_line1', 'address_line2', 'address_line3', 'postcode', 'state', 'home_address']],
+        'personal' => ['title' => 'Personal details', 'tab' => 'biodata', 'fields' => ['name', 'gender', 'date_of_birth', 'place_of_birth', 'nationality', 'phone', 'email', 'address_line1', 'address_line2', 'address_line3', 'postcode', 'state', 'home_address']],
         'passport' => ['title' => 'Passport and permit', 'tab' => 'biodata', 'fields' => ['passport_no', 'passport_issue_place', 'passport_expires_at', 'new_passport', 'old_passport_no', 'permit_no', 'permit_expires_at', 'new_permit', 'entered_at']],
         'kin' => ['title' => 'Next of kin', 'tab' => 'biodata', 'fields' => ['next_of_kin_name', 'next_of_kin_relationship', 'next_of_kin_phone']],
         'bank' => ['title' => 'Bank and contributions', 'tab' => 'biodata', 'fields' => ['bank_accounts', 'bank_draft_no', 'socso_no', 'kwsp_no']],
@@ -48,7 +48,7 @@ class EditWorker extends Component
     /** Field labels, shared by the form and its validation messages. */
     public const LABELS = [
         'name' => 'Name', 'gender' => 'Gender', 'date_of_birth' => 'Date of birth', 'place_of_birth' => 'Place of birth',
-        'nationality' => 'Nationality', 'phone' => 'Phone', 'address_line1' => 'Address line 1', 'address_line2' => 'Address line 2',
+        'nationality' => 'Nationality', 'phone' => 'Phone', 'email' => 'Email', 'address_line1' => 'Address line 1', 'address_line2' => 'Address line 2',
         'address_line3' => 'Address line 3', 'postcode' => 'Postcode', 'state' => 'State', 'home_address' => 'Home address',
         'passport_no' => 'Passport no.', 'old_passport_no' => 'Old passport no.', 'passport_issue_place' => 'Place of issue',
         'passport_expires_at' => 'Passport expiry', 'permit_no' => 'Permit no. (PLKS)', 'permit_expires_at' => 'Permit expiry',
@@ -74,7 +74,7 @@ class EditWorker extends Component
         ],
         'bank_accounts' => [
             'relation' => 'bankAccounts', 'save' => 'setBankAccounts', 'prefix' => 'a', 'item' => 'Account', 'name' => 'bank_name',
-            'labels' => ['bank_name' => 'Bank', 'account_no' => 'Account no.'],
+            'labels' => ['bank_name' => 'Bank', 'account_no' => 'Account no.', 'holder_name' => 'Account holder'],
             'codes' => [],
         ],
     ];
@@ -87,7 +87,7 @@ class EditWorker extends Component
      */
     public const NEW_ENTRIES = [
         'new_passport' => [
-            'item' => 'New passport', 'labels' => ['passport_no' => 'New passport no.', 'issue_place' => 'Place of issue', 'expires_at' => 'Passport expiry'],
+            'item' => 'New passport', 'labels' => ['passport_no' => 'New passport no.', 'issue_place' => 'Place of issue', 'expires_at' => 'Passport expiry', 'reason' => 'Reason for change'],
             'codes' => ['passport_no'],
         ],
         'new_permit' => [
@@ -410,6 +410,7 @@ class EditWorker extends Component
                 'form.place_of_birth' => $text,
                 'form.nationality' => ['required', Rule::in(OptionLists::values('nationalities', $this->worker->nationality))],
                 'form.phone' => ['nullable', 'string', 'regex:'.PhoneNumber::INTERNATIONAL],
+                'form.email' => ['nullable', 'email', 'max:255'],
                 'form.address_line1' => $text, 'form.address_line2' => $text, 'form.address_line3' => $text,
                 'form.postcode' => ['nullable', 'digits:5'],
                 'form.state' => ['nullable', Rule::in(Worker::STATES)],
@@ -429,6 +430,7 @@ class EditWorker extends Component
                     Rule::notIn(array_filter([$this->worker->passport_no, $this->form['passport_no']]))],
                 'form.new_passport.*.issue_place' => $text,
                 'form.new_passport.*.expires_at' => ['required', 'date', 'after:today'],
+                'form.new_passport.*.reason' => $text,
                 'form.new_permit' => ['array', 'max:1'],
                 'form.new_permit.*.permit_no' => ['nullable', 'string', 'regex:'.Worker::PERMIT_NO_PATTERN, Rule::unique('workers', 'permit_no')->ignore($id)],
                 'form.new_permit.*.expires_at' => ['required', 'date', ...($this->permitNow() ? ['after:'.$this->permitNow()->toDateString()] : []),
@@ -442,6 +444,7 @@ class EditWorker extends Component
                 'form.bank_accounts' => ['array'],
                 'form.bank_accounts.*.bank_name' => ['required', Rule::in(OptionLists::values('banks', $this->worker->bankAccounts->pluck('bank_name')->all()))],
                 'form.bank_accounts.*.account_no' => ['required', 'string', 'max:30', 'distinct:ignore_case'],
+                'form.bank_accounts.*.holder_name' => $text,
                 'form.bank_draft_no' => ['nullable', 'string', 'max:30'], 'form.socso_no' => ['nullable', 'string', 'max:30'],
                 'form.kwsp_no' => ['nullable', 'string', 'max:30'],
             ],
@@ -600,7 +603,7 @@ class EditWorker extends Component
                 $this->worker->{$meta['save']}(array_values($values[$field]));
             }
             if ($replacement = $this->replacement($values)) {
-                Worker::replacing('Added in Edit Worker', fn () => $this->worker->update($replacement));
+                Worker::replacing('Added in Edit Worker', fn () => $this->worker->update($replacement), $values['new_passport']['reason'] ?? null);
             }
         });
 

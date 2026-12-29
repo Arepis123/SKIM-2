@@ -130,7 +130,7 @@
 
         <div>
             <flux:text>Biodata type</flux:text>
-            <flux:heading>{{ \App\Models\VdrBiodata::TYPES[$worker->biodata_type] ?? '—' }}</flux:heading>
+            <flux:heading>{{ \App\Support\VdrBiodata::TYPES[$worker->biodata_type] ?? '—' }}</flux:heading>
         </div>
 
         <div>

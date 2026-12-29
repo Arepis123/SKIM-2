@@ -87,11 +87,14 @@ class RecordJimResult extends Component
         $ids = $workers->keys()->all();
         $recorded = $workers->filter(fn (PermitRenewalWorker $worker) => ($this->outcomes[$worker->id] ?? null) !== 'pending');
         $received = strtotime($this->actionDate) ? Carbon::parse($this->actionDate) : null;
+        // JIM's result comes once they were submitted, and their Lanjutan paid
         $submittedOn = $recorded->max('jim_submitted_at');
+        $paidOn = $recorded->max('paid_at');
+        $earliest = max($submittedOn, $paidOn);
         $latestPermits = [];
 
         $rules = [
-            'actionDate' => ['required', 'date', 'before_or_equal:today', ...($submittedOn ? ['after_or_equal:'.$submittedOn->toDateString()] : [])],
+            'actionDate' => ['required', 'date', 'before_or_equal:today', ...($earliest ? ['after_or_equal:'.$earliest->toDateString()] : [])],
             'actionNote' => ['nullable', 'string', 'max:100'],
             'outcomes' => ['required', 'array', 'required_array_keys:'.implode(',', $ids)],
             'outcomes.*' => ['required', Rule::in(array_keys(self::CHOICES))],
@@ -108,7 +111,7 @@ class RecordJimResult extends Component
             }
         }
         $this->validate($rules, [
-            'actionDate.after_or_equal' => 'The date received must be on or after '.$submittedOn?->format('d M Y').', when they were submitted to JIM.',
+            'actionDate.after_or_equal' => 'The date received must be on or after '.$earliest?->format('d M Y').($earliest == $submittedOn ? ', when they were submitted to FWCMS/JIM.' : ', when the Lanjutan was paid.'),
             'permitExpiry.*.after' => 'The new permit date must be after the last one.',
             ...collect($latestPermits)->mapWithKeys(fn ($latest, int $id) => ["permitExpiry.{$id}.before_or_equal" => 'A work permit lasts a year: at most '.$latest->format('d M Y').'.'])->all(),
             'outcomeNotes.*.required' => 'Give the reason JIM did not renew it.',
@@ -132,15 +135,15 @@ class RecordJimResult extends Component
         $renewed = count(array_filter($results, fn (array $result) => $result['renewed']));
         $waiting = $workers->count() - count($results);
         session()->flash('toast', "JIM result recorded: {$renewed} of ".count($results).' '.str('permit')->plural(count($results)).' renewed.'
-            .($waiting ? " {$waiting} still with JIM." : '').($renewed ? ' Next: record the CIDB temporary pass.' : ''));
+            .($waiting ? " {$waiting} still with JIM." : '').($renewed ? ' Next: process the green card (GC/TP).' : ''));
 
         return $this->redirect(route('renewals.show', $this->renewal), navigate: true);
     }
 
-    /** @return Collection<int, PermitRenewalWorker> the workers with JIM, waiting for the result */
+    /** @return Collection<int, PermitRenewalWorker> the workers with JIM whose Lanjutan is paid, waiting for the result */
     private function withJim(): Collection
     {
-        return $this->renewal->workers->where('stage', 'submitted')->values();
+        return $this->renewal->workersAtStep('paid');
     }
 
     public function render()

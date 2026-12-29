@@ -93,14 +93,42 @@
     @endif
 
     {{-- Batches, in the order they were registered --}}
-    @php $leftAfter = $workorder->quotaLeftAfterEachBatch(); @endphp
+    @php
+        $leftAfter = $workorder->quotaLeftAfterEachBatch();
+        $found = $this->found;
+        $foundIn = $found ? $found['workers']->countBy('vdr_batch_id') : collect();
+    @endphp
     <flux:card size="sm" class="table-card">
         <div class="card-header">
             <div>
                 <flux:heading>Batches</flux:heading>
                 <flux:text class="card-header-text">Each worker in a batch uses one place in the quota, including workers who did not turn up (PTM).</flux:text>
             </div>
+            @if ($workorder->batches->isNotEmpty())
+                <flux:input wire:model.live.debounce.300ms="workerSearch" icon="search" size="sm" placeholder="Find a worker: passport no. or name" clearable class="worker-search" aria-label="Find a worker in these batches" />
+            @endif
         </div>
+
+        {{-- The worker looked for: their batch and where they stand. Their batch is marked in the list below --}}
+        @if ($found)
+            <div class="found-workers">
+                @forelse ($found['workers'] as $worker)
+                    @php $standing = $worker->standing($worker->batch); @endphp
+                    <div class="found-worker" wire:key="found-{{ $worker->id }}">
+                        <flux:icon.map-pin variant="micro" class="text-amber-500" />
+                        <flux:text variant="strong">{{ $worker->name }}</flux:text>
+                        <flux:text class="tabular">{{ $worker->passport_no }}{{ $worker->labourWorker && $worker->labourWorker->passport_no !== $worker->passport_no ? ', now '.$worker->labourWorker->passport_no : '' }}</flux:text>
+                        <flux:text>Batch <flux:link :href="route('vdr.batches.show', $worker->batch)" wire:navigate>{{ $worker->batch->batch_no }}</flux:link></flux:text>
+                        <flux:badge size="sm" :color="$standing['color'] ?? $worker->batch->stageColor()">{{ $standing['label'] ?? $worker->batch->stageLabel() }}</flux:badge>
+                    </div>
+                @empty
+                    <flux:text>No worker in these batches has a passport no. or name like "{{ trim($workerSearch) }}".</flux:text>
+                @endforelse
+                @if ($found['total'] > $found['workers']->count())
+                    <flux:text size="sm">{{ $found['total'] - $found['workers']->count() }} more. Type more of the passport no. or name to find one.</flux:text>
+                @endif
+            </div>
+        @endif
 
         <flux:table bleed container:class="directors-table" class="table-compact">
             <flux:table.columns>
@@ -116,13 +144,16 @@
 
             <flux:table.rows>
                 @forelse ($workorder->batches as $batch)
-                    <flux:table.row :key="'b-'.$batch->id" class="hover-row">
+                    <flux:table.row :key="'b-'.$batch->id" @class(['hover-row', 'found-row' => $foundIn->has($batch->id)])>
                         <flux:table.cell variant="strong">
                             <flux:link :href="route('vdr.batches.show', $batch)" variant="ghost" wire:navigate>{{ $batch->batch_no }}</flux:link>
                             <flux:button :href="route('vdr.batches.full-page', $batch)" target="_blank" variant="ghost" size="xs" icon="external-link" inset="top bottom" class="open-tab-button"
                                 tooltip="Open in new tab" aria-label="Open batch {{ $batch->batch_no }} in a new tab" />
                             @if ($batch->is_replacement)
                                 <flux:badge size="sm" color="sky" inset="top bottom">Replacement</flux:badge>
+                            @endif
+                            @if ($here = $foundIn->get($batch->id))
+                                <flux:badge size="sm" color="amber" icon="map-pin" inset="top bottom">{{ $here === 1 ? 'Worker here' : $here.' workers here' }}</flux:badge>
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>{{ $batch->submitted_at->format('d M Y') }}</flux:table.cell>
@@ -135,7 +166,7 @@
                             @endif
                         </flux:table.cell>
                         <flux:table.cell>
-                            OWN {{ $batch->own_count }} · CLAB {{ $batch->workers_count - $batch->own_count }}
+                            {{ \App\Support\VdrBiodata::typeCountsLine(collect(\App\Support\VdrBiodata::typesFor($workorder))->map(fn ($label, $type) => (int) $batch->{$type.'_count'})) }}
                             @if ($batch->ptm_count)
                                 <flux:badge size="sm" color="red" inset="top bottom">{{ $batch->ptm_count }} PTM</flux:badge>
                             @endif
@@ -143,7 +174,7 @@
                         <flux:table.cell align="end" class="tabular">{{ $leftAfter[$batch->id] }}</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$batch->stageColor()" inset="top bottom">{{ $batch->stageLabel() }}</flux:badge>
-                            @if ($batch->to_arrive_count && in_array($batch->status, ['arrived', 'handed_over'], true))
+                            @if ($batch->to_arrive_count && in_array($batch->status, \App\Models\VdrBatch::ARRIVED_STAGES, true))
                                 <flux:badge size="sm" color="amber" inset="top bottom">{{ $batch->to_arrive_count }} still to arrive</flux:badge>
                             @endif
                             <x-done-badge :record="$batch" inset="top bottom" />

@@ -31,7 +31,7 @@ class PaymentRequestNotice extends Notification
             'color' => $this->color,
             'title' => $this->title,
             'text' => $this->text,
-            'url' => route('outsource-renewals.show', ['renewal' => $this->paymentRequest->outsource_renewal_id, 'tab' => 'payments']),
+            'url' => route('payment-requests.show', $this->paymentRequest),
             'action' => 'Open payment request '.$this->paymentRequest->reference_no,
         ];
     }

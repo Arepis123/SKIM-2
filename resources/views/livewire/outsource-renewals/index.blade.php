@@ -22,26 +22,19 @@
     </div>
 
     <x-callout-stack>
-        {{-- Ready to process, rejected in approval and to close off, or approved and to pay, for those they wait for --}}
+        {{-- Ready to process, or rejected in approval and to close off, for those they wait for --}}
         @php
             $mine = $this->waitingForMe;
-            $payments = $this->paymentsForMe;
             $names = fn ($references): string => $references->take(3)->join(', ').($references->count() > 3 ? ' and '.($references->count() - 3).' more' : '');
         @endphp
-        @if (($mine->isNotEmpty() || $payments->isNotEmpty()) && ! $waiting)
+        @if ($mine->isNotEmpty() && ! $waiting)
             <div class="approval-callout">
                 <flux:callout color="amber" icon="user-check" inline>
-                    <flux:callout.heading>
-                        {{ collect([
-                            $mine->isNotEmpty() ? $mine->count().' '.str('renewal')->plural($mine->count()) : null,
-                            $payments->isNotEmpty() ? $payments->count().' payment '.str('request')->plural($payments->count()) : null,
-                        ])->filter()->join(' and ') }} waiting for you
-                    </flux:callout.heading>
+                    <flux:callout.heading>{{ $mine->count() }} {{ str('renewal')->plural($mine->count()) }} waiting for you</flux:callout.heading>
                     <flux:callout.text>
                         @php [$toCloseOff, $toProcess] = $mine->partition->isToCloseOff(); @endphp
                         {{ $toProcess->isNotEmpty() ? 'To be processed: '.$names($toProcess->pluck('workorder_no')).'.' : '' }}
                         {{ $toCloseOff->isNotEmpty() ? 'Rejected, to close off: '.$names($toCloseOff->pluck('workorder_no')).'.' : '' }}
-                        {{ $payments->isNotEmpty() ? 'To pay: '.$names($payments->pluck('reference_no')).'.' : '' }}
                     </flux:callout.text>
                     <x-slot name="actions">
                         <flux:button size="sm" wire:click="showWaiting">Show them</flux:button>
@@ -101,7 +94,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals for you to process, or to close off once rejected, or with a payment for you to mark paid." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals for you to process, or to close off once rejected." />
                     </div>
                 </flux:popover>
             </flux:dropdown>

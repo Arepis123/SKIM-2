@@ -183,9 +183,9 @@
                 <flux:heading size="lg">Hand workers over to {{ $contractor->name }}?</flux:heading>
                 <flux:text class="card-header-text">
                     @if ($workorder->isOutsource())
-                        Each one is added to Labour as an outsource worker placed with {{ $contractor->name }}, and their work permit (PLKS) is applied for. Print the Handover Letter for both sides to sign.
+                        Each one is added to Labour as an outsource worker placed with {{ $contractor->name }}. Next, submit them to JIM for their work permits (PLKS). Print the Handover Letter for both sides to sign.
                     @else
-                        Each one is added to Labour as a worker of {{ $contractor->name }}, and their work permit (PLKS) is applied for. Print the Handover Letter for both sides to sign.
+                        Each one is added to Labour as a worker of {{ $contractor->name }}. Next, submit them to JIM for their work permits (PLKS). Print the Handover Letter for both sides to sign.
                     @endif
                 </flux:text>
             </div>
@@ -228,17 +228,101 @@
     @endif
 </flux:modal>
 
-{{-- Handed over: a worker left before their work permit (PLKS) was issued, from their row --}}
-<flux:modal name="batch-no-plks" class="save-view-modal">
-    @if ($gone = $batch->plksWaiting()->firstWhere('id', $noPlksId))
-        <form wire:submit="recordNoPlks" class="modal-form">
+{{-- Handed over: the workers submitted to Immigration (JIM) for their first work permits --}}
+<flux:modal name="batch-jim" class="save-view-modal">
+    @if (isset($steps['jim']))
+        @php $toSubmit = $steps['jim']['workers']; @endphp
+        <form wire:submit="submitToJim" class="modal-form">
             <div>
-                <flux:heading size="lg">No PLKS will come for {{ $gone->name }}?</flux:heading>
-                <flux:text class="card-header-text">For a worker who left after the handover, before their work permit was issued. The batch no longer waits for it, and their place stays used.</flux:text>
+                <flux:heading size="lg">Submit to JIM for batch {{ $batch->batch_no }}</flux:heading>
+                <flux:text class="card-header-text">For the workers' first work permits (PLKS). Record each PLKS once it is received from JIM.</flux:text>
             </div>
 
-            <flux:textarea wire:model="actionReason" label="Reason" rows="2" placeholder="e.g. Went home before the PLKS was issued." />
-            <flux:date-picker wire:model="actionDate" label="As of" :max="today()->toDateString()" :min="$gone->handed_over_at->toDateString()" />
+            @include('livewire.vdr.batches.partials.progress-workers', ['stepWorkers' => $toSubmit])
+
+            <flux:date-picker wire:model="actionDate" label="Submitted to JIM on" :max="today()->toDateString()" :min="$toSubmit->min('handed_over_at')?->toDateString()" />
+
+            <div class="modal-actions">
+                <flux:modal.close>
+                    <flux:button variant="filled">Cancel</flux:button>
+                </flux:modal.close>
+                <flux:button type="submit" variant="primary">Submit to JIM</flux:button>
+            </div>
+        </form>
+    @elseif ($actionDate !== '')
+        @include('livewire.vdr.batches.partials.step-recorded')
+    @endif
+</flux:modal>
+
+{{-- With their PLKS: the workers whose CIDB green cards were processed, on a proforma invoice, or received --}}
+<flux:modal name="batch-green-card" class="picker-modal">
+    @if (isset($steps['green-card']))
+        @php
+            $gcProcessed = $greenCardStep !== 'received';
+            [$toProcess, $toReceive] = [$batch->greenCardWaiting('processed'), $batch->greenCardWaiting('received')];
+            $gcWorkers = $gcProcessed ? $toProcess : $toReceive;
+        @endphp
+        <form wire:submit="recordGreenCards" class="modal-form">
+            <div>
+                <flux:heading size="lg">Record green card for batch {{ $batch->batch_no }}</flux:heading>
+                <flux:text class="card-header-text">Tick the workers whose CIDB green card (GC) was {{ $gcProcessed ? 'processed' : 'received' }} on this date. The others can be recorded later.</flux:text>
+            </div>
+
+            <div class="modal-fields">
+                <flux:radio.group wire:model.live="greenCardStep" label="What happened" variant="segmented">
+                    <flux:radio value="processed" :label="'Processed ('.$toProcess->count().' waiting)'" :disabled="$toProcess->isEmpty()" />
+                    <flux:radio value="received" :label="'Received ('.$toReceive->count().' waiting)'" :disabled="$toReceive->isEmpty()" />
+                </flux:radio.group>
+
+                <flux:date-picker wire:model="actionDate" :label="$gcProcessed ? 'Processed on' : 'Received on'" :max="today()->toDateString()" :min="$gcWorkers->min($gcProcessed ? 'plks_printed_at' : 'green_card_processed_at')?->toDateString()" />
+
+                @if ($gcProcessed)
+                    <flux:field>
+                        <flux:label badge="Optional">Proforma invoice</flux:label>
+                        <flux:input wire:model="proformaInvoice" placeholder="e.g. PFHQP12611038185" />
+                        <flux:description>The same one for every worker ticked. It can be added later with Bulk Edit.</flux:description>
+                        <flux:error name="proformaInvoice" />
+                    </flux:field>
+                @endif
+            </div>
+
+            <flux:checkbox.group wire:model.live="progressIds" wire:key="green-card-{{ $greenCardStep }}">
+                @if ($gcWorkers->count() > 1)
+                    <flux:checkbox.all :label="'All '.$gcWorkers->count().' workers'" />
+                @endif
+                <div class="worker-entries mt-3">
+                    @foreach ($gcWorkers as $worker)
+                        <flux:checkbox :value="(string) $worker->id" :label="$worker->name" wire:key="green-card-{{ $greenCardStep }}-{{ $worker->id }}"
+                            :description="$worker->passport_no.' · '.($gcProcessed ? 'PLKS received '.$worker->plks_printed_at->format('d M Y') : 'processed '.$worker->green_card_processed_at->format('d M Y'))" />
+                    @endforeach
+                </div>
+            </flux:checkbox.group>
+            <flux:error name="progressIds" />
+
+            <div class="modal-actions">
+                <flux:modal.close>
+                    <flux:button variant="filled">Cancel</flux:button>
+                </flux:modal.close>
+                <flux:button type="submit" variant="primary" :disabled="! $progressIds">Record {{ $progressIds ? count($progressIds).' ' : '' }}as {{ $gcProcessed ? 'processed' : 'received' }}</flux:button>
+            </div>
+        </form>
+    @elseif ($actionDate !== '')
+        @include('livewire.vdr.batches.partials.step-recorded')
+    @endif
+</flux:modal>
+
+{{-- From a worker's row, once handed over: they left before their work permit (PLKS) or green card came --}}
+<flux:modal name="batch-none" class="save-view-modal">
+    @if ($gone = $batch->canGetNone($nonePaper)->firstWhere('id', $noneId))
+        @php $paper = \App\Models\VdrBatchWorker::NONE_TO_COME[$nonePaper]['name']; @endphp
+        <form wire:submit="recordNone" class="modal-form">
+            <div>
+                <flux:heading size="lg">No {{ $paper }} will come for {{ $gone->name }}?</flux:heading>
+                <flux:text class="card-header-text">For a worker who left after the handover, before their {{ $nonePaper === 'plks' ? 'work permit' : $paper }} was received. The batch no longer waits for it, and their place stays used.</flux:text>
+            </div>
+
+            <flux:textarea wire:model="actionReason" label="Reason" rows="2" placeholder="e.g. Went home before the {{ $paper }} was received." />
+            <flux:date-picker wire:model="actionDate" label="As of" :max="today()->toDateString()" :min="($gone->plks_printed_at ?? $gone->jim_submitted_at ?? $gone->handed_over_at)->toDateString()" />
 
             @if ($batch->workers->filter(fn ($worker) => $worker->stage() !== null)->count() === 1)
                 <flux:callout color="amber" icon="circle-check" heading="The batch will be complete" text="No other worker is waited for, so it ends here and is marked as done. Only a Super Admin can undo that." />
@@ -251,11 +335,70 @@
                 <flux:modal.close>
                     <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary">Record no PLKS</flux:button>
+                <flux:button type="submit" variant="primary">Record no {{ $paper }}</flux:button>
             </div>
         </form>
-    @elseif ($noPlksId)
+    @elseif ($noneId)
         @include('livewire.vdr.batches.partials.step-recorded', ['one' => true])
+    @endif
+</flux:modal>
+
+{{-- Bulk Edit: what was recorded of the workers ticked, or of one from their row, put right. Only what they all have recorded is listed --}}
+<flux:modal name="batch-correct" class="save-view-modal">
+    @if ($batch->canCorrect() && $this->correcting->isNotEmpty())
+        @php
+            $some = $this->correcting;
+            $fields = $batch->correctable($some);
+            $notYet = array_diff_key(\App\Models\VdrBatch::CORRECTABLE, $fields);
+            $mixed = fn (string $column) => $some->pluck($column)->unique()->count() > 1;
+        @endphp
+        <form wire:submit="correct" class="modal-form">
+            <div>
+                <flux:heading size="lg">Edit {{ $some->count() === 1 ? $some->first()->name : $some->count().' workers' }}</flux:heading>
+                <flux:text class="card-header-text">
+                    To correct what was recorded wrong. {{ $some->count() > 1 ? 'What you change is saved for each of them; a field left blank stays as it is.' : 'A field left blank stays as it is.' }}
+                    @if ($some->contains(fn ($worker) => $worker->worker_id !== null))
+                        Their records in Labour follow.
+                    @endif
+                </flux:text>
+            </div>
+
+            <div class="modal-fields">
+                @foreach ($fields as $column => $label)
+                    @if ($column === 'biodata_type')
+                        <flux:select wire:model="corrections.biodata_type" variant="listbox" :$label :placeholder="$mixed($column) ? 'Different' : 'Choose the biodata'">
+                            @foreach (\App\Support\VdrBiodata::typesFor($batch->workorder) as $type => $name)
+                                <flux:select.option :value="$type">{{ $name }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+                    @elseif ($column === 'recruiter_id')
+                        <flux:select wire:model="corrections.recruiter_id" variant="listbox" searchable :$label :placeholder="$mixed($column) ? 'Different' : 'Choose a recruiter'">
+                            @foreach ($this->recruiterOptions as $recruiter)
+                                <flux:select.option :value="(string) $recruiter->id" wire:key="correct-recruiter-{{ $recruiter->id }}">{{ $recruiter->optionLabel() }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+                    @elseif (in_array($column, ['fwcms_ref', 'cv_receipt_no', 'proforma_invoice'], true))
+                        <flux:input wire:model="corrections.{{ $column }}" :$label :placeholder="$mixed($column) ? 'Different' : null" />
+                    @else
+                        <flux:date-picker wire:model="corrections.{{ $column }}" :$label :placeholder="$mixed($column) ? 'Different' : 'Select a date'" :max="today()->toDateString()" />
+                    @endif
+                @endforeach
+            </div>
+            <flux:error name="corrections" />
+
+            @if ($notYet)
+                <flux:text size="sm">Not recorded {{ $some->count() === 1 ? 'yet' : 'for all of them yet' }}, so not here: {{ implode(', ', $notYet) }}.</flux:text>
+            @endif
+
+            <div class="modal-actions">
+                <flux:modal.close>
+                    <flux:button variant="filled">Cancel</flux:button>
+                </flux:modal.close>
+                <flux:button type="submit" variant="primary">Save changes</flux:button>
+            </div>
+        </form>
+    @elseif ($correctingIds)
+        @include('livewire.vdr.batches.partials.step-recorded', ['text' => 'The batch has ended meanwhile, so what was recorded can\'t be changed.'])
     @endif
 </flux:modal>
 

@@ -4,7 +4,6 @@ namespace App\Support\Reports;
 
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalWorker;
-use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
@@ -50,7 +49,7 @@ class PlksRenewals extends Report
             ['label' => 'Type'],
             ['label' => 'From'],
             ['label' => 'Applied'],
-            ['label' => 'To JIM'],
+            ['label' => 'To FWCMS/JIM'],
             ['label' => "JIM's result"],
             ['label' => 'Days', 'align' => 'end'],
             ['label' => 'Result'],
@@ -125,16 +124,10 @@ class PlksRenewals extends Report
      */
     public function charts(): array
     {
-        $byMonth = $this->results()->groupBy(fn (object $worker) => substr($worker->jim_received_at, 0, 7));
-        [$from, $to] = $this->days('period');
-        $first = ($from ?? ($byMonth->keys()->min() ? CarbonImmutable::parse($byMonth->keys()->min().'-01') : today()))->startOfMonth();
-        $last = ($to ?? today())->startOfMonth();
-
         $months = [];
-        for ($month = $first->toImmutable(); $month->lte($last); $month = $month->addMonth()) {
-            $results = $byMonth->get($month->format('Y-m'), collect());
+        foreach ($this->byMonth($this->results(), 'jim_received_at', 'period') as $month => $results) {
             $months[] = [
-                'month' => $month->toDateString(),
+                'month' => $month,
                 'renewed' => $results->where('outcome', 'renewed')->count(),
                 'not_renewed' => $results->where('outcome', 'not_renewed')->count(),
                 'days' => $results->isEmpty() ? null : round($results->avg(fn (object $worker) => (strtotime($worker->jim_received_at) - strtotime($worker->applied_at)) / 86400), 1),

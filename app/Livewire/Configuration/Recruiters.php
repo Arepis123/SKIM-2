@@ -15,8 +15,8 @@ use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
- * Configuration > Labour > Recruiters: the recruitment agencies on workers and VDR biodata. Super Admin add one,
- * correct its name or country, and hide one from a worker's or a VDR candidate's details. Records link to a recruiter,
+ * Configuration > Labour > Recruiters: the recruitment agencies on workers and VDR batches. Super Admin add one,
+ * correct its name or country, and hide one from a worker's details. Records link to a recruiter,
  * so a rename shows on them all; only one no record has is deleted.
  */
 class Recruiters extends Component
@@ -38,14 +38,14 @@ class Recruiters extends Component
         $this->resetPage();
     }
 
-    /** Recruiters by name, with how many workers, biodata and batch workers have each. */
+    /** Recruiters by name, with how many workers and batch workers have each. */
     #[Computed]
     public function recruiters(): LengthAwarePaginator
     {
         $like = '%'.Str::squish($this->search).'%';
 
         return Recruiter::query()
-            ->withCount(['workers', 'biodata', 'batchWorkers'])
+            ->withCount(['workers', 'batchWorkers'])
             ->when(Str::squish($this->search) !== '', fn (Builder $q) => $q->where(fn (Builder $q) => $q
                 ->where('name', 'like', $like)
                 ->orWhere('country', 'like', $like)))
@@ -59,10 +59,10 @@ class Recruiters extends Component
         return $this->editingId ? Recruiter::find($this->editingId) : null;
     }
 
-    /** How many workers, biodata and batch workers have this recruiter (counted by recruiters()). */
+    /** How many workers and batch workers have this recruiter (counted by recruiters()). */
     public function timesUsed(Recruiter $recruiter): int
     {
-        return $recruiter->workers_count + $recruiter->biodata_count + $recruiter->batch_workers_count;
+        return $recruiter->workers_count + $recruiter->batch_workers_count;
     }
 
     public function startNew(): void
@@ -116,7 +116,7 @@ class Recruiters extends Component
     /** Deletes a recruiter no record has; otherwise says why and suggests hiding it. */
     public function delete(int $id): void
     {
-        $recruiter = Recruiter::withCount(['workers', 'biodata', 'batchWorkers'])->findOrFail($id);
+        $recruiter = Recruiter::withCount(['workers', 'batchWorkers'])->findOrFail($id);
         $used = $this->timesUsed($recruiter);
 
         if ($used > 0) {

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\AsksAboutRunaways;
 use App\Models\Concerns\CanBeMarkedDone;
 use App\Models\Concerns\HasTags;
+use App\Models\Concerns\PaysForWorkers;
 use App\Models\Concerns\ProcessedThenApproved;
 use App\Notifications\OutsourceRenewalNotice;
 use App\Support\OutsourceContract;
@@ -33,17 +34,17 @@ use Illuminate\Support\Facades\DB;
  *
  * Operation tick Processed on it, as on a PLKS renewal, which sends it for approval (ProcessedThenApproved), even with
  * FOMEMA results still to come: those workers follow later. Its workers are Renewal In-Progress from then.
- * Once approved, each worker goes on alone, in the legacy order (WORKER_STAGES): submitted on FWCMS (FOMEMA
+ * Once approved, each worker goes on alone, in the legacy order (WORKER_STAGES): submitted to FWCMS/JIM (FOMEMA
  * suitable only; a worker Immigration hold up is put on hold, HOLD_REASONS), the Lanjutan payment requested and paid
  * (PaymentRequest, at most RM 50,000 each, so split), Immigration's result (the ePass and a new permit, or not
- * renewed), the CIDB temporary pass, and last the ePass and the TP uploaded to e-CLAB for the contractor, or, for a
+ * renewed), the green card processed with CIDB, then requested and paid too, the CIDB temporary pass, and last the ePass and the TP uploaded to e-CLAB for the contractor, or, for a
  * worker back with CLAB, kept by CLAB. The renewal's stage is its least advanced worker's, those on hold left out.
  * A renewed worker with a contractor then gets a new outsource contract (makeContracts()), whether or not the renewal
  * is done.
  */
 class OutsourceRenewal extends Model
 {
-    use AsksAboutRunaways, CanBeMarkedDone, HasTags;
+    use AsksAboutRunaways, CanBeMarkedDone, HasTags, PaysForWorkers;
     use ProcessedThenApproved {
         undoChoices as private renewalUndoChoices;
         undoNotes as private renewalUndoNotes;
@@ -77,10 +78,11 @@ class OutsourceRenewal extends Model
         'fomema' => ['label' => 'FOMEMA started', 'color' => 'cyan'],
         'in_approval' => ['label' => 'In approval', 'color' => 'amber'],
         'approved' => ['label' => 'Approved', 'color' => 'teal'],
-        'submitted' => ['label' => 'Submitted on FWCMS', 'color' => 'blue'],
-        'paid' => ['label' => 'Paid', 'color' => 'sky'],
+        'submitted' => ['label' => 'Submitted to FWCMS/JIM', 'color' => 'blue'],
+        'paid' => ['label' => 'Lanjutan paid', 'color' => 'sky'],
         'epass_received' => ['label' => 'ePass received', 'color' => 'indigo'],
-        'tp_received' => ['label' => 'TP CIDB received', 'color' => 'violet'],
+        'gc_processed' => ['label' => 'Processed GC/TP', 'color' => 'violet'],
+        'tp_received' => ['label' => 'TP CIDB received', 'color' => 'purple'],
         'approval_rejected' => ['label' => 'Rejected: to close off', 'color' => 'red'],
         'completed' => ['label' => 'Completed', 'color' => 'green'],
         'rejected' => ['label' => 'Rejected', 'color' => 'red'],
@@ -94,23 +96,30 @@ class OutsourceRenewal extends Model
     public const ENDED_STAGES = ['completed', 'rejected', 'closed'];
 
     /** A worker's stages after the approval, in order (OutsourceRenewalWorker::stage). */
-    public const WORKER_STAGES = ['approved', 'submitted', 'paid', 'epass_received', 'tp_received', 'completed'];
+    public const WORKER_STAGES = ['approved', 'submitted', 'paid', 'epass_received', 'gc_processed', 'tp_received', 'completed'];
+
+    /** What a worker waits for once Lanjutan is paid (PaysForWorkers). */
+    private const AFTER_LANJUTAN = 'Waiting for the ePass.';
 
     /**
-     * After the approval: what staff record next for the workers at each stage, in a modal on the renewal page or
-     * on a page of its own ('page'). 'text' is the one line shown; 'info' the points behind it, in an Info tooltip.
+     * After the approval: what staff record next, by step (IsPaidForInRenewal::nextStep(): a stage, or gc_paid once the
+     * green card is paid), in a modal on the renewal page, on a page of its own ('page'), or as a payment request ('pay':
+     * its purpose), made in Renewal > Payment Requests. 'text' is the one line shown; 'info' the points behind it, in an
+     * Info tooltip.
      */
     public const NEXT_ACTIONS = [
-        'approved' => ['action' => 'Submit on FWCMS', 'icon' => 'send', 'modal' => 'outsource-fwcms',
+        'approved' => ['action' => 'Submit to FWCMS/JIM', 'icon' => 'send', 'modal' => 'outsource-fwcms',
             'text' => 'Submit the workers FOMEMA found suitable on the FWCMS portal, then record the date.',
             'info' => ['A worker still waiting for FOMEMA follows once their result is in.', 'If Immigration hold a worker up (Special Pass, Senarai Syak or details to amend), put them on hold to submit later. The others don\'t wait.']],
-        'submitted' => ['action' => 'Request payment', 'icon' => 'banknote', 'page' => 'outsource-renewals.payment',
+        'submitted' => ['action' => 'Request Lanjutan payment', 'icon' => 'banknote', 'pay' => 'lanjutan',
             'text' => 'Ask for the Lanjutan payment, so Immigration renew the permits.',
             'info' => ['One request is at most RM 50,000: SKIM splits the workers over as many as it takes.', 'Once Finance mark a request paid, its workers wait for the ePass.']],
         'paid' => ['action' => 'Record ePass result', 'icon' => 'stamp', 'page' => 'outsource-renewals.epass',
             'text' => "Record each worker's result as the ePass comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
-        'epass_received' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'outsource-tp',
+        'epass_received' => ['action' => 'Process GC/TP', 'icon' => 'id-card-lanyard', 'modal' => 'renewal-green-card'] + PermitRenewal::PROCESS_GREEN_CARD,
+        'gc_processed' => ['action' => 'Request green card payment', 'icon' => 'banknote', 'pay' => 'green_card'] + PermitRenewal::REQUEST_GREEN_CARD,
+        'gc_paid' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'outsource-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.'],
         'tp_received' => ['action' => 'Upload to e-CLAB', 'icon' => 'upload', 'modal' => 'outsource-eclab',
             'text' => 'Upload the ePass and the TP to e-CLAB for the contractor, then record the date.',
@@ -148,10 +157,11 @@ class OutsourceRenewal extends Model
         'rejected' => 'Rejected, to close off',
         'fomema' => 'Approved, FOMEMA result to come',
         'held' => 'On hold by Immigration',
-        'fwcms' => 'To submit on FWCMS',
+        'fwcms' => 'To submit to FWCMS/JIM',
         'lanjutan' => 'Submitted, Lanjutan to pay',
         'epass' => 'Paid, waiting for the ePass',
-        'tp' => 'Renewed, TP CIDB to get',
+        'green_card' => 'Renewed, green card to process and pay',
+        'tp' => 'Green card paid, TP CIDB to get',
         'eclab' => 'TP in, to upload to e-CLAB',
         'contract' => 'Renewed, new contract to make',
     ];
@@ -382,7 +392,7 @@ class OutsourceRenewal extends Model
     {
         $counts = array_fill_keys(array_keys(self::JOURNEY), 0);
         $counts['due'] = self::dueWorkers()->count();
-        foreach (self::workersOnTheWay()->with('renewal:id,status')->get(['id', 'outsource_renewal_id', 'stage', 'hold_reason', 'fomema_status']) as $worker) {
+        foreach (self::workersOnTheWay()->with('renewal:id,status')->get(['id', 'outsource_renewal_id', 'stage', 'hold_reason', 'fomema_status', 'gc_by_employer', 'gc_paid_at', 'without_gc']) as $worker) {
             $counts[$worker->journeyStep()]++;
         }
         $counts['contract'] = self::contractsToMake()->count();
@@ -625,10 +635,11 @@ class OutsourceRenewal extends Model
     }
 
     /**
-     * What staff record next: for each stage some workers are at, earliest first, its action and those workers; the
-     * workers on hold apart (held), and before FWCMS, those still waiting for FOMEMA (waiting).
+     * What staff record next: for each step some workers are at (NEXT_ACTIONS), earliest first, its action and those
+     * workers; the workers on hold apart (held), and those who can't take it yet (waiting): before FWCMS, still waiting
+     * for FOMEMA, or their payment request not paid yet.
      *
-     * @return list<array{stage: string, action: string, icon: string, text: string, info?: list<string>, modal?: string, page?: string, workers: Collection<int, OutsourceRenewalWorker>, held: Collection<int, OutsourceRenewalWorker>, waiting: Collection<int, OutsourceRenewalWorker>}>
+     * @return list<array{stage: string, action: string, icon: string, text: string, info?: list<string>, modal?: string, page?: string, pay?: string, workers: Collection<int, OutsourceRenewalWorker>, held: Collection<int, OutsourceRenewalWorker>, waiting: Collection<int, OutsourceRenewalWorker>}>
      */
     public function pendingSteps(): array
     {
@@ -636,21 +647,7 @@ class OutsourceRenewal extends Model
             return [];
         }
 
-        return collect(self::openWorkerStages())
-            ->map(fn (string $stage) => [$stage, $this->workers->where('stage', $stage)])
-            ->filter(fn (array $step) => $step[1]->isNotEmpty())
-            ->map(function (array $step) {
-                [$stage, $workers] = $step;
-                $held = $workers->filter->isOnHold()->values();
-                $waiting = $workers->reject->isOnHold()->reject->isReadyFor($stage)->values();
-
-                return self::NEXT_ACTIONS[$stage] + [
-                    'stage' => $stage,
-                    'workers' => $workers->reject->isOnHold()->filter->isReadyFor($stage)->values(),
-                    'held' => $held,
-                    'waiting' => $waiting,
-                ];
-            })->values()->all();
+        return $this->stepsOf(fn (string $step) => self::NEXT_ACTIONS[$step]);
     }
 
     /**
@@ -687,7 +684,7 @@ class OutsourceRenewal extends Model
             }
 
             $this->syncStage($by, $on, implode(' ', array_filter([
-                $submitted->isNotEmpty() ? 'Submitted on FWCMS'.$this->forWhom($submitted).'.' : null,
+                $submitted->isNotEmpty() ? 'Submitted to FWCMS/JIM'.$this->forWhom($submitted).'.' : null,
                 $held->isNotEmpty() ? 'On hold: '.$held->map(fn (OutsourceRenewalWorker $w) => "{$w->name} (".self::HOLD_REASONS[$holds[$w->id]].')')->join(', ').'.' : null,
                 $released->isNotEmpty() ? 'No longer on hold: '.$released->pluck('name')->join(', ').'.' : null,
                 $note,
@@ -695,7 +692,7 @@ class OutsourceRenewal extends Model
         });
     }
 
-    /** A worker on hold is let go: they can be submitted on FWCMS with the others again. */
+    /** A worker on hold is let go: they can be submitted to FWCMS/JIM with the others again. */
     public function releaseHold(OutsourceRenewalWorker $worker, User $by): void
     {
         abort_unless($worker->outsource_renewal_id === $this->id && $worker->isOnHold(), 400);
@@ -708,70 +705,25 @@ class OutsourceRenewal extends Model
     }
 
     /**
-     * Ask for a payment for the workers in $amounts: a FOMEMA checkup for any worker still to go to FWCMS registered on
-     * FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted on FWCMS. None may be in another request
-     * for it that isn't rejected or cancelled. A checkup is at its set amount a worker, whatever $amounts says, with its fee on each
-     * request; an appeal is at each worker's own amount; Lanjutan is one amount for all, remembered for the next request
-     * (PaymentRequest::PURPOSES). A request whose workers are all one contractor's keeps the contractor: staff ask for
-     * one contractor's workers at a time when they do FOMEMA so. The workers go on as many requests as RM 50,000 a
-     * request takes (PaymentRequest::split()), each sent for approval at once.
+     * Ask for a payment for the workers in $amounts (PaymentRequest::ask): a FOMEMA checkup for any worker still to go to
+     * FWCMS registered on FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted to FWCMS/JIM, the
+     * green card for those processed with CIDB. None may be in another request for it that isn't rejected or cancelled.
+     * A checkup and a green card are at their set amount a worker, whatever $amounts says; an appeal is at each worker's
+     * own amount; Lanjutan is one amount for all, remembered for the next request (PaymentRequest::PURPOSES).
      *
      * @param  array<int|string, float|string|null>  $amounts  renewal worker ID => their amount
      * @return Collection<int, PaymentRequest>
      */
     public function requestPayment(User $by, string $purpose, array $amounts): Collection
     {
-        abort_unless(isset(PaymentRequest::PURPOSES[$purpose]) && $this->isOpen() && $amounts !== [], 400);
-        $this->load('workers.paymentRequests', 'workers.labourWorker.contractor', 'workers.contractor');
-        $set = PaymentRequest::setAmount($purpose);
-        $fee = PaymentRequest::requestFee($purpose);
-        $amounts = collect($amounts)->mapWithKeys(fn ($amount, $id) => [(int) $id => round((float) ($set ?? $amount), 2)]);
-        $workers = $this->workers->whereIn('id', $amounts->keys())->filter(fn (OutsourceRenewalWorker $w) => $w->canBeInPaymentFor($purpose))->keyBy('id');
-        abort_unless($workers->count() === $amounts->count() && $amounts->every(fn (float $amount) => $amount > 0 && $amount + $fee <= PaymentRequest::LIMIT)
-            && (PaymentRequest::amountsVary($purpose) || $amounts->unique()->count() === 1), 400);
-        if (PaymentRequest::PURPOSES[$purpose]['amount'] === 'same') {
-            Setting::put(PaymentRequest::amountSetting($purpose), $amounts->first());
-        }
+        abort_unless($this->isOpen(), 400);
 
-        $amounts = $workers->map(fn (OutsourceRenewalWorker $w) => $amounts[$w->id])->all();
-        $requests = DB::transaction(fn () => collect(PaymentRequest::split($amounts, $fee))->map(function (array $ids) use ($by, $purpose, $fee, $amounts, $workers) {
-            $chunk = $workers->only($ids)->values();
-            $chunkAmounts = array_intersect_key($amounts, array_flip($ids));
-            $contractors = $chunk->map(fn (OutsourceRenewalWorker $w) => $w->currentContractor()?->id)->unique();
-            $request = $this->paymentRequests()->create([
-                'reference_no' => PaymentRequest::nextReferenceNo(),
-                'purpose' => $purpose,
-                'contractor_id' => $contractors->count() === 1 ? $contractors->first() : null,
-                'amount_per_worker' => count(array_unique($chunkAmounts)) === 1 ? reset($chunkAmounts) : null,
-                'workers_count' => $chunk->count(),
-                'fee' => $fee,
-                'total_amount' => round(array_sum($chunkAmounts) + $fee, 2),
-                'status' => 'draft',
-                'requested_user_id' => $by->id,
-                'requested_by' => $by->name,
-            ]);
-            $request->workers()->attach(collect($chunkAmounts)->map(fn (float $amount) => ['amount' => $amount])->all());
-            OutsourceRenewalLog::event($this, "Payment request {$request->reference_no}: {$request->purposeLabel()}, {$request->amountLabel()}".$this->forWhom($chunk)
-                .(($contractor = $request->contractorName()) ? " ({$contractor})" : '').'.', $by->name);
+        return PaymentRequest::ask($by, 'outsource', $purpose, $amounts, function (array $ids) use ($purpose) {
+            $this->workers()->whereKey($ids)->lockForUpdate()->pluck('id');
+            $this->load('workers.paymentRequests', 'workers.labourWorker.contractor', 'workers.contractor');
 
-            return $request;
-        })->values());
-
-        $requests->each(fn (PaymentRequest $request) => $request->sendForApproval($by));
-
-        return $requests;
-    }
-
-    /** Finance paid a Lanjutan payment request (PaymentRequest::markPaid): its workers submitted on FWCMS wait for the ePass. */
-    public function lanjutanPaid(PaymentRequest $request, User $by, CarbonInterface $on): void
-    {
-        $workers = $request->workers()->where('stage', 'submitted')->get();
-
-        if ($workers->isNotEmpty()) {
-            $workers->each->update(['stage' => 'paid', 'paid_at' => $on]);
-            $this->load('workers');
-            $this->syncStage($by, $on, "Lanjutan paid ({$request->reference_no})".$this->forWhom($workers).'. Waiting for the ePass.');
-        }
+            return $this->workers->whereIn('id', $ids)->filter(fn (OutsourceRenewalWorker $worker) => $worker->canBeInPaymentFor($purpose));
+        }, ['outsource_renewal_id' => $this->id]);
     }
 
     /**
@@ -784,7 +736,7 @@ class OutsourceRenewal extends Model
     public function recordEpassResult(User $by, CarbonInterface $on, array $results): void
     {
         $this->load('workers.labourWorker');
-        $paid = $this->workers->where('stage', 'paid')->keyBy('id');
+        $paid = $this->workersAtStep('paid')->keyBy('id');
         abort_unless($results !== [] && array_diff(array_keys($results), $paid->keys()->all()) === [], 400);
 
         DB::transaction(function () use ($by, $on, $results, $paid) {
@@ -825,7 +777,7 @@ class OutsourceRenewal extends Model
      */
     public function recordTp(User $by, CarbonInterface $on, array $ids): void
     {
-        $workers = $this->workersAt('epass_received', $ids);
+        $workers = $this->workersAt('gc_paid', $ids);
 
         DB::transaction(function () use ($by, $on, $workers) {
             $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);
@@ -879,7 +831,7 @@ class OutsourceRenewal extends Model
     }
 
     /**
-     * A worker still to submit on FWCMS who won't go (Immigration keep them held up, say): out of the renewal without a
+     * A worker still to submit to FWCMS/JIM who won't go (Immigration keep them held up, say): out of the renewal without a
      * new permit, with why; their status as staff chose, or as before.
      */
     public function leaveOut(OutsourceRenewalWorker $worker, User $by, string $reason, ?string $substatus = null, ?string $status = null): void
@@ -889,28 +841,28 @@ class OutsourceRenewal extends Model
 
         DB::transaction(function () use ($worker, $by, $reason, $substatus, $status) {
             $worker->update(['outcome' => 'not_submitted', 'outcome_note' => $reason, 'stage' => 'completed', 'completed_at' => today(), 'completed_by' => $by->name]);
-            $worker->putBackStatus("Not submitted on FWCMS in {$this->approvalName()}.", $by->name, $substatus, $status);
-            $this->syncStage($by, today(), "{$worker->name} ({$worker->passport_no}) will not be submitted on FWCMS: {$reason}");
+            $worker->putBackStatus("Not submitted to FWCMS/JIM in {$this->approvalName()}.", $by->name, $substatus, $status);
+            $this->syncStage($by, today(), "{$worker->name} ({$worker->passport_no}) will not be submitted to FWCMS/JIM: {$reason}");
         });
     }
 
     /**
-     * The workers in $ids, every one at $stage (else a 400).
+     * The workers in $ids, every one at $step (else a 400).
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      * @return Collection<int, OutsourceRenewalWorker>
      */
-    private function workersAt(string $stage, array $ids): Collection
+    private function workersAt(string $step, array $ids): Collection
     {
         $this->load('workers');
-        $workers = $this->workers->where('stage', $stage)->whereIn('id', array_map('intval', $ids))->values();
+        $workers = $this->workersAtStep($step)->whereIn('id', array_map('intval', $ids))->values();
         abort_unless($ids !== [] && $workers->count() === count(array_unique($ids)), 400);
 
         return $workers;
     }
 
     /** " for Aung Min and Kyaw Zin", or " for 5 workers": nothing when it is every worker in the renewal. */
-    private function forWhom(Collection $workers): string
+    public function forWhom(Collection $workers): string
     {
         return match (true) {
             $workers->count() === $this->workers->count() => '',
@@ -1059,7 +1011,7 @@ class OutsourceRenewal extends Model
 
     protected function approvedNext(): string
     {
-        return 'Next: submit it on FWCMS.';
+        return 'Next: submit it to FWCMS/JIM.';
     }
 
     protected function logEvent(string $remarks, string $by): void
