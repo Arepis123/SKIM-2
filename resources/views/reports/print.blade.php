@@ -43,7 +43,7 @@
                     <tr>
                         <td class="report-paper-end">{{ number_format($loop->iteration) }}</td>
                         @foreach ($report->cells($row) as $cell)
-                            <td @class(['report-paper-end' => ($columns[$loop->index]['align'] ?? null) === 'end'])>{{ \App\Support\Reports\Report::printed($cell) }}</td>
+                            <td @class(['report-paper-end' => ($columns[$loop->index]['align'] ?? null) === 'end', 'report-nowrap' => \App\Support\Reports\Report::isNowrap($cell)])>{{ \App\Support\Reports\Report::printed($cell) }}</td>
                         @endforeach
                     </tr>
                 @empty

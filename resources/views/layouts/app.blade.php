@@ -98,9 +98,8 @@
                 </div>
 
                 @php
-                    // Prototype, on test copies only: these accounts are assumed already signed in on this browser, listed as in the config.
-                    $linked = config('prototype.switcher') ? config('prototype.linked_accounts', []) : [];
-                    $accounts = $linked ? \App\Models\User::with('flowSteps')->whereIn('email', $linked)->get()->sortBy(fn ($account) => array_search($account->email, $linked)) : collect();
+                    $other = \App\Support\SignedInAccounts::other();
+                    $demoAccounts = \App\Support\SignedInAccounts::demoAccounts()->reject(fn ($account) => $account->is($other));
                 @endphp
 
                 <flux:menu>
@@ -108,30 +107,47 @@
                         <flux:menu.item icon="user" href="{{ route('profile') }}" wire:navigate>Profile</flux:menu.item>
                     </flux:menu.group>
 
-                    @if ($accounts->isNotEmpty())
-                        <flux:menu.group heading="Switch account">
-                            @foreach ($accounts as $account)
-                                @if ($account->is(auth()->user()))
-                                    <flux:menu.item icon:trailing="check" disabled>
-                                        <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                        {{ $account->name }}{{ ($label = $account->rankLabel() ?? $account->approvesLabel()) ? ' · '.$label : '' }}
+                    {{-- At most two accounts on one browser, each signed in with its own password --}}
+                    <flux:menu.group heading="Switch account">
+                        @if ($other)
+                            <flux:menu.item icon:trailing="check" disabled>
+                                <x-account-label :account="auth()->user()" />
+                            </flux:menu.item>
+                            <form method="POST" action="{{ route('accounts.switch', $other) }}">
+                                @csrf
+                                <flux:menu.item as="button" type="submit">
+                                    <x-account-label :account="$other" />
+                                </flux:menu.item>
+                            </form>
+                        @else
+                            <flux:menu.item icon="user-plus" href="{{ route('accounts.add') }}">Sign in to another account</flux:menu.item>
+                        @endif
+                    </flux:menu.group>
+
+                    {{-- Test copies only: no password asked (config/prototype.php) --}}
+                    @if ($demoAccounts->isNotEmpty())
+                        <flux:menu.group heading="Demo accounts">
+                            @foreach ($demoAccounts as $account)
+                                <form method="POST" action="{{ route('accounts.switch', $account) }}">
+                                    @csrf
+                                    <flux:menu.item as="button" type="submit">
+                                        <x-account-label :account="$account" />
                                     </flux:menu.item>
-                                @else
-                                    <form method="POST" action="{{ route('accounts.switch', $account) }}">
-                                        @csrf
-                                        <flux:menu.item as="button" type="submit">
-                                            <flux:avatar size="xs" circle color="auto" :color:seed="$account->email" :src="$account->avatarUrl()" :name="$account->name" :initials="$account->initials()" class="account-avatar" />
-                                            {{ $account->name }}{{ ($label = $account->rankLabel() ?? $account->approvesLabel()) ? ' · '.$label : '' }}
-                                        </flux:menu.item>
-                                    </form>
-                                @endif
+                                </form>
                             @endforeach
                         </flux:menu.group>
                     @endif
 
+                    @if ($other)
+                        <form method="POST" action="{{ route('logout') }}">
+                            @csrf
+                            <input type="hidden" name="only" value="{{ auth()->id() }}">
+                            <flux:menu.item as="button" type="submit" icon="log-out">Sign out of {{ auth()->user()->name }}</flux:menu.item>
+                        </form>
+                    @endif
                     <form method="POST" action="{{ route('logout') }}">
                         @csrf
-                        <flux:menu.item as="button" type="submit" icon="log-out">Sign out</flux:menu.item>
+                        <flux:menu.item as="button" type="submit" icon="log-out">{{ $other ? 'Sign out of both accounts' : 'Sign out' }}</flux:menu.item>
                     </form>
                 </flux:menu>
             </flux:dropdown>

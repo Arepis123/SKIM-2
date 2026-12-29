@@ -37,7 +37,7 @@ class ReceiptSeeder extends Seeder
                 $renewal->workers_count, $renewal->workers->first()?->nationality));
 
         VdrBatch::with('workorder.contractor')->withCount('workers')->whereNotNull('receipt_no')->orderBy('id')->get()
-            ->each(fn (VdrBatch $batch) => $this->receipt($batch->receipt_no, 'vdr', $batch->workorder->contractor, $batch->submitted_at, $batch->workers_count, $batch->country));
+            ->each(fn (VdrBatch $batch) => $this->receipt($batch->receipt_no, $batch->workorder->isOutsource() ? 'vdr_outsource' : 'vdr_case', $batch->workorder->contractor, $batch->submitted_at, $batch->workers_count, $batch->country));
 
         if ($others) {
             $this->otherTypes();
@@ -56,7 +56,7 @@ class ReceiptSeeder extends Seeder
         $plans = [
             ['contractor_renewal', 25, null, null, ['contractor_renewal_2']], ['cancel_permit', 21, 2, 'Bangladesh', []], ['special_pass', 18, 4, 'Myanmar', ['special_pass_processing']],
             ['local_transfer', 16, 5, 'Nepal', []], ['fomema', 14, 6, 'Indonesia', []], ['sicw', 11, 8, null, []], ['sicw_renewal', 9, 3, null, []],
-            ['green_card', 8, 2, null, []], ['contractor_registration', 6, null, null, ['contractor_registration_1']], ['local_transfer', 4, 2, 'Bangladesh', []],
+            ['green_card', 8, 2, null, []], ['contractor_registration', 6, null, null, ['contractor_registration_1']], ['local_transfer', 4, 2, 'Bangladesh', []], ['transfer_endorsement', 3, 2, 'Bangladesh', []],
             ['fomema', 2, 3, 'Myanmar', []], ['cancel_permit', 1, 1, 'Indonesia', []], ['fomema', 0, 4, 'Bangladesh', []], ['contractor_renewal', 0, null, null, ['contractor_renewal_1']],
         ];
 
@@ -81,12 +81,11 @@ class ReceiptSeeder extends Seeder
     private function receipt(?string $receiptNo, string $type, Contractor $contractor, Carbon $on, ?int $workers, ?string $country, array $more = []): ?Receipt
     {
         $number = (int) Receipt::max('number') + 1;
-        $region = 'KL';
         if ($receiptNo !== null) {
-            if (! preg_match('/^OR(\d{6})-('.implode('|', array_keys(Receipt::REGIONS)).')$/', $receiptNo, $parts) || Receipt::where('receipt_no', $receiptNo)->exists()) {
+            if (! preg_match('/^OR(\d{6})-'.Receipt::REGION.'$/', $receiptNo, $parts) || Receipt::where('receipt_no', $receiptNo)->exists()) {
                 return null;
             }
-            [$number, $region] = [(int) $parts[1], $parts[2]];
+            $number = (int) $parts[1];
         }
 
         $lines = [];
@@ -100,7 +99,7 @@ class ReceiptSeeder extends Seeder
         }
 
         $receipt = Receipt::create([
-            'number' => $number, 'receipt_no' => $receiptNo ?? sprintf('OR%06d-%s', $number, $region), 'region' => $region,
+            'number' => $number, 'receipt_no' => $receiptNo ?? sprintf('OR%06d-%s', $number, Receipt::REGION), 'region' => Receipt::REGION,
             'payment_type' => $type, 'received_on' => $on->toDateString(), 'contractor_id' => $contractor->id, 'received_from' => $contractor->name,
             'address' => implode("\n", $contractor->hqAddressLines()) ?: null, 'workers_count' => $workers, 'country' => $country,
             'paid_by' => ['online_transfer', 'online_transfer', 'online_transfer', 'credit_card', 'debit_card', 'cdm'][$number % 6],

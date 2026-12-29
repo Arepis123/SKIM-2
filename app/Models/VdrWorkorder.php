@@ -18,7 +18,8 @@ use Illuminate\Support\Str;
  * approval (a client VdrQuota) and its Act 446 approval. Workers are applied for in batches (VdrBatch). Every
  * worker in a batch uses one place in both for good: a worker who does not turn up (PTM) does not give it back,
  * and a replacement batch uses places too. Only taking a worker out of a batch that is still a draft gives the
- * place back. The workorder has the places both approvals allow, so the lower count is the limit.
+ * place back, or closing off a batch rejected in approval, which never reached FWCMS, if whoever does so chooses
+ * (vdr_batches.places_released_at). The workorder has the places both approvals allow, so the lower count is the limit.
  *
  * Worker type (Worker::TYPES): a workorder is for Normal workers or for Outsource workers, never both (the legacy
  * system kept them in separate modules). Its batches are of that type, and so are the workers they hand over to Labour.
@@ -38,8 +39,8 @@ class VdrWorkorder extends Model
     /** The first workorder's running number. */
     private const FIRST_NO = 100101;
 
-    /** Workers applied for in a workorder, for queries on the workorders table. */
-    private const USED_SQL = '(select count(*) from vdr_batch_workers inner join vdr_batches on vdr_batches.id = vdr_batch_workers.vdr_batch_id where vdr_batches.vdr_workorder_id = vdr_workorders.id)';
+    /** Quota places used in a workorder, for queries on the workorders table. */
+    private const USED_SQL = '(select count(*) from vdr_batch_workers inner join vdr_batches on vdr_batches.id = vdr_batch_workers.vdr_batch_id where vdr_batches.vdr_workorder_id = vdr_workorders.id and vdr_batches.places_released_at is null)';
 
     /** The places a workorder has: the lower of its quota and Act 446 counts, for queries on the workorders table. */
     private const APPROVED_SQL = "(select min(approved_count) from vdr_quotas where vdr_quotas.vdr_workorder_id = vdr_workorders.id and vdr_quotas.kind in ('client', 'act446'))";
@@ -129,10 +130,10 @@ class VdrWorkorder extends Model
         return $this->documents_received[$key] ?? null;
     }
 
-    /** Every worker applied for, in all batches. */
+    /** Every worker using one of its places, in all batches: not those of a batch whose places were given back. */
     public function workers(): HasManyThrough
     {
-        return $this->hasManyThrough(VdrBatchWorker::class, VdrBatch::class);
+        return $this->hasManyThrough(VdrBatchWorker::class, VdrBatch::class)->whereNull('vdr_batches.places_released_at');
     }
 
     /**
@@ -210,7 +211,7 @@ class VdrWorkorder extends Model
         $used = 0;
         $left = [];
         foreach ($this->batches as $batch) {
-            $used += $batch->workers_count ?? $batch->workers()->count();
+            $used += $batch->placesUsed();
             $left[$batch->id] = max(0, $this->quotaApproved() - $used);
         }
 

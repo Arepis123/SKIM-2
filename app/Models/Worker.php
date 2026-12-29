@@ -6,6 +6,7 @@ use App\Support\OptionLists;
 use Carbon\CarbonInterface;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -13,7 +14,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Unique;
 
 class Worker extends Model
 {
@@ -40,7 +44,153 @@ class Worker extends Model
      */
     public function substatusChangeProblem(string $substatus): ?string
     {
-        return $substatus === $this->substatus ? "Already {$substatus}." : null;
+        if ($substatus === $this->substatus) {
+            return "Already {$substatus}.";
+        }
+        $now = $this->status !== 'active' && self::statusForSubstatus($substatus) === 'active' ? $this->cameBackTo() : null;
+
+        return $now ? "Came back as a new worker, now {$now}, so this old record stays inactive." : null;
+    }
+
+    /**
+     * Where the person is now, if this is the old record of someone who came back through VDR: "at Mega Bina Sdn. Bhd."
+     * on their latest record in Labour, with "(Runaway)" and the like when they are not active there either, or "in VDR
+     * batch 569" until they are handed over. Only the latest record can become active again: with this one active too,
+     * they would count as two workers, and its permit, expired since, would get its contractor suspended.
+     */
+    public function cameBackTo(): ?string
+    {
+        $latest = $this->cameBackAs;
+        $person = $latest ?? $this;
+        $arrived = $person->status === 'active' ? null
+            : VdrBatchWorker::with('batch')->where('passport_no', $person->passport_no)->where('nationality', $person->nationality)->atStage('arrived')
+                ->whereHas('batch', fn (Builder $batch) => $batch->whereIn('status', VdrBatchWorker::STAGES))->latest('id')->first();
+
+        return match (true) {
+            $arrived !== null => "in VDR batch {$arrived->batch->batch_no}",
+            $latest !== null => "at {$latest->contractor->name}".($latest->status === 'active' ? '' : " ({$latest->substatusLabel()})"),
+            default => null,
+        };
+    }
+
+    /**
+     * On the old record of someone who came back as a new worker: the record they have now. It is always their latest one,
+     * and it is set as they are handed over (takeOverFromOldRecords()), so a passport renewed or corrected since changes nothing.
+     */
+    public function cameBackAs(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'came_back_as_id');
+    }
+
+    /** Every record in Labour of the person on $worker's, that one too: someone who came back has one for each time. */
+    public function scopeOfPerson(Builder $query, self $worker): Builder
+    {
+        $latest = $worker->came_back_as_id ?? $worker->id;
+
+        return $query->where(fn (Builder $q) => $q->whereKey($latest)->orWhere('came_back_as_id', $latest));
+    }
+
+    /**
+     * This record was just made for a worker handed over by $batch on $on. If they worked here before, on this passport,
+     * their old records point to this one from now on (cameBackAs()), and an outsource contract still running there, kept
+     * while they were on leave, ends. The same no. on another country's passport is someone else's.
+     */
+    public function takeOverFromOldRecords(VdrBatch $batch, CarbonInterface $on): void
+    {
+        $old = self::where('passport_no', $this->passport_no)->where('nationality', $this->nationality)->whereKeyNot($this->id)->get();
+        self::whereKey($old->modelKeys())->orWhereIn('came_back_as_id', $old->modelKeys())->update(['came_back_as_id' => $this->id]);
+        $old->each(fn (Worker $record) => WorkerContract::endFor($record, $on, "Came back as a new worker, by VDR batch {$batch->batch_no}."));
+    }
+
+    /**
+     * This worker's own old records, not recognised as VDR handed them over because their passport no. or nationality had
+     * a mistake in it: those with $passportNo, the right one, when each is of the same nationality and date of birth,
+     * from before the handover, and none is still working or anyone else's old record. Putting the mistake right links
+     * them (correctDetails()). None if the no. is another worker's.
+     *
+     * @param  array<string, mixed>  $typed  what is being corrected with it: the nationality then goes by the one typed, and the date of birth by either, as both records may have the same mistake
+     * @return EloquentCollection<int, Worker>
+     */
+    public function missedOldRecords(string $passportNo, array $typed = []): EloquentCollection
+    {
+        $nationality = $typed['nationality'] ?? $this->nationality;
+        $bornOn = array_filter([$this->date_of_birth?->toDateString(), $typed['date_of_birth'] ?? null]);
+        $records = $this->came_back_as_id === null && $bornOn !== [] && $this->vdrBatchWorker()->exists()
+            ? self::where('passport_no', $passportNo)->whereKeyNot($this->id)->get()
+            : new EloquentCollection;
+        $isTheirs = fn (Worker $record): bool => (bool) ($record->id < $this->id && $record->nationality === $nationality
+            && in_array($record->date_of_birth?->toDateString(), $bornOn, true)
+            && ($record->came_back_as_id === null || $records->contains($record->came_back_as_id)));
+
+        return $records->every($isTheirs) && self::notLeft([$passportNo], $this)->isEmpty() ? $records : new EloquentCollection;
+    }
+
+    /**
+     * Save $values as mistakes put right (correcting()). The worker's old records missed at their VDR handover because
+     * of one of them (missedOldRecords()) are linked as they would have been then; this one to their newer record, if the
+     * mistake was here.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public function correctDetails(array $values): void
+    {
+        $cameBack = $this->missedOldRecords((string) ($values['passport_no'] ?? $this->passport_no), $values)->isNotEmpty();
+        self::correcting(fn () => $this->update($values));
+        if (! $this->wasChanged(['passport_no', 'nationality', 'date_of_birth'])) {
+            return;
+        }
+
+        $latest = $cameBack ? $this : self::where('passport_no', $this->passport_no)->where('id', '>', $this->id)->latest('id')->first();
+        if ($cameBack || $latest?->missedOldRecords((string) $this->passport_no)->isNotEmpty()) {
+            $latest->takeOverFromOldRecords($latest->vdrBatchWorker->batch, $latest->vdrBatchWorker->handed_over_at);
+        }
+    }
+
+    /** No other worker has this passport no. Someone who came back has it on their other records too: $theirs, those not known as theirs yet. */
+    public function passportOfNoOneElse(?EloquentCollection $theirs = null): Unique
+    {
+        return Rule::unique('workers', 'passport_no')->whereNotIn('id', [...self::ofPerson($this)->pluck('id'), ...$theirs?->modelKeys() ?? []]);
+    }
+
+    /**
+     * A passport no. as it is kept: in capitals, without spaces. Written another way ("n 2222222"), a worker would not be
+     * recognised when they come back.
+     */
+    public static function cleanPassportNo(?string $passportNo): ?string
+    {
+        return mb_strtoupper((string) preg_replace('/\s+/u', '', (string) $passportNo)) ?: null;
+    }
+
+    /**
+     * The records in Labour of those with one of $passportNos who have not left, so none can come in as a new worker
+     * through VDR: active, in a renewal still to be decided, or away on leave. Past the leave's return date they can: it
+     * is one way they come back. $except is not looked at.
+     *
+     * @param  list<string>  $passportNos
+     * @return Collection<int, array{passport_no: string, nationality: ?string, name: string, still: string}> an active one first: still "at Mega Bina Sdn. Bhd. (active)"
+     */
+    public static function notLeft(array $passportNos, ?self $except = null): Collection
+    {
+        $workers = self::with('contractor', 'leaveApplications')->whereIn('passport_no', $passportNos)->whereKeyNot($except?->id ?? [])->orderByRaw("case when status = 'active' then 0 else 1 end")->get();
+        $inactive = $workers->where('status', '!=', 'active')->modelKeys();
+        $inRenewal = fn (string $lines): array => $inactive === [] ? []
+            : $lines::whereIn('worker_id', $inactive)->whereNull('outcome')->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())->pluck('worker_id')->all();
+        $renewing = [...$inRenewal(PermitRenewalWorker::class), ...$inRenewal(OutsourceRenewalWorker::class)];
+
+        return $workers->toBase()->map(function (Worker $worker) use ($renewing): ?array {
+            $leave = $worker->substatus === LeaveApplication::AWAY_SUBSTATUS ? $worker->currentLeave() : null;
+            $as = match (true) {
+                $worker->status === 'active' => 'active',
+                in_array($worker->id, $renewing) => 'in a permit renewal',
+                $leave?->status() === 'on_leave' => 'on leave until '.$leave->return_by->format('d M Y'),
+                default => null,
+            };
+
+            return $as === null ? null : [
+                'passport_no' => self::cleanPassportNo($worker->passport_no), 'nationality' => $worker->nationality,
+                'name' => $worker->name, 'still' => "at {$worker->contractor->name} ({$as})",
+            ];
+        })->filter()->values();
     }
 
     /**
@@ -161,10 +311,13 @@ class Worker extends Model
     ];
 
     /**
-     * Work permit (PLKS) no.: "EP" then 18 letters or digits, e.g. EP900516228180525F09.
-     * Confirmed by CLAB (7 Dec 2026): always "EP" followed by 18 characters.
+     * Work permit (PLKS) no.: "EP" then 18 letters or digits, e.g. EP900516228180525F09. Now and then a permit still
+     * comes with an old sticker no., "PF" then 7 digits (confirmed by CLAB, 29 Dec 2026: case by case).
      */
-    public const PERMIT_NO_PATTERN = '/^EP[A-Z0-9]{18}$/i';
+    public const PERMIT_NO_PATTERN = '/^(EP[A-Z0-9]{18}|PF[0-9]{7})$/i';
+
+    /** Said when a permit no. is written another way. */
+    public const PERMIT_NO_MESSAGE = 'The permit no. must start with EP, then 18 letters or digits (e.g. EP900516228180525F09), or be an old sticker no.: PF, then 7 digits.';
 
     /** States of Peninsular Malaysia, where CLAB places workers. */
     public const STATES = [
@@ -208,6 +361,9 @@ class Worker extends Model
             }
             if ($worker->wasChanged(['passport_no', 'passport_expires_at'])) {
                 $worker->carryPassportToOpenRenewals($worker->getOriginal('passport_no'), self::$correcting);
+            }
+            if ($worker->wasChanged('passport_no')) {
+                $worker->carryPassportToOpenBatch($worker->getOriginal('passport_no'), self::$correcting);
             }
         });
     }
@@ -257,6 +413,32 @@ class Worker extends Model
             $log($new
                 ? "New passport {$new}".($expiry ? ' (expires '.$expiry->format('d M Y').')' : '')." for {$line->name}, from their record in Labour."
                 : "{$line->name}'s passport is {$line->passport_no} again in Labour: no new passport.");
+        }
+    }
+
+    /**
+     * The passport no. changed here while the VDR batch the worker came in is still open: the batch's copy of it, which
+     * its letters and Record PLKS show, follows, and its tracking log says so. A new passport does until their PLKS is
+     * issued: from then on the batch keeps the one it was issued on, unless that is the no. put right. A mistake put
+     * right also corrects their biodata as a candidate, where it was keyed in: the wrong no. may be someone else's.
+     *
+     * @param  ?string  $before  the passport no. before this change
+     * @param  bool  $corrected  it was put right (correcting()), not replaced
+     */
+    private function carryPassportToOpenBatch(?string $before, bool $corrected): void
+    {
+        $place = $this->passport_no === null ? null : $this->vdrBatchWorker()->with('batch', 'biodata')->first();
+        if (! $place?->batch?->isWithFwcms() || $place->passport_no === $this->passport_no
+            || ($place->stage() === null && ! ($corrected && $place->passport_no === $before))) {
+            return;
+        }
+
+        VdrLog::event($place->batch, $corrected
+            ? "Passport no. of {$place->name} corrected from {$place->passport_no} to {$this->passport_no} in Labour."
+            : "New passport {$this->passport_no} for {$place->name} (was {$place->passport_no}), from their record in Labour.", auth()->user()?->name ?? ActivityLog::SKIM);
+        $place->update(['passport_no' => $this->passport_no]);
+        if ($corrected && $place->biodata?->passport_no === $before) {
+            $place->biodata->update(['passport_no' => $this->passport_no]);
         }
     }
 
@@ -608,10 +790,13 @@ class Worker extends Model
     }
 
     /**
-     * The outsource contract the worker is on with their current contractor, if any: an outsource local transfer,
-     * or the outsource VDR batch that brought them in. They go back to CLAB when it ends.
+     * When the worker is due back with CLAB, if on an outsource contract with their current contractor: made by an
+     * outsource local transfer, the outsource VDR batch that brought them in, or their latest renewal. A contract ended
+     * early because they stopped working (Runaway, say) counts again once they are active there again; one from before
+     * they were placed there this time (returned to CLAB since, say), ended early or run out, doesn't, nor does one made
+     * ahead by a renewal and ended before that.
      */
-    public function outsourcePlacement(): LocalTransfer|VdrBatch|null
+    public function dueBackAt(): ?CarbonInterface
     {
         $current = $this->employments->first(fn (WorkerEmployment $employment) => $employment->isCurrent());
 
@@ -619,15 +804,15 @@ class Worker extends Model
             return null;
         }
 
-        if ($current->local_transfer_id) {
-            $transfer = $current->localTransfer;
-
-            return $transfer->needsContract() && $transfer->status === 'completed' ? $transfer : null;
+        $contract = $this->contracts->first(fn (WorkerContract $contract) => $contract->contractor_id === $current->contractor_id
+            && $contract->starts_at->gte($current->started_at)
+            && ($contract->ended_at === null || $contract->starts_at->equalTo($current->started_at) || $contract->ended_at->gt($current->started_at)));
+        if ($contract) {
+            return $contract->ended_at === null || $this->status === 'active' ? $contract->ends_at : null;
         }
+        $transfer = $current->local_transfer_id ? $current->localTransfer : null;
 
-        $batch = $this->vdrBatchWorker?->batch;
-
-        return $batch?->hasContract() && $batch->handed_over_at && $batch->workorder->contractor_id === $current->contractor_id ? $batch : null;
+        return $transfer?->needsContract() && $transfer->status === 'completed' ? $transfer->contract_ends_at : null;
     }
 
     public function documents(): HasMany

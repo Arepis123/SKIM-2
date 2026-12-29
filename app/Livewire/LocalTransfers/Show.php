@@ -234,7 +234,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function render()
     {
-        $this->transfer->loadMissing(['requestedBy', 'fromContractor', 'toContractor', 'workers.contractor', 'doneMarks', 'approvalRequests.requester',
+        $this->transfer->loadMissing(['requestedBy', 'fromContractor', 'toContractor', 'workers.contractor', 'workers.contracts', 'workers.currentEmployment', 'doneMarks', 'approvalRequests.requester',
             ...array_map(fn (string $relation) => "approvalRequests.{$relation}", ApprovalRequest::WITH_APPROVERS)]);
         $this->transfer->setRelation('approvalRequest', $this->transfer->approvalRequests->last());
         // Read again each time: a note or document may have just been added

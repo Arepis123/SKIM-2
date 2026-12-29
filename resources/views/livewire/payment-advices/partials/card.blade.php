@@ -18,7 +18,8 @@
             <flux:heading>Payment advice</flux:heading>
             <flux:text class="card-header-text">
                 {{ match (true) {
-                    $advice !== null => 'What the contractor was asked to pay. Finance issue the receipt from it once it is paid.',
+                    $advice?->isWaiting() => 'What the contractor was asked to pay. Once it is paid, Finance issue the receipt from it, and its no. is filled in on the '.$what.'.',
+                    $advice !== null => 'What the contractor was asked to pay.',
                     $noNeed !== null => $noNeed.' It needs no payment advice.',
                     $problem !== null => $problem,
                     default => 'What the contractor is to pay, with every fee worked out by SKIM. Print it for them; Finance issue the receipt once it is paid.',

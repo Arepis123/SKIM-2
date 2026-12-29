@@ -119,16 +119,19 @@
     @endif
 </flux:modal>
 
-{{-- At the counter, CIDB temporary pass received (or no permit): the contractor is told the ePass and the passports are ready --}}
+{{-- At the counter, CIDB temporary pass received (or no permit): the contractor is told the ePass and the passports are ready,
+     by SKIM's email, written and sent on its own page, which records it; or by phone or another email, recorded here --}}
 <flux:modal name="renewal-tell" class="save-view-modal">
     @if (! $fromEclab && ($step = $stepAt('tp_received')))
-        <form wire:submit="tellContractor" class="modal-form">
+        @php $bySkim = $toldVia === 'skim'; @endphp
+        <form wire:submit="{{ $bySkim ? 'writeEmail' : 'tellContractor' }}" class="modal-form">
             <div>
                 <flux:heading size="lg">Notify {{ $contractor->name }} that the ePass is ready</flux:heading>
                 <div class="card-header-text">
-                    <flux:text inline>Tick the workers they were notified about.</flux:text>
+                    <flux:text inline>{{ $bySkim ? 'Tick the workers to email them about.' : 'Tick the workers they were notified about.' }}</flux:text>
                     <x-info about="notifying the contractor">
-                        <p>Email them the ePass (work permit) to download, or call them.</p>
+                        <p>SKIM emails them the ePass (work permit) and the TP CIDB, and records it once sent.</p>
+                        <p>If you called them, or emailed them outside SKIM, record it here.</p>
                         <p>The passports are collected at the counter or sent back by reverse courier.</p>
                         <p>A worker still with JIM is collected on another visit.</p>
                     </x-info>
@@ -136,27 +139,21 @@
             </div>
 
             @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
-            {{-- Beside the email: SKIM's email for it, in a new tab, to change and send --}}
-            <flux:radio.group wire:model="toldVia" label="How">
+            <flux:radio.group wire:model.live="toldVia" label="How">
                 @foreach (\App\Models\PermitRenewal::TOLD_VIA as $key => $label)
-                    @if ($key === 'email')
-                        <div class="radio-with-action">
-                            <flux:radio :value="$key" :label="$label" />
-                            <flux:button size="xs" variant="filled" :href="route('renewals.notify-email', $renewal)" icon:trailing="arrow-up-right" target="_blank">Email template</flux:button>
-                        </div>
-                    @else
-                        <flux:radio :value="$key" :label="$label" />
-                    @endif
+                    <flux:radio :value="$key" :label="$label" />
                 @endforeach
             </flux:radio.group>
-            @include('livewire.renewals.partials.runaway-answers')
-            <flux:date-picker wire:model="actionDate" label="Date told" :max="today()->toDateString()" />
+            @unless ($bySkim)
+                @include('livewire.renewals.partials.runaway-answers')
+                <flux:date-picker wire:model="actionDate" label="Date told" :max="today()->toDateString()" />
+            @endunless
 
             <div class="modal-actions">
                 <flux:modal.close>
                     <flux:button variant="filled">Cancel</flux:button>
                 </flux:modal.close>
-                <flux:button type="submit" variant="primary">Contractor notified</flux:button>
+                <flux:button type="submit" variant="primary">{{ $bySkim ? 'Write the email' : 'Contractor notified' }}</flux:button>
             </div>
         </form>
     @endif
@@ -203,6 +200,7 @@
 
             <flux:textarea wire:model="actionReason" label="Reason" rows="2" placeholder="e.g. The contractor withdrew the application." />
             <flux:date-picker wire:model="actionDate" label="Closing date" :max="today()->toDateString()" :min="$renewal->submitted_at->toDateString()" />
+            @include('livewire.renewals.partials.put-status-back')
 
             <div class="modal-actions">
                 <flux:modal.close>

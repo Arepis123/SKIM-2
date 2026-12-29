@@ -29,7 +29,7 @@
             {{ match (true) {
                 $editing !== null => 'The attention, phone and remarks can be changed. For anything else, withdraw it and issue a new one.',
                 $subject !== null => 'What the contractor is to pay for '.($vdr ? 'VDR batch '.$subject->batch_no : 'PLKS renewal '.$subject->workorder_no).'. SKIM works out the fees.',
-                $vdr => 'For a contractor with no VDR batch yet. SKIM works out the fees from the number of workers and their country.',
+                $vdr => 'For a contractor with no VDR batch yet. SKIM works out the fees from the payment type, the number of workers and their country.',
                 default => 'For a contractor with no renewal yet. Pick the workers to renew: SKIM works out the fees.',
             } }}
         </flux:subheading>
@@ -56,6 +56,12 @@
                     </flux:field>
 
                     @if ($vdr)
+                        <flux:select wire:model.live="vdrType" variant="listbox" label="Payment type" placeholder="Outsource or Case-to-Case" class="span-2">
+                            @foreach (\App\Support\AdvisedWork::PAYMENT_TYPES['vdr'] as $key)
+                                <flux:select.option :value="$key">{{ \App\Models\Receipt::TYPES[$key]['label'] }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
                         <flux:field>
                             <flux:label>Number of workers</flux:label>
                             <flux:input wire:model.live.blur="workersCount" type="number" min="1" />
@@ -106,7 +112,7 @@
                     </div>
                     <div>
                         <flux:text>For</flux:text>
-                        <flux:heading>{{ $vdr ? 'VDR' : 'Renewal Permit' }}{{ $preview ? ' · '.$preview->workersLabel() : '' }}</flux:heading>
+                        <flux:heading>{{ $preview?->typeLabel() ?? ($vdr ? 'VDR' : 'Renewal Permit') }}{{ $preview ? ' · '.$preview->workersLabel() : '' }}</flux:heading>
                     </div>
                     <div>
                         <flux:text>Date</flux:text>

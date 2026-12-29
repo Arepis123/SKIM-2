@@ -270,7 +270,7 @@ class Create extends Component
     }
 
     /**
-     * The Special Pass pending or in force of the workers on this page, by worker ID: linked to the worker when picked.
+     * The open Special Pass (SpecialPass::isOpen) of the workers on this page, by worker ID: linked to the worker when picked.
      *
      * @return SupportCollection<int, SpecialPass>
      */

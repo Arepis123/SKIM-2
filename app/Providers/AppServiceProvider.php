@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Listeners\RecordModelActivity;
 use App\Livewire\Hooks\EnforceViewOnly;
+use App\Livewire\Hooks\KeepToAccount;
 use App\Models\ActivityLog;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
@@ -35,6 +36,9 @@ class AppServiceProvider extends ServiceProvider
         // boot(), so one added there was never connected (only a later app in the same process, such as the next test,
         // picked it up).
         Livewire::componentHook(EnforceViewOnly::class);
+
+        // A page left open as one account doesn't act as the other one signed in on the same browser.
+        Livewire::componentHook(KeepToAccount::class);
     }
 
     /**

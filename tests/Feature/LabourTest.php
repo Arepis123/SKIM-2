@@ -163,6 +163,22 @@ class LabourTest extends TestCase
         $this->assertSame(['active', 'Renewal In-Progress'], [$two->fresh()->status, $two->fresh()->substatus]);
     }
 
+    public function test_a_file_changes_the_latest_record_of_a_worker_who_came_back(): void
+    {
+        $now = $this->worker($this->contractor(), 'Budi Santoso', ['passport_no' => 'C1234567']);
+        $before = $this->worker($this->contractor(), 'Budi Santoso', ['passport_no' => 'C1234567', 'status' => 'inactive', 'substatus' => 'Com/Deported', 'came_back_as_id' => $now->id]);
+        $review = fn () => Livewire::actingAs($this->staff())->test(ChangeStatus::class)
+            ->set('file', UploadedFile::fake()->createWithContent('workers.csv', "Passport No.,Worker Name,Substatus,Reason\nc 1234567,Budi Santoso,Runaway,Not at site"))
+            ->call('reviewImport')->assertHasNoErrors();
+
+        $review()->assertSet('rows.0.worker_id', $now->id)->call('applyChanges');
+        $this->assertSame(['Runaway', 'Com/Deported'], [$now->fresh()->substatus, $before->fresh()->substatus]);
+
+        // Their passport replaced since, only the old record has that no.
+        $now->fresh()->update(['passport_no' => 'C7654321']);
+        $review()->assertSet('rows.0.problem', "This is their old record: they came back as a new worker, now at {$now->contractor->name} (Runaway), with passport no. C7654321. Use that no. in the file.");
+    }
+
     public function test_change_status_from_the_worker_list_ticks_that_worker(): void
     {
         $worker = $this->worker($this->contractor(), 'Budi Santoso');
@@ -251,7 +267,7 @@ class LabourTest extends TestCase
         $this->assertSame(1, LeaveApplication::count());
     }
 
-    public function test_pending_leave_can_be_edited_with_travel_details_and_an_attachment(): void
+    public function test_draft_leave_is_edited_with_travel_details_and_an_attachment_and_sent_again(): void
     {
         Storage::fake();
         $c = $this->contractor();
@@ -259,9 +275,11 @@ class LabourTest extends TestCase
         $leave = LeaveApplication::create([
             'worker_id' => $worker->id, 'contractor_id' => $c->id, 'reason' => 'Annual home leave', 'destination' => 'Indonesia',
             'leave_from' => today()->addDays(10), 'return_by' => today()->addDays(20), 'transport' => 'flight',
-            'exit_point' => 'Kuala Lumpur International Airport, Terminal 1', 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
+            'exit_point' => 'Kuala Lumpur International Airport, Terminal 1', 'status' => 'draft', 'applied_by' => 'Aida', 'applied_at' => now(),
+            'attachment_path' => UploadedFile::fake()->create('old.pdf', 10)->store('leave-attachments'), 'attachment_name' => 'old.pdf',
         ]);
         $leave->assignReferenceNo();
+        $old = $leave->attachment_path;
 
         $staff = $this->staff();
         Livewire::actingAs($staff)->test(LeaveApplicationForm::class, ['leave' => $leave])
@@ -271,20 +289,24 @@ class LabourTest extends TestCase
             ->assertSet('exitPoint', '') // the airport isn't a land checkpoint
             ->set('exitPoint', 'Sultan Iskandar Building CIQ, Johor Bahru')
             ->set('returnBy', today()->addDays(25)->toDateString())
+            ->assertSee('old.pdf')->set('removeAttachment', true)
             ->set('attachment', UploadedFile::fake()->create('ticket.pdf', 100, 'application/pdf'))
             ->call('submit')
             ->assertHasNoErrors();
 
         $leave->refresh();
+        $this->assertSame('pending', $leave->status);
+        Storage::assertMissing($old);
         $this->assertSame(['land', 'Sultan Iskandar Building CIQ, Johor Bahru', 16, 'ticket.pdf'], [$leave->transport, $leave->exit_point, $leave->days(), $leave->attachment_name]);
         Storage::assertExists($leave->attachment_path);
         $this->assertSame(1, LeaveApplication::count());
 
         Livewire::test(LeaveApplications::class)->call('downloadAttachment', $leave->id)->assertFileDownloaded('ticket.pdf');
 
-        // Once decided, it can no longer be edited.
-        $leave->update(['status' => 'approved']);
+        // Sent, or decided, it can no longer be edited.
         $this->actingAs($staff)->get(route('labour.leave.edit', $leave))->assertForbidden();
+        $leave->update(['status' => 'approved']);
+        $this->get(route('labour.leave.edit', $leave))->assertForbidden();
     }
 
     public function test_leave_reasons_come_from_configuration_and_an_application_keeps_its_hidden_one(): void
@@ -300,14 +322,14 @@ class LabourTest extends TestCase
             'destination' => 'Surabaya', 'leaveFrom' => $from->toDateString(), 'returnBy' => $from->copy()->addDays(13)->toDateString(),
             'transport' => 'flight', 'exitPoint' => 'Kuala Lumpur International Airport, Terminal 1',
         ];
-        $wedding = $this->leave($worker, ['status' => 'pending', 'leave_from' => $from, 'return_by' => $from->copy()->addDays(10), 'transport' => 'flight', 'exit_point' => $trip['exitPoint']]);
+        $wedding = $this->leave($worker, ['status' => 'draft', 'leave_from' => $from, 'return_by' => $from->copy()->addDays(10), 'transport' => 'flight', 'exit_point' => $trip['exitPoint']]);
 
         // A new application: the added reason, never the hidden one.
         Livewire::actingAs($this->staff())->withQueryParams(['worker' => $other->id])->test(LeaveApplicationForm::class)
             ->fill($trip)->set('leaveReason', 'Wedding')->call('submit')->assertHasErrors('leaveReason')
             ->set('leaveReason', 'Hari Raya')->call('submit')->assertHasNoErrors();
 
-        // The pending application keeps its hidden reason when edited; the filter still offers it.
+        // The draft keeps its hidden reason when edited; the filter still offers it.
         Livewire::test(LeaveApplicationForm::class, ['leave' => $wedding])->assertSet('leaveReason', 'Wedding')->call('submit')->assertHasNoErrors();
         $this->assertSame(['Wedding', 'Hari Raya'], [$wedding->fresh()->reason, LeaveApplication::where('worker_id', $other->id)->value('reason')]);
         $this->assertContains('Wedding', OptionLists::filterValues('leave-reasons'));
@@ -450,13 +472,13 @@ class LabourTest extends TestCase
         $this->assertSame([['Nepal', 2], ['Bangladesh', 1]], $rows($dashboard->nationalityRows));
         $this->assertSame([['Normal', 2], ['Outsource', 1]], $rows($dashboard->typeRows));
         $this->assertSame([['Expired', 1], ['Within 60 days', 1], ['61 days to 6 months', 1], ['More than 6 months', 0]], $rows($dashboard->passportRows));
-        $this->assertSame([['Pending approval', 1], ['Approved', 1], ['On leave', 1], ['Not returned', 1]], $rows($dashboard->leaveRows));
+        $this->assertSame([['Draft', 0], ['Pending approval', 1], ['Approved', 1], ['On leave', 1], ['Not returned', 1]], $rows($dashboard->leaveRows));
         $this->assertSame(
             [
                 route('labour.workers', ['status' => 'active', 'nationality' => 'Nepal']), route('labour.workers', ['status' => 'active', 'type' => 'outsource']),
                 route('labour.workers', ['status' => 'active', 'passport' => 'expired', 'sortBy' => 'passport_expires_at']), route('labour.leave', ['status' => 'on_leave']),
             ],
-            [$dashboard->nationalityRows[0]['url'], $dashboard->typeRows[1]['url'], $dashboard->passportRows[0]['url'], $dashboard->leaveRows[2]['url']],
+            [$dashboard->nationalityRows[0]['url'], $dashboard->typeRows[1]['url'], $dashboard->passportRows[0]['url'], $dashboard->leaveRows[3]['url']],
         );
 
         $this->get(route('labour.dashboard'))->assertOk()

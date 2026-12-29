@@ -14,9 +14,9 @@ use Livewire\Attributes\Url;
 use Livewire\Component;
 
 /**
- * Renewal > Outsource renewal > Record FOMEMA (/outsource-renewals/{renewal}/fomema): workers registered on FOMEMA
- * (at a clinic, if given), their result, or an appeal, for the workers ticked, a contractor's at a time
- * (PicksWorkersByContractor). A page, not a modal, as a batch is often 20 workers or more (the user, 23 Dec 2026).
+ * Renewal > Outsource renewal > Record FOMEMA (/outsource-renewals/{renewal}/fomema): workers registered on FOMEMA,
+ * their result, or an appeal, for the workers ticked, a contractor's at a time (PicksWorkersByContractor). A page, not
+ * a modal, as a batch is often 20 workers or more (the user, 23 Dec 2026). No clinic is asked for (28 Dec 2026).
  * Unfit needs the reason (OptionLists 'fomema-unfit-reasons' suggested). See OutsourceRenewal::recordFomema().
  */
 #[Layout('layouts.app')]
@@ -32,8 +32,6 @@ class RecordFomema extends Component
 
     public string $date = '';
 
-    public string $clinic = '';
-
     /** Why FOMEMA found the workers ticked unfit (OptionLists 'fomema-unfit-reasons', or typed). */
     public string $unfitReason = '';
 
@@ -41,7 +39,7 @@ class RecordFomema extends Component
     {
         $this->renewal = $renewal;
 
-        if (! $renewal->isOpenForFomema()) {
+        if (! $renewal->isOpen()) {
             $this->redirect(route('outsource-renewals.show', $renewal), navigate: true);
 
             return;
@@ -79,12 +77,11 @@ class RecordFomema extends Component
 
     public function submit()
     {
-        abort_unless($this->renewal->isOpenForFomema(), 400);
+        abort_unless($this->renewal->isOpen(), 400);
         $this->validate([
             'action' => ['required', Rule::in(array_keys(OutsourceRenewal::FOMEMA_ACTIONS))],
             ...$this->tickRules($this->workers),
             'date' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$this->renewal->submitted_at->format('Y-m-d')],
-            'clinic' => ['nullable', 'string', 'max:150'],
             'unfitReason' => [Rule::requiredIf($this->action === 'unfit'), 'nullable', 'string', 'max:150'],
         ], [
             'ticks.*.*.in' => 'A worker ticked has moved on since. Reload the page and try again.',
@@ -92,7 +89,7 @@ class RecordFomema extends Component
         ], ['unfitReason' => 'reason']);
 
         $ids = $this->tickedIds();
-        $this->renewal->recordFomema(auth()->user(), Carbon::parse($this->date), $this->action, $ids, $this->clinic,
+        $this->renewal->recordFomema(auth()->user(), Carbon::parse($this->date), $this->action, $ids,
             $this->action === 'unfit' ? $this->unfitReason : null);
 
         $count = count($ids);

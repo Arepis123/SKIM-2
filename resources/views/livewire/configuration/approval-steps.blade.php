@@ -21,7 +21,7 @@
                     <flux:text>{{ $flow->location() }}</flux:text>
                 </div>
                 <div class="config-flow-actions">
-                    <flux:badge size="sm" :color="$flow->can_reject ? 'amber' : 'zinc'">Reject {{ $flow->can_reject ? 'On' : 'Off' }}</flux:badge>
+                    <flux:switch wire:model.live="rejects.{{ $flow->id }}" label="Approvers may reject" align="left" />
                     <flux:button size="sm" wire:click="startAdd({{ $flow->id }})">Add step</flux:button>
                 </div>
             </div>
@@ -98,7 +98,8 @@
     @endforeach
 
     <flux:text class="config-footnote">
-        Reject On: an approver may reject the application for good. Reject Off: they return it to the requester to put right and send again.
+        Approvers may always return an application, for its requester to put right and send again. With Reject on, they may also end it for good; the switch counts at once, for applications already waiting too.
+        Once a VDR batch or a renewal is rejected, whoever sent it chooses what to undo, such as giving the quota places back.
     </flux:text>
 
     <flux:modal name="approval-step" class="w-full max-w-md" wire:close="resetForm">

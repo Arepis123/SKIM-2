@@ -96,8 +96,10 @@ class EditWorker extends Component
         ],
     ];
 
-    /** Fields saved in capitals. */
+    /** Fields saved in capitals, and those of them saved without spaces too (Worker::cleanPassportNo()). */
     private const CODES = ['passport_no', 'old_passport_no', 'permit_no', 'jtk_reference_no'];
+
+    private const PASSPORT_NOS = ['passport_no', 'old_passport_no'];
 
     private const PHONES = ['phone', 'next_of_kin_phone'];
 
@@ -145,8 +147,8 @@ class EditWorker extends Component
     }
 
     /**
-     * Values as they are saved: trimmed, blanks as null, codes in capitals, phone numbers international, trades and bank
-     * accounts by row (rows).
+     * Values as they are saved: trimmed, blanks as null, codes in capitals (a passport no. without spaces), phone numbers
+     * international, trades and bank accounts by row (rows).
      *
      * @param  array<string, mixed>  $values
      * @return array<string, mixed>
@@ -163,7 +165,12 @@ class EditWorker extends Component
 
             $value = self::cleaned($value, in_array($field, self::CODES, true));
 
-            return is_string($value) && in_array($field, self::PHONES, true) ? $this->international($field, $value) : $value;
+            return match (true) {
+                ! is_string($value) => $value,
+                in_array($field, self::PASSPORT_NOS, true) => Worker::cleanPassportNo($value),
+                in_array($field, self::PHONES, true) => $this->international($field, $value),
+                default => $value,
+            };
         })->all();
     }
 
@@ -211,7 +218,11 @@ class EditWorker extends Component
     {
         $meta = self::NEW_ENTRIES[$field];
         $row = is_array($rows) && is_array($rows[0] ?? null) ? $rows[0] : [];
-        $entry = collect($meta['labels'])->map(fn (string $label, string $column) => self::cleaned($row[$column] ?? null, in_array($column, $meta['codes'], true)))->all();
+        $entry = collect($meta['labels'])->map(function (string $label, string $column) use ($row, $meta) {
+            $value = self::cleaned($row[$column] ?? null, in_array($column, $meta['codes'], true));
+
+            return is_string($value) && in_array($column, self::PASSPORT_NOS, true) ? Worker::cleanPassportNo($value) : $value;
+        })->all();
 
         return array_filter($entry) === [] ? null : $entry;
     }
@@ -405,7 +416,8 @@ class EditWorker extends Component
                 'form.home_address' => ['nullable', 'string', 'max:255'],
             ],
             'passport' => [
-                'form.passport_no' => ['required', 'string', 'max:20', Rule::unique('workers', 'passport_no')->ignore($id)],
+                'form.passport_no' => ['required', 'string', 'max:20', ...($this->form['passport_no'] === $this->worker->passport_no ? []
+                    : [$this->worker->passportOfNoOneElse($this->worker->missedOldRecords((string) $this->form['passport_no'], Arr::only($this->form, ['nationality', 'date_of_birth'])))])],
                 'form.old_passport_no' => ['nullable', 'string', 'max:20'],
                 'form.passport_issue_place' => $text,
                 'form.passport_expires_at' => ['required', 'date'],
@@ -413,8 +425,8 @@ class EditWorker extends Component
                 'form.permit_expires_at' => [...$date, 'before_or_equal:'.Worker::latestPermitExpiry($this->worker->permit_expires_at)->toDateString()],
                 'form.entered_at' => ['nullable', 'date', 'before_or_equal:today'],
                 'form.new_passport' => ['array', 'max:1'],
-                'form.new_passport.*.passport_no' => ['required', 'string', 'max:20', Rule::unique('workers', 'passport_no')->ignore($id),
-                    Rule::notIn(array_filter([$this->worker->passport_no, self::cleaned($this->form['passport_no'] ?? null, true)]))],
+                'form.new_passport.*.passport_no' => ['required', 'string', 'max:20', $this->worker->passportOfNoOneElse(),
+                    Rule::notIn(array_filter([$this->worker->passport_no, $this->form['passport_no']]))],
                 'form.new_passport.*.issue_place' => $text,
                 'form.new_passport.*.expires_at' => ['required', 'date', 'after:today'],
                 'form.new_permit' => ['array', 'max:1'],
@@ -482,6 +494,11 @@ class EditWorker extends Component
             $this->form[$field] = $entry === null ? [] : [[...$this->form[$field][0], ...$entry]];
         }
 
+        // A passport no. typed with a space, or in small letters, is checked as it is saved
+        foreach (array_intersect(self::PASSPORT_NOS, $fields) as $field) {
+            $this->form[$field] = is_string($this->form[$field] ?? null) ? (string) Worker::cleanPassportNo($this->form[$field]) : '';
+        }
+
         // A number typed the local way, or kept so from before, is checked as flux:phone would give it
         foreach (array_intersect(self::PHONES, $fields) as $field) {
             if (is_string($this->form[$field] ?? null)) {
@@ -496,7 +513,7 @@ class EditWorker extends Component
         $latestNewPermit = Worker::latestPermitExpiry($this->permitNow())->format('d M Y');
         $this->validate(collect($sections)->flatMap(fn (string $section) => $this->sectionRules($section))->all(), [
             'form.date_of_birth.before_or_equal' => 'The worker must be at least 18 years old.',
-            'form.permit_no.regex' => 'The permit no. must start with EP, then 18 letters or digits (e.g. EP900516228180525F09).',
+            'form.permit_no.regex' => Worker::PERMIT_NO_MESSAGE,
             'form.permit_expires_at.before_or_equal' => 'A work permit lasts a year: the permit expiry can be at most '.Worker::latestPermitExpiry($this->worker->permit_expires_at)->format('d M Y').'.',
             'form.jtk_reference_no.required_if' => 'Enter the JTK reference no. once submitted.',
             'form.phone.regex' => PhoneNumber::MESSAGE,
@@ -505,7 +522,7 @@ class EditWorker extends Component
             'form.bank_accounts.*.account_no.distinct' => 'This account no. is in another row too.',
             'form.new_passport.*.passport_no.not_in' => 'That is the passport now. To correct it, type over Passport no. above.',
             'form.new_passport.*.expires_at.after' => 'The new passport must not have expired.',
-            'form.new_permit.*.permit_no.regex' => 'The permit no. must start with EP, then 18 letters or digits (e.g. EP900516228180525F09).',
+            'form.new_permit.*.permit_no.regex' => Worker::PERMIT_NO_MESSAGE,
             'form.new_permit.*.expires_at.after' => 'The new permit must expire after the one now.',
             'form.new_permit.*.expires_at.before_or_equal' => "A work permit lasts a year: the new permit can expire at most {$latestNewPermit}.",
         ], $attributes);
@@ -578,7 +595,7 @@ class EditWorker extends Component
         $this->validateConfirmed($sections);
         $values = $this->pending($sections);
         DB::transaction(function () use ($values): void {
-            Worker::correcting(fn () => $this->worker->update(Arr::except($values, [...array_keys(self::ROWS), ...array_keys(self::NEW_ENTRIES)])));
+            $this->worker->correctDetails(Arr::except($values, [...array_keys(self::ROWS), ...array_keys(self::NEW_ENTRIES)]));
             foreach (array_intersect_key(self::ROWS, $values) as $field => $meta) {
                 $this->worker->{$meta['save']}(array_values($values[$field]));
             }

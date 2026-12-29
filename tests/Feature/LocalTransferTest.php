@@ -24,6 +24,7 @@ use App\Notifications\SystemAlert;
 use App\Support\Lists\LocalTransferList;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -160,7 +161,7 @@ class LocalTransferTest extends TestCase
         ob_start();
         $page->instance()->exportWorkers()->sendContent();
         $lines = array_values(array_filter(explode("\n", ob_get_clean())));
-        $this->assertSame('No.,Worker,"Passport no.",Nationality,"Permit expiry",Status,"Now with"', $lines[0]);
+        $this->assertSame("\xEF\xBB\xBFNo.,Worker,\"Passport no.\",Nationality,\"Permit expiry\",Status,\"Now with\"", $lines[0]);
         $this->assertCount(3, $lines);
         $this->assertSame('1,"Bravo Gurung",A1000000,Nepal,'.today()->addYear()->format('Y-m-d').',Active,"Bina Jaya Sdn. Bhd."', $lines[1]);
         $this->assertStringStartsWith('2,"Alpha Tamang",B2000000', $lines[2]);
@@ -202,7 +203,6 @@ class LocalTransferTest extends TestCase
 
         $list = Livewire::actingAs($this->staff())->test(Index::class)
             ->assertSet('workerType', 'all')->assertSee([$normal->reference_no, $outsource->reference_no]);
-        $this->assertEquals(['all' => 3, 'normal' => 1, 'outsource' => 2], $list->instance()->typeCounts);
 
         $list->set('workerType', 'normal')->assertSee($normal->reference_no)->assertDontSee($outsource->reference_no);
         $list->set('workerType', 'outsource')->assertSee($outsource->reference_no)->assertDontSee($normal->reference_no);
@@ -926,6 +926,62 @@ class LocalTransferTest extends TestCase
         $this->actingAs($this->management())->get(route('local-transfers.contract', $transfer))->assertForbidden();
     }
 
+    public function test_the_handover_letter_prints_once_approved_and_the_other_letters_once_handed_over(): void
+    {
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        $letters = fn (LocalTransfer $transfer): array => array_map(fn (string $letter) => $this->get(route('local-transfers.letter', [$transfer, $letter]))->status(), array_keys(LocalTransfer::LETTERS));
+        $transfer = fn (string $status, ?Contractor $to = null) => $this->transfer($bina, $to ?? $mega, [$this->worker($bina, 'Ram Bahadur Rai')], $status, attributes: $status === 'completed' ? ['completed_at' => today()] : []);
+        $staff = $this->staff();
+        $this->actingAs($staff);
+
+        $this->assertSame([404, 404, 404], $letters($transfer('requested')));
+        $this->assertSame([200, 404, 404], $letters($approved = $transfer('approved')));
+        $this->assertSame([200, 200, 200], $letters($completed = $transfer('completed')));
+        $this->assertSame([404, 404, 404], $letters($transfer('rejected')));
+        // CLAB doesn't write to itself
+        $this->assertSame([404, 404, 404], $letters($transfer('completed', Contractor::clab())));
+        $this->get(route('local-transfers.letter', [$completed, 'other']))->assertNotFound();
+
+        // The Print menu has the ones that are ready, and opening one is logged
+        $this->get(route('local-transfers.show', $approved))->assertSee('Handover Letter')->assertDontSee('Confirmation Letter')->assertDontSee('Reminder Notice');
+        $this->get(route('local-transfers.show', $completed))->assertSeeInOrder(['Handover Letter', 'Confirmation Letter', 'Reminder Notice']);
+        $this->assertSame(['Letter: Handover Letter (to print)', 'Letter: Confirmation Letter (to print)', 'Letter: Reminder Notice (to print)'],
+            ActivityLog::where('action', 'viewed')->where('subject_id', $completed->id)->orderBy('id')->pluck('description')->all());
+
+        // Only for users who open Local Transfer
+        $this->actingAs($this->management());
+        $this->assertSame([403, 403, 403], $letters($completed));
+    }
+
+    public function test_the_letters_say_who_moved_from_when_and_who_signs_as_legacys_do(): void
+    {
+        $this->travelTo('2026-12-22');
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.', ['clab_id' => 'CLAB900001']);
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.', ['clab_id' => 'CLAB900002', 'ssm_no' => '1234567-W', 'pic_name' => 'Encik Rahman', 'phone' => '+60161673822']);
+        $ram = $this->worker($bina, 'Ram Bahadur Rai', ['passport_no' => 'N1234567', 'permit_expires_at' => '2027-09-22', 'substatus' => 'Rekalibrasi']);
+        $transfer = $this->transfer($bina, $mega, [$ram], 'completed', attributes: ['completed_at' => '2026-12-18']);
+        $this->management();
+        $manager = $this->hou();
+        $manager->update(['name' => 'Puan Salmah', 'rank' => 'general_manager']);
+        User::factory()->create(['name' => 'Encik Kamal', 'rank' => 'general_manager']);
+        $letter = fn (string $letter, ?LocalTransfer $of = null) => $this->get(route('local-transfers.letter', [$of ?? $transfer, $letter]))->assertOk();
+        $this->actingAs($this->staff());
+
+        // The Handover Letter and Reminder Notice go by the sending contractor's number, the Confirmation Letter by the receiving one's
+        $letter('handover')->assertSeeInOrder(['CLAB/LTV/26/900001', '22 December 2026', 'MEGA BINA SDN. BHD. (1234567-W)', '+60161673822', 'Attn: ENCIK RAHMAN',
+            'HANDOVER OF ORIGINAL PASSPORTS', 'RAM BAHADUR RAI', 'N1234567', 'Acknowledgement of Receipt', 'CLAB900001/LT/Aida']);
+        $letter('pengesahan')->assertSeeInOrder(['CLAB/LTV/26/900002', 'CONFIRMATION OF CHANGE OF EMPLOYER', 'BINA JAYA SDN. BHD.', 'MEGA BINA SDN. BHD.', 'Effective Date', '18-12-2026',
+            'RAM BAHADUR RAI', 'N1234567', '22-09-2027', 'NEPAL', 'REKALIBRASI', 'DATUK HAMID', 'Chief Executive Officer', '/Aida']);
+        $letter('reminder')->assertSeeInOrder(['CLAB\\LT\\26\\CLAB900001', 'CONFIRMATION AND REMINDER NOTICE: FOREIGN CONSTRUCTION WORKERS', 'on 18-12-2026', 'RAM BAHADUR RAI',
+            '22-09-2027', 'RM50,000', 'Puan Salmah', 'General Manager, Operations Sector', 'CLAB900001/LT/Aida'])->assertDontSee('Encik Kamal');
+
+        // Workers CLAB was holding: its full name, and not its own number, all zeros
+        $fromClab = $this->transfer(Contractor::clab(), $mega, [$ram], 'completed', attributes: ['completed_at' => '2026-12-18']);
+        $letter('handover', $fromClab)->assertSee('CLAB/LTV/26/900002');
+        $letter('pengesahan', $fromClab)->assertSeeInOrder(['Original Company', 'CONSTRUCTION LABOUR EXCHANGE CENTRE BERHAD', 'New Company']);
+    }
+
     public function test_outsourced_workers_due_back_to_clab_are_flagged_and_alerted(): void
     {
         $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
@@ -938,15 +994,18 @@ class LocalTransferTest extends TestCase
         $overdue = $placed('Hari Magar', -5);
         $returned = $placed('Bishnu Tamang', -5, ['status' => 'inactive']);
         $later = $placed('Sita Gurung', 200);
+        // Their permit was renewed: they are on the contract that came with it, so this transfer's is over for them
+        $renewed = $placed('Gita Rai', -5);
+        WorkerContract::startFor($renewed->workers, $mega->id, today()->subDays(4), 12, [], 'Aida');
         $normal = $this->transfer($bina, $mega, [$this->worker($mega, 'Gopal Thapa')], 'completed', 30, ['completed_at' => today()->subDays(20)]);
 
-        $this->assertSame(['soon', 'overdue', null, null], [$soon->returnTone(), $overdue->returnTone(), $returned->returnTone(), $later->returnTone()]);
+        $this->assertSame(['soon', 'overdue', null, null, null], [$soon->returnTone(), $overdue->returnTone(), $returned->returnTone(), $later->returnTone(), $renewed->returnTone()]);
 
         $staff = $this->staff();
         Livewire::actingAs($staff)->test(Index::class)
             ->assertSee('2 outsource transfers due back to CLAB, 1 overdue')
             ->call('showDueBack')->assertSet('dueBack', true)
-            ->assertSee([$soon->reference_no, $overdue->reference_no, 'Overdue to CLAB'])->assertDontSee([$returned->reference_no, $later->reference_no, $normal->reference_no])
+            ->assertSee([$soon->reference_no, $overdue->reference_no, 'Overdue to CLAB'])->assertDontSee([$returned->reference_no, $later->reference_no, $renewed->reference_no, $normal->reference_no])
             ->set('dueBack', false)->set('workerType', 'normal')
             ->assertSee($normal->reference_no)->assertDontSee($soon->reference_no);
 
@@ -955,6 +1014,53 @@ class LocalTransferTest extends TestCase
         $this->artisan('skim:alerts')->assertSuccessful();
         $alert = $staff->notifications()->where('type', SystemAlert::class)->where('data->key', 'like', 'outsource-due-back:%')->sole();
         $this->assertSame(['2 outsource transfers due back to CLAB, 1 overdue', route('local-transfers.index', ['due_back' => 1])], [$alert->data['title'], $alert->data['url']]);
+    }
+
+    public function test_a_renewal_contract_made_ahead_counts_only_if_the_worker_had_not_moved_first(): void
+    {
+        $this->travelTo('2027-07-20 10:00');
+        $bina = $this->contractor('Bina Jaya Sdn. Bhd.');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        // On a transfer's contract with Mega since $from, for $months; the renewal contract with $renewedWith, from 1 Mar 2027, ended on 10 Jan
+        $placed = function (string $name, string $from, int $months, Contractor $renewedWith) use ($bina, $mega): array {
+            $worker = $this->worker($mega, $name, ['type' => 'outsource']);
+            $transfer = $this->transfer($bina, $mega, [$worker], 'completed', 400, ['worker_type' => 'outsource', 'completed_at' => $from, 'contract_generated_at' => $from,
+                'contract_starts_at' => $from, 'contract_ends_at' => Carbon::parse($from)->addMonths($months)->subDay()]);
+            $worker->employments()->sole()->update(['started_at' => $from, 'local_transfer_id' => $transfer->id]);
+            WorkerContract::startFor([$worker], $renewedWith->id, Carbon::parse('2027-03-01'), 12, [], 'Aida');
+            WorkerContract::endFor($worker, Carbon::parse('2027-01-10'), 'Moved or stopped working.');
+            WorkerContract::startFor([$worker], $mega->id, Carbon::parse($from), $months, ['local_transfer_id' => $transfer->id], 'Aida');
+
+            return [$transfer->fresh()->returnTone(), LocalTransfer::dueBackToClab()->whereKey($transfer->id)->exists(), $worker->fresh()->dueBackAt()->toDateString()];
+        };
+
+        // Moved to Mega before it began, or back to CLAB and to Mega again: on the transfer's contract
+        $this->assertSame(['overdue', true, '2027-07-14'], $placed('Ram Bahadur Rai', '2027-01-15', 6, $bina));
+        $this->assertSame(['overdue', true, '2027-07-14'], $placed('Sita Gurung', '2027-01-15', 6, $mega));
+        // Runaway from Mega on 10 Jan and back at work there: on the renewal's
+        $this->assertSame([null, false, '2028-02-29'], $placed('Hari Magar', '2026-03-01', 12, $mega));
+    }
+
+    public function test_a_worker_placed_again_as_normal_is_not_due_back_on_their_earlier_contract(): void
+    {
+        $this->travelTo('2027-02-10 10:00');
+        $mega = $this->contractor('Mega Bina Sdn. Bhd.');
+        // On contract with Mega until 4 Jan 2027, back to CLAB on $returned, and with Mega again since 24 Jan, as a Normal worker
+        $due = function (string $name, string $returned) use ($mega): array {
+            $worker = $this->worker($mega, $name);
+            $outsource = $this->transfer(Contractor::clab(), $mega, [$worker], 'completed', 400, ['worker_type' => 'outsource', 'completed_at' => '2026-01-05',
+                'contract_generated_at' => '2026-01-05', 'contract_starts_at' => '2026-01-05', 'contract_ends_at' => '2027-01-04']);
+            $worker->employments()->sole()->update(['started_at' => '2026-01-05', 'ended_at' => $returned, 'local_transfer_id' => $outsource->id]);
+            WorkerContract::startFor([$worker], $mega->id, Carbon::parse('2026-01-05'), 12, ['local_transfer_id' => $outsource->id], 'Aida');
+            WorkerContract::endFor($worker, Carbon::parse($returned), 'Returned to CLAB.');
+            $normal = $this->transfer(Contractor::clab(), $mega, [$worker], 'completed', 20, ['completed_at' => '2027-01-24']);
+            $worker->employments()->create(['contractor_id' => $mega->id, 'started_at' => '2027-01-24', 'local_transfer_id' => $normal->id]);
+
+            return [$outsource->fresh()->returnTone(), LocalTransfer::dueBackToClab()->whereKey($outsource->id)->exists(), $worker->fresh()->dueBackAt()];
+        };
+
+        $this->assertSame([null, false, null], $due('Returned Early', '2026-12-28'));
+        $this->assertSame([null, false, null], $due('Returned On The Last Day', '2027-01-04'));
     }
 
     public function test_dashboard_shows_workers_moved_each_month_who_clab_holds_and_who_is_due_back(): void

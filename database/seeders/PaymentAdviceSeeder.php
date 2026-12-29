@@ -36,7 +36,7 @@ class PaymentAdviceSeeder extends Seeder
         $this->fees = ReceiptFees::current();
         $this->finance = User::where('email', 'chong.meiling@example.com')->first();
 
-        $paid = Receipt::issued()->with('contractor', 'lines')->whereIn('payment_type', ['renewal_permit', 'vdr'])->where('payment_ref', 'like', 'DEMO%')->whereNotNull('contractor_id')
+        $paid = Receipt::issued()->with('contractor', 'lines')->whereIn('payment_type', ['renewal_permit', 'vdr_outsource', 'vdr_case'])->where('payment_ref', 'like', 'DEMO%')->whereNotNull('contractor_id')
             ->latest('received_on')->latest('number')->limit(12)->get()
             ->map(fn (Receipt $receipt): array => [
                 'type' => $receipt->payment_type, 'contractor' => $receipt->contractor, 'on' => $receipt->received_on->copy()->subDays(3), 'workers' => $receipt->workers_count,
@@ -44,8 +44,8 @@ class PaymentAdviceSeeder extends Seeder
             ]);
 
         $plans = [
-            ['renewal_permit', 41, 4, 'Bangladesh'], ['renewal_permit', 19, 2, 'Myanmar'], ['vdr', 15, 10, 'Indonesia'], ['renewal_permit', 9, 1, 'Nepal', 'The worker is going home, so no renewal'],
-            ['special_pass', 6, 3, 'Myanmar'], ['vdr', 4, 6, 'Bangladesh'], ['renewal_permit', 2, 5, 'Indonesia'], ['cancel_permit', 0, 1, 'Myanmar'],
+            ['renewal_permit', 41, 4, 'Bangladesh'], ['renewal_permit', 19, 2, 'Myanmar'], ['vdr_case', 15, 10, 'Indonesia'], ['renewal_permit', 9, 1, 'Nepal', 'The worker is going home, so no renewal'],
+            ['special_pass', 6, 3, 'Myanmar'], ['vdr_outsource', 4, 6, 'Bangladesh'], ['renewal_permit', 2, 5, 'Indonesia'], ['cancel_permit', 0, 1, 'Myanmar'],
         ];
         $unpaid = Contractor::where('status', 'active')->orderByDesc('id')->limit(count($plans))->get()->map(fn (Contractor $contractor, int $i): array => [
             'type' => $plans[$i][0], 'contractor' => $contractor, 'on' => today()->subDays($plans[$i][1]), 'workers' => $plans[$i][2], 'country' => $plans[$i][3], 'withdrawn' => $plans[$i][4] ?? null,

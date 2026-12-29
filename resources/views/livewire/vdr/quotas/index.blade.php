@@ -38,10 +38,7 @@
     <div>
         <flux:tabs wire:model.live="kind" scrollable>
             @foreach (\App\Models\VdrQuota::KINDS as $key => $meta)
-                <flux:tab :name="$key">
-                    {{ $meta['label'] }}
-                    <flux:badge size="sm" class="tab-count">{{ $this->kindCounts[$key] ?? 0 }}</flux:badge>
-                </flux:tab>
+                <flux:tab :name="$key">{{ $meta['label'] }}</flux:tab>
             @endforeach
         </flux:tabs>
         <div class="tab-note">

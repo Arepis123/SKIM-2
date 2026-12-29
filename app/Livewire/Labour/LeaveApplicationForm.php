@@ -16,9 +16,10 @@ use Livewire\Component;
 use Livewire\WithFileUploads;
 
 /**
- * Labour > Leave application > New application (/labour/leave/create), or editing a pending one
- * (/labour/leave/{leave}/edit): a worker's leave to return to their home country. A new application goes to
- * Management for approval; only a pending one can be edited. "Apply for leave" on a worker opens it with ?worker=ID.
+ * Labour > Leave application > New application (/labour/leave/create): a worker's leave to return to their home country,
+ * sent for approval when submitted (Configuration > Approval Steps). Or editing a draft (/labour/leave/{leave}/edit), one
+ * returned for correction or taken back: checked again as a new one is, and sent for approval again.
+ * "Apply for leave" on a worker opens it with ?worker=ID.
  */
 #[Layout('layouts.app')]
 class LeaveApplicationForm extends Component
@@ -28,7 +29,7 @@ class LeaveApplicationForm extends Component
     /** Workers listed in the worker picker. */
     private const WORKER_OPTIONS = 20;
 
-    /** The pending application being edited, or null for a new one. */
+    /** The draft being edited, or null for a new application. */
     #[Locked]
     public ?int $editingId = null;
 
@@ -57,7 +58,7 @@ class LeaveApplicationForm extends Component
     public function mount(?LeaveApplication $leave = null): void
     {
         if ($leave?->exists) {
-            abort_unless($leave->canEdit(), 403, 'Only a pending leave application can be edited.');
+            abort_unless($leave->isDraft(), 403, 'Only a draft leave application can be edited.');
 
             $this->fill([
                 'editingId' => $leave->id,
@@ -139,11 +140,11 @@ class LeaveApplicationForm extends Component
         return LeaveApplication::problemFor($this->selectedWorker, Carbon::parse($this->leaveFrom), Carbon::parse($this->returnBy), $this->editingId);
     }
 
-    /** Saves a new application (sent to Management for approval) or the changes to a pending one, then back to the list. */
+    /** Sends a new application for approval, or a draft for approval again, then back to the list. */
     public function submit()
     {
         $editing = $this->editing;
-        abort_if($this->editingId && ! $editing?->canEdit(), 403, 'Only a pending leave application can be edited.');
+        abort_if($this->editingId && ! $editing?->isDraft(), 403, 'Only a draft leave application can be edited.');
 
         $this->validate([
             'workerId' => ['required', 'exists:workers,id'],
@@ -180,11 +181,7 @@ class LeaveApplicationForm extends Component
         ];
 
         if ($editing) {
-            if ($this->attachment || $this->removeAttachment) {
-                $editing->attachment_path && Storage::delete($editing->attachment_path);
-                $details += ['attachment_path' => null, 'attachment_name' => null];
-            }
-            $editing->update($details);
+            abort_unless($editing->sendAgain(auth()->user(), $details), 403, 'Only a draft leave application can be edited.');
             $application = $editing;
         } else {
             $application = LeaveApplication::create($details + [
@@ -193,19 +190,19 @@ class LeaveApplicationForm extends Component
                 'applied_at' => now(),
             ]);
             $application->assignReferenceNo();
-            $request = ApprovalRequest::send($application, auth()->user());
+            ApprovalRequest::send($application, auth()->user());
         }
 
-        if ($this->attachment) {
+        if ($this->attachment || $this->removeAttachment) {
+            $replaced = $application->attachment_path;
             $application->update([
-                'attachment_path' => $this->attachment->store("leave-attachments/{$application->id}"),
-                'attachment_name' => $this->attachment->getClientOriginalName(),
+                'attachment_path' => $this->attachment?->store("leave-attachments/{$application->id}"),
+                'attachment_name' => $this->attachment?->getClientOriginalName(),
             ]);
+            $replaced && Storage::delete($replaced);
         }
 
-        session()->flash('toast', $editing
-            ? "Leave application {$application->reference_no} updated."
-            : "Leave application {$application->reference_no} for {$worker->name} sent for approval: {$request->sentToLabel()}.");
+        session()->flash('toast', "Leave application {$application->reference_no} for {$worker->name} sent for approval".($editing ? ' again' : '').": {$application->approvalRequest->sentToLabel()}.");
 
         return $this->redirect(route('labour.leave'), navigate: true);
     }

@@ -2,17 +2,15 @@
 
 return [
     /*
-     * Whether the header's account switcher is offered: on test copies only,
-     * never where APP_ENV is production unless ACCOUNT_SWITCHER=true says so.
-     * Each switch is written to the Activity Logs.
+     * Test copies only: the header's menu also lists the demo accounts below,
+     * to become any of them without a password. Never where APP_ENV is
+     * production, whatever ACCOUNT_SWITCHER says; ACCOUNT_SWITCHER=false turns
+     * it off on a test copy too. Switching between two accounts that signed in
+     * with their passwords works everywhere (App\Support\SignedInAccounts).
      */
-    'switcher' => (bool) env('ACCOUNT_SWITCHER', env('APP_ENV') !== 'production'),
+    'demo_switcher' => env('APP_ENV') !== 'production' && env('ACCOUNT_SWITCHER', true),
 
-    /*
-     * Prototype only: accounts treated as already signed in together on this
-     * browser, so the header's account switcher can move between them.
-     */
-    'linked_accounts' => [
+    'demo_accounts' => [
         'test@example.com',  // Redzuan
         'management@example.com',  // Management
         'ceo@example.com',  // Datuk Hamid, the CEO

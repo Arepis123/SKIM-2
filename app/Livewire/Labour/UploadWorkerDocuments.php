@@ -4,6 +4,8 @@ namespace App\Livewire\Labour;
 
 use App\Models\Worker;
 use App\Models\WorkerDocument;
+use App\Models\WorkerPastPassport;
+use App\Models\WorkerPastPermit;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -112,7 +114,7 @@ class UploadWorkerDocuments extends Component
         // A PLKS or passport no. may become the worker's own, so each is checked like the field it updates.
         $this->withValidator(fn ($validator) => $validator->after(function ($validator) {
             foreach ($this->uploads as $i => $row) {
-                if ($problem = $this->fileNoProblem($row['type'] ?? '', strtoupper(trim((string) ($row['file_no'] ?? ''))))) {
+                if ($problem = $this->fileNoProblem($row['type'] ?? '', (string) self::fileNo($row))) {
                     $validator->errors()->add("uploads.{$i}.file_no", $problem);
                 }
             }
@@ -143,7 +145,7 @@ class UploadWorkerDocuments extends Component
         DB::transaction(function () use ($corrections, $replacements) {
             // Numbers first, so a new passport's files are already named after it.
             if ($corrections) {
-                Worker::correcting(fn () => $this->worker->update($corrections));
+                $this->worker->correctDetails($corrections);
             }
             if ($replacements) {
                 $uploaded = collect(['passport_no' => 'passport', 'permit_no' => 'PLKS'])->intersectByKeys($replacements)->implode(' and ');
@@ -151,7 +153,7 @@ class UploadWorkerDocuments extends Component
             }
             foreach ($this->files as $i => $file) {
                 $row = $this->uploads[$i];
-                WorkerDocument::store($this->worker, $file, $row['type'], auth()->user(), $row['file_no'], $row['description']);
+                WorkerDocument::store($this->worker, $file, $row['type'], auth()->user(), self::fileNo($row), $row['description']);
             }
         });
 
@@ -166,15 +168,26 @@ class UploadWorkerDocuments extends Component
         return $this->redirect(route('labour.workers.show', ['worker' => $this->worker, 'tab' => 'documents']), navigate: true);
     }
 
+    /** A row's document no. as it is kept: in capitals, and a passport's without spaces. */
+    private static function fileNo(array $row): ?string
+    {
+        $no = (string) ($row['file_no'] ?? '');
+
+        return ($row['type'] ?? null) === 'passport' ? Worker::cleanPassportNo($no) : (strtoupper(trim($no)) ?: null);
+    }
+
     /** Why a row's document no. can't be used, or null. Only a PLKS, a passport and a police report need one. */
     private function fileNoProblem(string $type, string $no): ?string
     {
-        $takenByAnother = fn (string $field) => Worker::where($field, $no)->whereKeyNot($this->worker->id)->exists();
+        // Someone who came back has a record for each time, and none of their own nos. is in the way, nor the right passport
+        // no. on old records missed because of a mistake in it, which this upload puts right
+        $takenByAnother = fn (string $field) => Worker::where($field, $no)->exists() && ! Worker::ofPerson($this->worker)->where($field, $no)->exists()
+            && ! ($field === 'passport_no' && ($this->numberChoices['passport'] ?? null) !== 'new' && ($this->numberChanges()['passport'] ?? null) === $no && $this->worker->missedOldRecords($no)->isNotEmpty());
 
         return match ($type) {
             'permit' => match (true) {
                 $no === '' => 'Enter the permit no. on this PLKS.',
-                ! preg_match(Worker::PERMIT_NO_PATTERN, $no) => 'The permit no. must start with EP, then 18 letters or digits.',
+                ! preg_match(Worker::PERMIT_NO_PATTERN, $no) => Worker::PERMIT_NO_MESSAGE,
                 $takenByAnother('permit_no') => 'Another worker has this permit no.',
                 default => null,
             },
@@ -191,21 +204,26 @@ class UploadWorkerDocuments extends Component
 
     /**
      * The worker's numbers this upload changes, by type (passport, permit): the last PLKS and passport in it, when their
-     * no. isn't the worker's. One already on an earlier document of this worker, or among their old and past ones (a
-     * rescan of an old PLKS or passport), changes nothing.
+     * no. isn't the worker's. One already on an earlier document of theirs, or among their old and past ones (a rescan of
+     * an old PLKS or passport), changes nothing, whichever of their records it is on, if they came back.
      *
      * @return array<string, string>
      */
     private function numberChanges(): array
     {
         $changes = [];
+        $records = Worker::ofPerson($this->worker)->get(['id', 'passport_no', 'old_passport_no', 'permit_no']);
+        $ids = $records->modelKeys();
         foreach (WorkerDocument::FILE_NO_FIELDS as $type => $field) {
-            $no = collect($this->uploads)->where('type', $type)->map(fn ($row) => strtoupper(trim((string) $row['file_no'])))->filter()->last();
-            $onFile = $this->worker->documents()->where('type', $type)->pluck('file_no')->merge($type === 'passport'
-                ? $this->worker->pastPassports()->pluck('passport_no')->push($this->worker->old_passport_no)
-                : $this->worker->pastPermits()->pluck('permit_no'));
+            $no = collect($this->uploads)->where('type', $type)->map(fn (array $row) => self::fileNo($row))->filter()->last();
+            if (! $no) {
+                continue;
+            }
+            $onFile = $records->pluck($field)->merge(WorkerDocument::whereIn('worker_id', $ids)->where('type', $type)->pluck('file_no'))->merge($type === 'passport'
+                ? WorkerPastPassport::whereIn('worker_id', $ids)->pluck('passport_no')->merge($records->pluck('old_passport_no'))
+                : WorkerPastPermit::whereIn('worker_id', $ids)->pluck('permit_no'));
 
-            if ($no && $no !== $this->worker->{$field} && ! $onFile->contains($no)) {
+            if (! $onFile->containsStrict($no)) {
                 $changes[$type] = $no;
             }
         }

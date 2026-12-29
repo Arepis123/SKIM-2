@@ -78,8 +78,8 @@ class Dashboard extends Component
 
     /**
      * Workers whose application finished between $from and $to, per day they finished (day => workers), counted in
-     * the database. A VDR batch counts the workers on its list who turned up on arrival (not PTM); a permit renewal,
-     * the permits JIM renewed.
+     * the database. The workers of a VDR batch finish one by one, each on the day their work permit (PLKS) was
+     * printed; a permit renewal counts the permits JIM renewed.
      *
      * @return Collection<string, int>
      */
@@ -88,10 +88,8 @@ class Dashboard extends Component
         $between = [$from->toDateString(), $to->toDateString()];
 
         $query = $key === 'vdr'
-            ? VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
-                ->where('vdr_batch_workers.is_ptm', false)->where('vdr_batches.status', 'completed')
-                ->whereBetween('vdr_batches.completed_at', $between)
-                ->selectRaw('vdr_batches.completed_at as day, count(*) as workers')->groupBy('vdr_batches.completed_at')
+            ? VdrBatchWorker::whereBetween('plks_printed_at', $between)
+                ->selectRaw('plks_printed_at as day, count(*) as workers')->groupBy('plks_printed_at')
             : self::OPERATIONS[$key]['model']::where('status', 'completed')->whereBetween('completed_at', $between)
                 ->selectRaw('completed_at as day, sum('.($key === 'renewal' ? 'renewed_count' : 'workers_count').') as workers')->groupBy('completed_at');
 
@@ -118,10 +116,12 @@ class Dashboard extends Component
             ->selectRaw('status, count(*) as applications, min(submitted_at) as oldest, sum(case when submitted_at < ? then 1 else 0 end) as overdue', [$overdueBefore])
             ->groupBy('status')->get()->keyBy('status');
 
-        // A VDR batch's workers are counted from its list (those who turned up); the other two keep a count.
+        // A VDR batch's workers are counted from its list: neither those who did not turn up (PTM) or will get no PLKS,
+        // nor those who have theirs, which completedWorkersByDay() counts. The other two keep a count.
         $workers = $key === 'vdr'
             ? VdrBatchWorker::join('vdr_batches', 'vdr_batches.id', '=', 'vdr_batch_workers.vdr_batch_id')
-                ->whereNotIn('vdr_batches.status', VdrBatch::ENDED_STAGES)->where('vdr_batch_workers.is_ptm', false)
+                ->whereNotIn('vdr_batches.status', VdrBatch::ENDED_STAGES)
+                ->where('vdr_batch_workers.is_ptm', false)->whereNull(['vdr_batch_workers.plks_printed_at', 'vdr_batch_workers.no_plks_at'])
                 ->selectRaw('vdr_batches.status, count(*) as workers')->groupBy('vdr_batches.status')->toBase()->pluck('workers', 'status')
             : $model::open()->selectRaw('status, sum(workers_count) as workers')->groupBy('status')->toBase()->pluck('workers', 'status');
 
@@ -179,7 +179,10 @@ class Dashboard extends Component
         return array_values($rows);
     }
 
-    /** Per operation: open applications by stage, overdue count, oldest open and average turnaround. */
+    /**
+     * Per operation: open applications by stage, overdue count, oldest open and average turnaround. A VDR batch is under
+     * each stage its workers wait at (VdrBatch::stageCounts()), so its stages can add up to more than the batches open.
+     */
     #[Computed]
     public function pipelines(): array
     {
@@ -188,15 +191,16 @@ class Dashboard extends Component
         return collect(self::OPERATIONS)->map(function (array $op, string $key) use ($now) {
             $model = $op['model'];
             $open = $this->openByStage($key);
+            $atStage = $key === 'vdr' ? VdrBatch::stageCounts() : $open->map(fn (object $stage) => $stage->applications)->all();
             $done = $model::where('status', 'completed')->whereBetween('completed_at', [$now[0]->toDateString(), $now[1]->toDateString()]);
 
             $stages = [];
             foreach ($model::openStages() as $stage) {
-                $stages[] = [
-                    'label' => $model::STAGES[$stage]['label'],
-                    'applications' => $open[$stage]->applications ?? 0,
-                    'workers' => $open[$stage]->workers ?? 0,
-                ];
+                // Rejected in approval and still to close off is rare: shown only while there is one
+                if ($stage === 'approval_rejected' && ! isset($atStage[$stage])) {
+                    continue;
+                }
+                $stages[] = ['label' => $model::STAGES[$stage]['label'], 'applications' => $atStage[$stage] ?? 0];
             }
 
             $oldest = $open->pluck('oldest')->filter()->min();

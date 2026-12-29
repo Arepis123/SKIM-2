@@ -35,15 +35,9 @@
     {{-- Normal and Outsource transfers never mix, as on All VDRs --}}
     <div>
         <flux:tabs wire:model.live="workerType" scrollable>
-            <flux:tab name="all">
-                All
-                <flux:badge size="sm" class="tab-count">{{ $this->typeCounts['all'] }}</flux:badge>
-            </flux:tab>
+            <flux:tab name="all">All</flux:tab>
             @foreach (\App\Models\Worker::TYPES as $key => $label)
-                <flux:tab :name="$key">
-                    {{ $label }}
-                    <flux:badge size="sm" class="tab-count">{{ $this->typeCounts[$key] ?? 0 }}</flux:badge>
-                </flux:tab>
+                <flux:tab :name="$key">{{ $label }}</flux:tab>
             @endforeach
         </flux:tabs>
         <div class="tab-note">

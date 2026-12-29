@@ -98,13 +98,13 @@ class OutsourceRenewalWorker extends Model
         return OutsourceRenewal::FOMEMA_STATUSES[$this->fomema_status]['color'] ?? 'zinc';
     }
 
-    /** "Registered 03 Dec 2026 · Klinik Mesra", "Result 10 Dec 2026 · Tuberculosis"…, or null: unfit with why. */
+    /** "Registered 03 Dec 2026", "Result 10 Dec 2026 · Tuberculosis"…, or null: unfit with why. */
     public function fomemaDetail(): ?string
     {
         $why = $this->fomema_unfit_reason ? ' · '.$this->fomema_unfit_reason : '';
 
         return match ($this->fomema_status) {
-            'registered' => 'Registered '.$this->fomema_registered_at?->format('d M Y').($this->fomema_clinic ? ' · '.$this->fomema_clinic : ''),
+            'registered' => 'Registered '.$this->fomema_registered_at?->format('d M Y'),
             'appealed' => 'Appealed '.$this->fomema_appealed_at?->format('d M Y').$why,
             'unfit' => 'Result '.$this->fomema_result_at?->format('d M Y').$why,
             'suitable' => 'Result '.$this->fomema_result_at?->format('d M Y'),
@@ -160,16 +160,16 @@ class OutsourceRenewalWorker extends Model
         };
     }
 
-    /** Whether a payment request for $purpose (PaymentRequest::PURPOSES) is on them, not cancelled. */
+    /** Whether a payment request for $purpose (PaymentRequest::PURPOSES) is on them, not rejected or cancelled. */
     public function hasPaymentFor(string $purpose): bool
     {
-        return $this->paymentRequests->contains(fn (PaymentRequest $request) => $request->purpose === $purpose && $request->status !== 'cancelled');
+        return $this->paymentRequests->contains(fn (PaymentRequest $request) => $request->purpose === $purpose && ! $request->isDropped());
     }
 
-    /** The latest request for $purpose not cancelled, if any. */
+    /** The latest request for $purpose not rejected or cancelled, if any. */
     public function paymentFor(string $purpose): ?PaymentRequest
     {
-        return $this->paymentRequests->filter(fn (PaymentRequest $request) => $request->purpose === $purpose && $request->status !== 'cancelled')->sortByDesc('id')->first();
+        return $this->paymentRequests->filter(fn (PaymentRequest $request) => $request->purpose === $purpose && ! $request->isDropped())->sortByDesc('id')->first();
     }
 
     /**
@@ -253,6 +253,7 @@ class OutsourceRenewalWorker extends Model
             $this->renewal->status === 'draft' => 'draft',
             $this->renewal->status === 'fomema' => 'fomema_started',
             $this->renewal->status === 'in_approval' => 'in_approval',
+            $this->renewal->isToCloseOff() => 'rejected',
             $this->stage === 'approved' => match (true) {
                 $this->isOnHold() => 'held',
                 ! $this->isFomemaSuitable() => 'fomema',

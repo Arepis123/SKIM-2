@@ -2,35 +2,23 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\ActivityLog;
 use App\Models\User;
+use App\Support\SignedInAccounts;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 
 /**
- * Prototype account switcher: moves between the accounts listed in
- * config('prototype.linked_accounts'), which are assumed already signed in.
- * Only where config('prototype.switcher') allows it (test copies), and each
- * switch is logged as the account switched from.
+ * The header's account switcher: to the other account signed in on this browser, or on test copies to a demo account
+ * (SignedInAccounts). Each switch is logged as the account switched from.
  */
 class AccountSwitchController extends Controller
 {
-    public function __invoke(Request $request, User $user)
+    public function __invoke(Request $request, User $user): RedirectResponse
     {
-        abort_unless(config('prototype.switcher'), 404);
-
-        $linked = config('prototype.linked_accounts', []);
-
-        abort_unless(
-            in_array($user->email, $linked) && in_array($request->user()->email, $linked),
-            403,
-            'This account is not linked.'
-        );
-
-        ActivityLog::recordAction('switched', "Switched to {$user->name} ({$user->email})", $user);
-
-        Auth::login($user);
-        $request->session()->regenerate();
+        // Switched to already, in another tab
+        if (! $user->is($request->user())) {
+            $user->is(SignedInAccounts::other()) ? SignedInAccounts::switch() : SignedInAccounts::becomeDemo($user);
+        }
 
         return redirect()->route($user->homeRoute());
     }

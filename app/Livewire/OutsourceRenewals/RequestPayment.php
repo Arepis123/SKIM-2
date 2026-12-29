@@ -41,7 +41,7 @@ class RequestPayment extends Component
     {
         $this->renewal = $renewal;
 
-        if ($renewal->hasEnded() || $renewal->isDone()) {
+        if (! $renewal->isOpen()) {
             $this->redirect(route('outsource-renewals.show', $renewal), navigate: true);
 
             return;
@@ -122,7 +122,7 @@ class RequestPayment extends Component
 
     public function submit()
     {
-        abort_if($this->renewal->hasEnded() || $this->renewal->isDone(), 400);
+        abort_unless($this->renewal->isOpen(), 400);
         $ticked = $this->tickedIds();
         $kind = PaymentRequest::PURPOSES[$this->purpose]['amount'] ?? null;
         $most = PaymentRequest::LIMIT - PaymentRequest::requestFee($this->purpose);

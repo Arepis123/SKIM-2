@@ -18,7 +18,7 @@
         <flux:heading size="xl" level="1">{{ $editing ? 'Edit Receipt '.$editing->receipt_no : 'New Receipt' }}</flux:heading>
         <flux:subheading>
             {{ $editing
-                ? 'It keeps its number and region. What you change is in the Activity Logs.'
+                ? 'It keeps its number. What you change is in the Activity Logs.'
                 : 'Choose the payment type and the workers: SKIM works out the usual fees, and you can change any of them. The receipt gets its number when issued.' }}
         </flux:subheading>
     </div>
@@ -54,37 +54,51 @@
             <flux:heading>Receipt</flux:heading>
             <div class="form-grid card-form">
                 <flux:select wire:model.live="paymentType" variant="listbox" searchable label="Payment type" placeholder="What it is for">
-                    @foreach (\App\Models\Receipt::TYPES as $key => $meta)
+                    @foreach ($this->paymentTypes() as $key => $meta)
                         <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
                 <flux:date-picker wire:model="receivedOn" label="Receipt date" :max="today()->toDateString()" />
 
-                <flux:select wire:model="region" variant="listbox" label="Region" :disabled="$editing !== null">
-                    @foreach (\App\Models\Receipt::REGIONS as $key => $label)
-                        <flux:select.option :value="$key">{{ $label }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-
                 @include('livewire.finance.partials.workers')
             </div>
         </flux:card>
 
         <flux:card size="sm">
-            <flux:heading>Received from</flux:heading>
+            <flux:heading>Payer Details</flux:heading>
+            {{-- What is printed when a field is left empty shows in it, in grey --}}
+            @php $payer = $this->payer(); @endphp
             <div class="form-grid card-form">
-                @include('livewire.finance.partials.contractor')
+                <flux:radio.group wire:model.live="payerIs" variant="segmented" label="Payer">
+                    @foreach ($this::PAYERS as $key => $label)
+                        <flux:radio :value="$key" :label="$label" wire:key="payer-{{ $key }}" />
+                    @endforeach
+                </flux:radio.group>
 
-                <flux:field class="span-2">
-                    <flux:label>Received from</flux:label>
-                    <flux:input wire:model="receivedFrom" placeholder="The name printed on the receipt" />
-                    <flux:error name="receivedFrom" />
-                </flux:field>
+                @if ($payerIs === 'other')
+                    {{-- No record in SKIM to take them from --}}
+                    <flux:field class="span-2" wire:key="company-name">
+                        <flux:label>Company name</flux:label>
+                        <flux:input wire:model="receivedFrom" />
+                        <flux:error name="receivedFrom" />
+                    </flux:field>
+                    <flux:input wire:model="payerTin" label="TIN number" placeholder="e.g. C20880050010" wire:key="payer-tin" />
+                    <flux:input wire:model="payerRoc" label="ROC number" placeholder="e.g. 202001012345" wire:key="payer-roc" />
+                @else
+                    @include('livewire.finance.partials.contractor', ['required' => true])
 
-                <flux:field class="span-2">
+                    <flux:field wire:key="received-from">
+                        <flux:label badge="Optional">Received from</flux:label>
+                        <flux:input wire:model.live.blur="receivedFrom" :placeholder="$payer['received_from']" />
+                        <flux:description>Only if someone else paid for the contractor. If it is empty, the receipt has the contractor's name.</flux:description>
+                        <flux:error name="receivedFrom" />
+                    </flux:field>
+                @endif
+
+                <flux:field @class(['span-2' => $payerIs !== 'other'])>
                     <flux:label badge="Optional">Address</flux:label>
-                    <flux:textarea wire:model="address" rows="4" />
+                    <flux:textarea wire:model="address" rows="4" :placeholder="$payer['address']" />
                     <flux:error name="address" />
                 </flux:field>
             </div>

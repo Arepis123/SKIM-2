@@ -19,7 +19,7 @@ use Livewire\Component;
 class Dashboard extends Component
 {
     /** Leave shown on the dashboard: what is still ahead or needs following up (returned and closed leave is history). */
-    private const LEAVE_STATUSES = ['pending', 'approved', 'on_leave', 'overdue'];
+    private const LEAVE_STATUSES = ['draft', 'pending', 'approved', 'on_leave', 'overdue'];
 
     /** @return array{active: int, inactive: int, added: int, addedLastMonth: int, expiring: int, notBack: int} */
     #[Computed]

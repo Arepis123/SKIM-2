@@ -56,7 +56,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="upcoming" label="Leaving in the next 14 days" description="Pending or approved leave starting soon." />
+                        <flux:switch wire:model.live="upcoming" label="Leaving in the next 14 days" description="Draft, pending or approved leave starting soon." />
                     </div>
                 </flux:popover>
             </flux:dropdown>
@@ -125,8 +125,11 @@
                                 <flux:button variant="ghost" size="sm" icon="ellipsis" inset="top bottom" aria-label="Actions for {{ $leave->reference_no }}" />
                                 <flux:menu>
                                     <flux:menu.item icon="eye" wire:click="showApplication({{ $leave->id }})">View details</flux:menu.item>
-                                    @if ($editsLabour && $leave->canEdit())
+                                    @if ($editsLabour && $leave->isDraft())
                                         <flux:menu.item icon="pencil" :href="route('labour.leave.edit', $leave)" wire:navigate>Edit</flux:menu.item>
+                                    @endif
+                                    @if ($editsLabour && $leave->approvalRequest?->canBeTakenBackBy(auth()->user()))
+                                        <flux:menu.item icon="undo-2" wire:click="act({{ $leave->id }}, 'take-back')">Take back to draft</flux:menu.item>
                                     @endif
                                     @if ($leave->hasLetter())
                                         <flux:menu.item icon="printer" :href="route('leave-applications.letter', $leave)" target="_blank">Print Immigration letter</flux:menu.item>
@@ -239,17 +242,40 @@
                 @if ($viewing->hasLetter())
                     <flux:button size="sm" :href="route('leave-applications.letter', $viewing)" target="_blank">Print Immigration letter</flux:button>
                 @endif
-                @if ($editsLabour && $viewing->canEdit())
-                    <flux:button size="sm" :href="route('labour.leave.edit', $viewing)" wire:navigate>Edit</flux:button>
+                @if ($editsLabour && $viewing->isDraft())
+                    <flux:button size="sm" variant="primary" :href="route('labour.leave.edit', $viewing)" wire:navigate>Edit</flux:button>
+                @endif
+                @if ($editsLabour && $viewing->approvalRequest?->canBeTakenBackBy(auth()->user()))
+                    <flux:button size="sm" wire:click="act({{ $viewing->id }}, 'take-back')">Take back to draft</flux:button>
                 @endif
                 @if ($editsLabour && $viewing->canMarkReturned())
                     <flux:button size="sm" variant="primary" wire:click="act({{ $viewing->id }}, 'return')">Mark as returned</flux:button>
                 @endif
             </div>
+
+            <x-approval-chains :requests="$viewing->approvalRequests" />
         @endif
     </flux:modal>
 
     @php $acting = $this->acting; @endphp
+
+    {{-- Take back: one that waits becomes a draft again --}}
+    <flux:modal name="leave-take-back" class="save-view-modal">
+        @if ($acting)
+            <form wire:submit="takeBack" class="modal-form">
+                <x-take-back-text :request="$acting->approvalRequest" :what="'leave '.$acting->reference_no">
+                    It becomes a draft, so you can edit it and send it for approval again. It still holds the worker's dates.
+                </x-take-back-text>
+
+                <div class="modal-actions">
+                    <flux:modal.close>
+                        <flux:button variant="filled">Keep waiting</flux:button>
+                    </flux:modal.close>
+                    <flux:button type="submit" variant="primary">Take back</flux:button>
+                </div>
+            </form>
+        @endif
+    </flux:modal>
 
     {{-- Mark as returned --}}
     <flux:modal name="leave-return" class="save-view-modal">

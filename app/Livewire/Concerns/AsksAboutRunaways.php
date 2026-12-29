@@ -6,6 +6,7 @@ use App\Models\OutsourceRenewal;
 use App\Models\PermitRenewal;
 use App\Models\RunawayCheck;
 use App\Models\Worker;
+use Closure;
 use Flux\Flux;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -59,10 +60,10 @@ trait AsksAboutRunaways
 
     /**
      * The runaway workers card: every runaway worker of the contractors the renewal asks, with their latest check, then
-     * each asked about in this renewal who is no longer Runaway (set back to Hired, or their permit cancelled), with this
-     * renewal's check.
+     * each asked about in this renewal who is no longer Runaway (set back to Hired, their permit cancelled, or back on a
+     * new record), with this renewal's check.
      *
-     * @return Collection<int, array{worker: Worker, check: ?RunawayCheck}>
+     * @return Collection<int, array{worker: Worker, check: ?RunawayCheck, runaway: bool}>
      */
     #[Computed]
     public function runawayRows(): Collection
@@ -76,9 +77,9 @@ trait AsksAboutRunaways
         $since = $renewal->runawayChecks()->with('worker.contractor')->get()
             ->reject(fn (RunawayCheck $check) => $runaways->contains('id', $check->worker_id))
             ->keyBy('worker_id')
-            ->map(fn (RunawayCheck $check) => ['worker' => $check->worker, 'check' => $check]);
+            ->map(fn (RunawayCheck $check) => ['worker' => $check->worker, 'check' => $check, 'runaway' => false]);
 
-        return $runaways->map(fn (Worker $worker) => ['worker' => $worker, 'check' => $worker->latestRunawayCheck])->concat($since->values());
+        return $runaways->map(fn (Worker $worker) => ['worker' => $worker, 'check' => $worker->latestRunawayCheck, 'runaway' => true])->concat($since->values());
     }
 
     /**
@@ -89,8 +90,8 @@ trait AsksAboutRunaways
     #[Computed]
     public function awaitingRunaways(): Collection
     {
-        return $this->runawayRows->pluck('worker')
-            ->filter(fn (Worker $worker) => $worker->substatus === Worker::RUNAWAY_SUBSTATUS && $worker->latestRunawayCheck && ! $worker->latestRunawayCheck->isAnswered())
+        return $this->runawayRows->where('runaway', true)->pluck('worker')
+            ->filter(fn (Worker $worker) => $worker->latestRunawayCheck && ! $worker->latestRunawayCheck->isAnswered())
             ->values();
     }
 
@@ -127,10 +128,24 @@ trait AsksAboutRunaways
         $this->runawayAnswers = $this->runawaysToAsk->mapWithKeys(fn (Worker $worker) => [$worker->id => $this->runawayAnswers[$worker->id] ?? ''])->all();
     }
 
-    /** @return array<string, list<mixed>> */
+    /**
+     * An answer for each, or none yet. Still with their contractor makes a worker active again, which someone who came
+     * back through VDR on a new record can't be.
+     *
+     * @return array<string, list<mixed>>
+     */
     protected function runawayRules(): array
     {
-        return ['runawayAnswers' => ['array'], 'runawayAnswers.*' => ['nullable', Rule::in(array_keys(RunawayCheck::ANSWERS))]];
+        return [
+            'runawayAnswers' => ['array', function (string $attribute, mixed $answers, Closure $fail): void {
+                foreach ($this->runawaysToAsk as $worker) {
+                    if (($answers[$worker->id] ?? '') === 'with_contractor' && ($problem = $worker->substatusChangeProblem('Hired'))) {
+                        $fail("{$worker->name}: ".lcfirst($problem));
+                    }
+                }
+            }],
+            'runawayAnswers.*' => ['nullable', Rule::in(array_keys(RunawayCheck::ANSWERS))],
+        ];
     }
 
     /**

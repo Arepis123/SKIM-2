@@ -1,4 +1,4 @@
-{{-- Labour > Leave application > New application, or editing a pending one --}}
+{{-- Labour > Leave application > New application, or a draft put right, to send again --}}
 <div class="list-page">
     @php
         $backUrl = route('labour.leave');
@@ -16,9 +16,13 @@
         <flux:heading size="xl" level="1">{{ $editing ? 'Edit Leave Application '.$editing->reference_no : 'New Leave Application' }}</flux:heading>
         <flux:subheading>
             For a worker returning to their home country. Leave is up to {{ \App\Models\LeaveApplication::MAX_DAYS }} days, and the work permit and passport must stay valid until the return date.
-            {{ $editing ? 'It is still waiting for approval.' : 'Once it is approved, staff print CLAB\'s letter for Immigration.' }}
+            {{ $editing ? 'Put it right, then send it for approval again. It starts again from the first step.' : 'Once it is approved, staff print CLAB\'s letter for Immigration.' }}
         </flux:subheading>
     </div>
+
+    @if ($editing)
+        <x-approval-callout :request="$editing->approvalRequest" />
+    @endif
 
     <form wire:submit="submit" class="application-form">
         <flux:card size="sm">
@@ -146,7 +150,7 @@
 
         <div class="settings-actions">
             <flux:button variant="filled" :href="$backUrl" wire:navigate>Cancel</flux:button>
-            <flux:button type="submit" variant="primary">{{ $editing ? 'Save changes' : 'Submit application' }}</flux:button>
+            <flux:button type="submit" variant="primary">{{ $editing ? 'Send for approval' : 'Submit application' }}</flux:button>
         </div>
     </form>
 </div>

@@ -47,7 +47,7 @@ class DashboardTest extends TestCase
         ]);
     }
 
-    /** A VDR batch of $workers workers ($ptm of them did not turn up), registered $daysAgo days ago. */
+    /** A VDR batch of $workers workers ($ptm of them did not turn up), registered $daysAgo days ago. Completed: the others got their PLKS that day. */
     private function vdrBatch(Contractor $contractor, string $status, int $workers, int $ptm, int $daysAgo, ?int $completedDaysAgo = null): VdrBatch
     {
         $workorder = VdrWorkorder::create(['contractor_id' => $contractor->id, 'workorder_no' => VdrWorkorder::nextWorkorderNo(today()), 'submitted_at' => today()->subDays($daysAgo)]);
@@ -57,7 +57,8 @@ class DashboardTest extends TestCase
             'person_in_charge' => 'Nurul', 'sender_name' => 'PIC', 'sender_phone' => '012',
         ]);
         foreach (range(1, $workers) as $i) {
-            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter_id' => Recruiter::named('Agency')->id, 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm]);
+            $batch->workers()->create(['name' => "Worker {$i}", 'passport_no' => "B{$batch->id}-{$i}", 'nationality' => 'Nepal', 'recruiter_id' => Recruiter::named('Agency')->id, 'biodata_type' => 'clab', 'is_ptm' => $i <= $ptm,
+                'plks_printed_at' => $status === 'completed' && $i > $ptm ? $batch->completed_at : null]);
         }
 
         return $batch;
@@ -86,12 +87,44 @@ class DashboardTest extends TestCase
             ->assertDontSee('store')
             ->assertSeeInOrder(['Foreign workers on record', '3', 'New workers in', '4', 'Permits renewed', '7', 'Workers transferred', '0'])
             ->assertSee('Worker movement')
-            ->assertSeeInOrder(['VDR', '1 open application, 3 workers', 'Calling Visa approved', 'Avg. time', '45 days', 'Over 90 days', '1', 'Oldest open', '100 days'])
+            ->assertSeeInOrder(['VDR', '1 open application, 3 workers', 'Visa approved', 'Avg. time', '45 days', 'Over 90 days', '1', 'Oldest open', '100 days'])
             ->assertSeeInOrder(['Permit renewal', '12 days'])
             ->assertSeeInOrder(['Local transfer', '1 open application, 2 workers'])
             ->assertSeeInOrder(['Workers by nationality', 'workers', 'Nepal', '100%'])
             ->assertSeeInOrder(['Workers by state', 'Johor'])
             ->assertSeeInOrder(['Largest contractors', 'Mega Bina Sdn. Bhd.']);
+    }
+
+    public function test_a_vdr_batchs_workers_count_on_the_day_their_plks_was_printed_while_one_is_still_to_arrive(): void
+    {
+        $this->travelTo('2026-12-29 10:00');
+        $batch = $this->vdrBatch($this->contractor(), 'handed_over', workers: 4, ptm: 1, daysAgo: 80);
+        [, $first, $second, $late] = $batch->workers()->get()->all();
+        $first->update(['plks_printed_at' => '2026-11-20']);
+        $second->update(['plks_printed_at' => '2026-12-10']);
+
+        $page = Livewire::actingAs($this->management())->test(Dashboard::class)->assertSee('1 open application, 1 worker');
+        $this->assertSame(1, $page->instance()->headline['vdr']['value']);
+        $this->assertSame(1, collect($page->instance()->movement)->firstWhere('month', '2026-11-01')['vdr']);
+
+        // The last one does not come after all, and the batch is complete: the others stay where they were counted
+        $late->update(['is_ptm' => true, 'ptm_at' => '2026-12-28']);
+        $batch->update(['status' => 'completed', 'completed_at' => '2026-12-28']);
+        $page = Livewire::test(Dashboard::class)->assertDontSee('1 open application');
+        $this->assertSame(1, $page->instance()->headline['vdr']['value']);
+        $this->assertSame(1, collect($page->instance()->movement)->firstWhere('month', '2026-11-01')['vdr']);
+    }
+
+    public function test_a_vdr_batch_is_under_the_stage_its_workers_wait_at(): void
+    {
+        // One has their PLKS, one left before theirs was issued, and the third's visa is not printed yet
+        $batch = $this->vdrBatch($this->contractor(), 'handed_over', workers: 3, ptm: 0, daysAgo: 30);
+        $batch->workers()->get()->last()->update(['entry_date' => today()->subDays(9), 'handed_over_at' => today()->subDays(8), 'no_plks_at' => today(), 'no_plks_reason' => 'Went home.']);
+        $batch->workers()->first()->update(['cv_printed_at' => today()->subDays(20), 'entry_date' => today()->subDays(9), 'handed_over_at' => today()->subDays(8), 'plks_printed_at' => today()]);
+
+        $vdr = Livewire::actingAs($this->management())->test(Dashboard::class)->instance()->pipelines['vdr'];
+        $this->assertSame([1, 1], [$vdr['open'], $vdr['open_workers']]);
+        $this->assertSame(['Submitted to FWCMS' => 1], array_filter(array_column($vdr['stages'], 'applications', 'label')));
     }
 
     public function test_period_changes_the_headline_numbers_and_compares_with_the_previous_period(): void

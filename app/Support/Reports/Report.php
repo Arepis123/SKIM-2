@@ -18,7 +18,8 @@ use Illuminate\Support\HtmlString;
  * at a time, prints it (ReportPrintController) and exports it as CSV for Excel, all from the same cells.
  *
  * A cell is text, a number or null (none), or an array: text or date, with href (a link on screen), expiry (a date
- * coloured red when past, amber within 60 days, as x-expiry-date) or color (a badge).
+ * coloured red when past, amber within 60 days, as x-expiry-date), color (a badge) or nowrap (a number to keep on one
+ * line in print, as dates are).
  */
 abstract class Report
 {
@@ -33,6 +34,7 @@ abstract class Report
         PermitPassportExpiry::class,
         VdrQuotaUsage::class,
         PlksRenewals::class,
+        DailyReceipts::class,
     ];
 
     /** In the page's address, e.g. /reports/worker-headcount. */
@@ -108,9 +110,10 @@ abstract class Report
     }
 
     /**
-     * The filters: a select (options: value => label) or a range of days (start and end), each with its default.
+     * The filters: a select (options: value => label), a select of several (none picked is all of them, as its placeholder
+     * says) or a range of days (start and end; presets: Flux's date picker's, if not the usual ones), each with its default.
      *
-     * @return array<string, array{label: string, type: 'select'|'range', options?: array<string, string>, default: mixed}>
+     * @return array<string, array{label: string, type: 'select'|'multiple'|'range', options?: array<string, string>, placeholder?: string, presets?: string, default: mixed}>
      */
     abstract public function fields(): array;
 
@@ -206,7 +209,7 @@ abstract class Report
         return $this->query()->lazy(500);
     }
 
-    /** A cell as printed: dates as "20 Dec 2026", figures with thousands separators. */
+    /** A cell as printed: dates as "20 Dec 2026", figures with thousands separators, and RM (a float) with its cents. */
     public static function printed(mixed $cell): string
     {
         $value = self::value($cell);
@@ -215,6 +218,7 @@ abstract class Report
             $value === null || $value === '' => '—',
             $value instanceof CarbonInterface => $value->format('d M Y'),
             is_int($value) => number_format($value),
+            is_float($value) => number_format($value, 2),
             default => (string) $value,
         };
     }
@@ -231,6 +235,12 @@ abstract class Report
     public static function value(mixed $cell): mixed
     {
         return is_array($cell) ? ($cell['date'] ?? $cell['text'] ?? null) : $cell;
+    }
+
+    /** Whether a cell stays on one line in print: a date, or one with nowrap. */
+    public static function isNowrap(mixed $cell): bool
+    {
+        return self::value($cell) instanceof CarbonInterface || (is_array($cell) && ($cell['nowrap'] ?? false));
     }
 
     /** An expiry date's tone: "expired" when past, "soon" within 60 days, as x-expiry-date. */
@@ -331,12 +341,13 @@ abstract class Report
         return [self::day($range['start'] ?? null), self::day($range['end'] ?? null)];
     }
 
-    /** A range of days in words: "1 Jan 2026 to 20 Dec 2026", "from 1 Jan 2026", or null for any time. */
+    /** A range of days in words: "1 Jan 2026 to 20 Dec 2026", "20 Dec 2026" for one day, "from 1 Jan 2026", or null for any time. */
     protected function daysInWords(string $field): ?string
     {
         [$from, $to] = $this->days($field);
 
         return match (true) {
+            $from && $to && $from->equalTo($to) => $from->format('d M Y'),
             $from && $to => $from->format('d M Y').' to '.$to->format('d M Y'),
             (bool) $from => 'from '.$from->format('d M Y'),
             (bool) $to => 'until '.$to->format('d M Y'),
@@ -345,8 +356,8 @@ abstract class Report
     }
 
     /**
-     * Each field's value as asked, when it is one of its options or a range of real days; otherwise its default. A
-     * range cleared on the page (null) stays cleared: any time.
+     * Each field's value as asked, when it is one of its options (or some of them) or a range of real days; otherwise its
+     * default. A range cleared on the page (null) stays cleared: any time.
      *
      * @param  array<string, mixed>  $filters
      * @return array<string, mixed>
@@ -367,6 +378,7 @@ abstract class Report
                     ],
                     default => null,
                 },
+                'multiple' => is_array($value) ? array_values(array_intersect(array_keys($field['options']), $value)) : $field['default'],
                 default => is_string($value) && array_key_exists($value, $field['options']) ? $value : $field['default'],
             };
         }

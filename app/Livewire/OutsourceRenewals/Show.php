@@ -3,6 +3,7 @@
 namespace App\Livewire\OutsourceRenewals;
 
 use App\Livewire\Concerns\AsksAboutRunaways;
+use App\Livewire\Concerns\ClosesOffRejection;
 use App\Livewire\Concerns\KeepsRenewalDocuments;
 use App\Livewire\Concerns\KeepsRenewalLog;
 use App\Livewire\Concerns\ListsOutsourceRenewalWorkers;
@@ -43,7 +44,7 @@ use Livewire\Component;
 #[Title('Outsource Renewal')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use AsksAboutRunaways, KeepsRenewalDocuments, KeepsRenewalLog, ListsOutsourceRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
+    use AsksAboutRunaways, ClosesOffRejection, KeepsRenewalDocuments, KeepsRenewalLog, ListsOutsourceRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
 
     public const TABS = ['workers', 'payments', 'documents', 'log', 'approval', 'details'];
 
@@ -189,20 +190,22 @@ class Show extends Component implements ViewOnlyInModule
         abort_unless($this->renewal->isDraft(), 400);
         $worker = $this->renewal->workers()->findOrFail($this->workerId);
         $latestPermit = Worker::latestPermitExpiry($worker->permit_expires_at);
+        $this->newPassportNo = (string) Worker::cleanPassportNo($this->newPassportNo);
 
         $this->validate([
-            'newPassportNo' => ['nullable', 'string', 'max:20', Rule::notIn([$worker->passport_no])],
+            'newPassportNo' => ['nullable', 'string', 'max:20', Rule::notIn([$worker->passport_no]), ...$worker->labourWorker ? [$worker->labourWorker->passportOfNoOneElse()] : []],
             'newPassportExpiry' => ['nullable', 'required_with:newPassportNo', 'date', 'after:today'],
             'newPermitDate' => ['required', 'date', 'before_or_equal:'.$latestPermit->toDateString(),
                 ...($worker->permit_expires_at ? ['after:'.$worker->permit_expires_at->toDateString()] : [])],
         ], [
             'newPassportNo.not_in' => 'That is the passport already on record.',
+            'newPassportNo.unique' => 'Another record in Labour has this passport no. If the one on this worker\'s record is a mistake, correct it there in Edit Worker.',
             'newPassportExpiry.required_with' => 'Pick the new passport\'s expiry date.',
             'newPermitDate.after' => 'The new permit date must be after the last one.',
             'newPermitDate.before_or_equal' => 'A work permit lasts a year: the new permit date can be at most '.$latestPermit->format('d M Y').'.',
         ], ['newPassportNo' => 'new passport no.', 'newPassportExpiry' => 'new passport expiry', 'newPermitDate' => 'new permit date']);
 
-        $newPassport = strtoupper(trim($this->newPassportNo)) ?: null;
+        $newPassport = $this->newPassportNo ?: null;
         $worker->update([
             'new_passport_no' => $newPassport,
             'new_passport_expires_at' => $newPassport ? $this->newPassportExpiry : null,
@@ -245,10 +248,13 @@ class Show extends Component implements ViewOnlyInModule
         $choosing = $worker->needsStatusChoice();
         $draft = $this->renewal->isDraft();
 
-        $this->validate([
+        $rules = [
             ...($choosing ? $this->statusRules($worker) : []),
             ...($draft ? [] : ['actionReason' => ['required', 'string', 'max:255']]),
-        ], ['actionReason.required' => 'Give the reason, for the tracking log.'], ['substatusAfter' => 'substatus', 'statusAfter' => 'status', 'actionReason' => 'reason']);
+        ];
+        if ($rules !== []) {
+            $this->validate($rules, ['actionReason.required' => 'Give the reason, for the tracking log.'], ['substatusAfter' => 'substatus', 'statusAfter' => 'status', 'actionReason' => 'reason']);
+        }
 
         $substatus = $choosing ? $this->substatusAfter : null;
         $status = $choosing ? $this->statusAfter : null;
@@ -368,7 +374,7 @@ class Show extends Component implements ViewOnlyInModule
 
         $payment->cancel(auth()->user(), $this->actionReason);
         $this->reset('paymentId');
-        $this->done('outsource-cancel-payment', "Payment request {$payment->reference_no} cancelled. Its workers can go on another request.");
+        $this->done('outsource-cancel-payment', "Payment request {$payment->reference_no} cancelled.".($this->renewal->isOpen() ? ' Its workers can go on another request.' : ''));
     }
 
     // ----- After the approval: each worker goes on alone -----
@@ -504,7 +510,7 @@ class Show extends Component implements ViewOnlyInModule
     public function startClose(): void
     {
         abort_unless($this->renewal->canClose(), 400);
-        $this->reset('actionReason');
+        $this->reset('actionReason', 'putStatusBack');
         $this->resetValidation();
         $this->actionDate = today()->toDateString();
         Flux::modal('outsource-close')->show();
@@ -518,8 +524,7 @@ class Show extends Component implements ViewOnlyInModule
             'actionDate' => $this->dateRules($this->renewal->submitted_at),
         ], [], ['actionReason' => 'reason', 'actionDate' => 'closing date']);
 
-        $this->renewal->close(auth()->user(), $this->actionReason, Carbon::parse($this->actionDate));
-        $this->done('outsource-close', "Renewal {$this->renewal->workorder_no} closed. Its workers can be in another renewal.");
+        $this->done('outsource-close', $this->closeWith($this->actionReason, Carbon::parse($this->actionDate)));
     }
 
     /** @return list<string> a date from $after up to today */

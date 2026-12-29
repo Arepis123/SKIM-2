@@ -4,6 +4,7 @@ namespace App\Livewire\Renewals;
 
 use App\Livewire\Concerns\AsksAboutRunaways;
 use App\Livewire\Concerns\ChangesPaymentAdvices;
+use App\Livewire\Concerns\ClosesOffRejection;
 use App\Livewire\Concerns\KeepsRenewalDocuments;
 use App\Livewire\Concerns\KeepsRenewalLog;
 use App\Livewire\Concerns\ListsPermitRenewalWorkers;
@@ -17,6 +18,7 @@ use App\Models\PermitRenewalWorker;
 use App\Models\Worker;
 use Carbon\CarbonInterface;
 use Flux\Flux;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
@@ -40,7 +42,7 @@ use Livewire\Component;
 #[Title('PLKS Renewal')]
 class Show extends Component implements ViewOnlyInModule
 {
-    use AsksAboutRunaways, ChangesPaymentAdvices, KeepsRenewalDocuments, KeepsRenewalLog, ListsPermitRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
+    use AsksAboutRunaways, ChangesPaymentAdvices, ClosesOffRejection, KeepsRenewalDocuments, KeepsRenewalLog, ListsPermitRenewalWorkers, MarksDone, ProcessesRenewals, TagsTheRecord;
 
     public const TABS = ['details', 'workers', 'log', 'approval', 'documents'];
 
@@ -100,8 +102,11 @@ class Show extends Component implements ViewOnlyInModule
     /** @var array<int, string> submitting to JIM: renewal worker ID => 'submit', or a PermitRenewal::HOLD_REASONS key */
     public array $jimChoices = [];
 
-    /** A PermitRenewal::TOLD_VIA key. */
-    public string $toldVia = 'email';
+    /** A PermitRenewal::TOLD_VIA key: skim opens the email's page (writeEmail()), the others are recorded here. */
+    public string $toldVia = 'skim';
+
+    /** The email sent from SKIM being read. */
+    public ?int $emailId = null;
 
     /** A PermitRenewal::HANDOVER_TYPES key. */
     public string $handoverType = 'counter';
@@ -113,7 +118,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyActions(): array
     {
-        return ['downloadDocument', 'sortWorkers', 'exportWorkers'];
+        return ['downloadDocument', 'sortWorkers', 'exportWorkers', 'openEmail'];
     }
 
     public function viewOnlyProperties(): array
@@ -170,6 +175,8 @@ class Show extends Component implements ViewOnlyInModule
     public function useAdvice(int $id): void
     {
         $this->useAdviceFor($this->renewal, $id);
+        $this->receiptNo = (string) $this->renewal->receipt_no;
+        $this->fees = $this->renewal->fees ?? [];
     }
 
     // ----- Draft: workorder type, documents and payment -----
@@ -255,21 +262,23 @@ class Show extends Component implements ViewOnlyInModule
         abort_unless($this->renewal->isDraft(), 400);
         $worker = $this->renewal->workers()->findOrFail($this->workerId);
         $latestPermit = Worker::latestPermitExpiry(strtotime($this->lastPermitDate) ? Carbon::parse($this->lastPermitDate) : null);
+        $this->newPassportNo = (string) Worker::cleanPassportNo($this->newPassportNo);
 
         $this->validate([
-            'newPassportNo' => ['nullable', 'string', 'max:20', Rule::notIn([$worker->passport_no])],
+            'newPassportNo' => ['nullable', 'string', 'max:20', Rule::notIn([$worker->passport_no]), ...$worker->labourWorker ? [$worker->labourWorker->passportOfNoOneElse()] : []],
             'newPassportExpiry' => ['nullable', 'required_with:newPassportNo', 'date', 'after:today'],
             'lastPermitDate' => ['required', 'date'],
             'newPermitDate' => ['required', 'date', 'after:lastPermitDate', 'before_or_equal:'.$latestPermit->toDateString()],
         ], [
             'newPassportNo.not_in' => 'That is the passport already on record.',
+            'newPassportNo.unique' => 'Another record in Labour has this passport no. If the one on this worker\'s record is a mistake, correct it there in Edit Worker.',
             'newPassportExpiry.required_with' => 'Pick the new passport\'s expiry date.',
             'lastPermitDate.required' => 'Key in the last permit date from the passport.',
             'newPermitDate.after' => 'The new permit date must be after the last one.',
             'newPermitDate.before_or_equal' => 'A work permit lasts a year: the new permit date can be at most '.$latestPermit->format('d M Y').'.',
         ], ['newPassportNo' => 'new passport no.', 'newPassportExpiry' => 'new passport expiry', 'lastPermitDate' => 'last permit date', 'newPermitDate' => 'new permit date']);
 
-        $newPassport = strtoupper(trim($this->newPassportNo)) ?: null;
+        $newPassport = $this->newPassportNo ?: null;
         $worker->update([
             'new_passport_no' => $newPassport,
             'new_passport_expires_at' => $newPassport ? $this->newPassportExpiry : null,
@@ -418,12 +427,33 @@ class Show extends Component implements ViewOnlyInModule
         $this->done('renewal-eclab-upload', 'ePass and temporary pass uploaded to e-CLAB for '.$this->workerCount($workers).'.'.$this->runawayNote($answers, asking: true).$this->completedNote());
     }
 
-    /** At the counter: the contractor is told the ePass is ready, and those workers' passports are ready to collect. */
+    /** SKIM's email to the contractor about the workers ticked, on its own page (NotifyEmail): sending it records them as told. */
+    public function writeEmail(): void
+    {
+        abort_if($this->renewal->isFromEclab(), 400);
+        $this->actionDate = today()->toDateString();
+        $workers = $this->validateProgress('tp_received', 'date');
+        $all = $workers->count() === $this->workersAt('tp_received')->count();
+
+        $this->redirectRoute('renewals.notify-email', ['renewal' => $this->renewal] + ($all ? [] : ['workers' => $workers->pluck('id')->implode(',')]), navigate: true);
+    }
+
+    /** An email sent from SKIM, as sent. */
+    public function openEmail(int $id): void
+    {
+        $this->emailId = $this->renewal->emails()->findOrFail($id)->id;
+        Flux::modal('renewal-email')->show();
+    }
+
+    /**
+     * At the counter: the contractor was told the ePass is ready, by phone or by an email sent outside SKIM, and those
+     * workers' passports are ready to collect.
+     */
     public function tellContractor(): void
     {
         abort_if($this->renewal->isFromEclab(), 400);
         $workers = $this->validateProgress('tp_received', 'date told', [
-            'toldVia' => ['required', Rule::in(array_keys(PermitRenewal::TOLD_VIA))],
+            'toldVia' => ['required', Rule::in(array_keys(Arr::except(PermitRenewal::TOLD_VIA, 'skim')))],
             ...$this->runawayRules(),
         ], ['toldVia' => 'how they were notified', 'runawayAnswers.*' => 'answer']);
         $answers = $this->runawayAnswersGiven();
@@ -504,7 +534,7 @@ class Show extends Component implements ViewOnlyInModule
     public function startClose(): void
     {
         abort_unless($this->renewal->canClose(), 400);
-        $this->reset('actionReason');
+        $this->reset('actionReason', 'putStatusBack');
         $this->resetValidation();
         $this->actionDate = today()->toDateString();
         Flux::modal('renewal-close')->show();
@@ -518,8 +548,7 @@ class Show extends Component implements ViewOnlyInModule
             'actionDate' => $this->dateRules($this->renewal->submitted_at),
         ], [], ['actionReason' => 'reason', 'actionDate' => 'closing date']);
 
-        $this->renewal->close(auth()->user(), $this->actionReason, Carbon::parse($this->actionDate));
-        $this->done('renewal-close', "Renewal {$this->renewal->workorder_no} closed. Its workers can be in another renewal.");
+        $this->done('renewal-close', $this->closeWith($this->actionReason, Carbon::parse($this->actionDate)));
     }
 
     /** @return list<string> a date from $after up to today */

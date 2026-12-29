@@ -18,9 +18,10 @@ use Livewire\WithPagination;
 
 /**
  * Labour > Leave application: workers applying for leave to return to their home country.
- * Staff record the application on its own page (LeaveApplicationForm) and it goes to Management, who approve or
- * reject it from their approval list (confirmed by CLAB, 7 Dec 2026). Once approved, staff print CLAB's letter for
- * Immigration. Any staff user may edit a pending application, mark a worker returned or cancel.
+ * Staff record the application on its own page (LeaveApplicationForm) and it goes for approval, decided in Notifications
+ * step by step (Configuration > Approval Steps). Once approved, staff print CLAB's letter for Immigration. Whoever sent
+ * it may take it back while it waits; a draft (taken back, or returned for correction) is edited and sent again by anyone
+ * who may change Labour, who also mark a worker returned or cancel an application.
  */
 #[Layout('layouts.app')]
 #[Title('Leave Applications')]
@@ -56,7 +57,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
     #[Url(except: 'desc')]
     public string $sortDirection = 'desc';
 
-    /** Application open in the "View" flyout, or being approved / rejected / returned / cancelled. */
+    /** Application open in the "View" flyout, or being taken back / returned / cancelled. */
     public ?int $viewingId = null;
 
     public ?int $actingId = null;
@@ -165,7 +166,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
             ->select('leave_applications.*')
             ->join('workers', 'workers.id', '=', 'leave_applications.worker_id')
             ->join('contractors', 'contractors.id', '=', 'leave_applications.contractor_id')
-            ->with('worker', 'contractor', 'approvalRequest.steps') // whether a pending one can still be edited
+            ->with(['worker', 'contractor', 'approvalRequest' => ['steps', 'subject']]) // whether it can be taken back
             ->when(trim($this->search) !== '', fn ($q) => $q->where(fn ($q) => $q
                 ->where('leave_applications.reference_no', 'like', $term)
                 ->orWhere('workers.name', 'like', $term)
@@ -175,7 +176,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
                 ->orWhere('contractors.clab_id', 'like', $term)))
             ->when(array_key_exists($this->status, LeaveApplication::STATUSES), fn ($q) => $q->showingStatus($this->status))
             ->when($this->reason !== '', fn ($q) => $q->where('leave_applications.reason', $this->reason))
-            ->when($this->upcoming, fn ($q) => $q->whereIn('leave_applications.status', ['pending', 'approved'])
+            ->when($this->upcoming, fn ($q) => $q->whereIn('leave_applications.status', LeaveApplication::HOLDING)
                 ->whereBetween('leave_applications.leave_from', [today(), today()->addDays(14)]))
             ->orderBy($column, $direction)
             ->orderByDesc('leave_applications.id')
@@ -204,7 +205,7 @@ class LeaveApplications extends Component implements ViewOnlyInModule
     #[Computed]
     public function viewing(): ?LeaveApplication
     {
-        return $this->viewingId ? LeaveApplication::with('worker', 'contractor', 'approvalRequest.requester')->find($this->viewingId) : null;
+        return $this->viewingId ? LeaveApplication::with(['worker', 'contractor', 'approvalRequest' => ApprovalRequest::WITH_APPROVERS, 'approvalRequests' => ['requester', ...ApprovalRequest::WITH_APPROVERS]])->find($this->viewingId) : null;
     }
 
     #[Computed]
@@ -219,16 +220,29 @@ class LeaveApplications extends Component implements ViewOnlyInModule
         Flux::modal('leave-details')->show();
     }
 
-    /** Open the return / cancel modal for an application. Approving and rejecting are for Management. */
+    /** Open the take back / return / cancel modal for an application. It is approved or rejected in Notifications. */
     public function act(int $id, string $action): void
     {
-        abort_unless(in_array($action, ['return', 'cancel'], true), 404);
+        abort_unless(in_array($action, ['take-back', 'return', 'cancel'], true), 404);
+        $application = LeaveApplication::findOrFail($id);
+        abort_if($action === 'take-back' && ! $application->approvalRequest?->canBeTakenBackBy(auth()->user()), 403);
 
-        $this->actingId = LeaveApplication::findOrFail($id)->id;
+        $this->actingId = $application->id;
         $this->reset('decisionNote');
         $this->returnedOn = today()->toDateString();
         $this->resetValidation();
         Flux::modal('leave-'.$action)->show();
+    }
+
+    /** Whoever sent it (or a Super Admin) takes it back before it is decided: a draft, to change and send again. */
+    public function takeBack(): void
+    {
+        $application = $this->acting;
+        abort_unless($application?->approvalRequest !== null, 403);
+
+        ($problem = $application->approvalRequest->takeBack(auth()->user())) === null
+            ? $this->closeAction('take-back', "Leave {$application->reference_no} taken back. It is a draft now: edit it, then send it for approval again.")
+            : $this->closeAction('take-back', $problem, 'warning');
     }
 
     public function markReturned(): void
@@ -238,8 +252,8 @@ class LeaveApplications extends Component implements ViewOnlyInModule
         $this->validate(['returnedOn' => ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$application->leave_from->toDateString()]], [], ['returnedOn' => 'return date']);
 
         $application->update(['returned_at' => $this->returnedOn]);
-        $application->markBack(auth()->user()->name);
-        $this->closeAction('return', "{$application->worker->name} is back from leave.");
+        $now = $application->markBack(auth()->user()->name);
+        $this->closeAction('return', "{$application->worker->name} is back from leave".($now ? " as a new worker, now {$now}, so their old record stays inactive." : '.'));
     }
 
     public function cancel(): void
@@ -267,11 +281,11 @@ class LeaveApplications extends Component implements ViewOnlyInModule
         $this->closeAction('cancel', "Leave {$application->reference_no} cancelled.");
     }
 
-    private function closeAction(string $action, string $message): void
+    private function closeAction(string $action, string $message, string $variant = 'success'): void
     {
         Flux::modal('leave-'.$action)->close();
-        Flux::toast(variant: 'success', text: $message);
+        Flux::toast(variant: $variant, text: $message);
         $this->reset('actingId', 'decisionNote');
-        unset($this->statusCounts);
+        unset($this->statusCounts, $this->applications, $this->viewing);
     }
 }

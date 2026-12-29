@@ -155,8 +155,14 @@
                         @foreach ($definition->fields() as $key => $field)
                             <div @class(['report-filter-range' => $field['type'] === 'range']) wire:key="filter-{{ $report }}-{{ $key }}">
                                 @if ($field['type'] === 'range')
-                                    <flux:date-picker wire:model.live="filters.{{ $key }}" mode="range" size="sm" with-presets presets="thisMonth lastMonth last30Days yearToDate allTime"
+                                    <flux:date-picker wire:model.live="filters.{{ $key }}" mode="range" size="sm" :presets="$field['presets'] ?? 'thisMonth lastMonth last30Days yearToDate allTime'" with-presets
                                         :label="$field['label']" placeholder="Any time" clearable :max="today()->toDateString()" />
+                                @elseif ($field['type'] === 'multiple')
+                                    <flux:select wire:model.live="filters.{{ $key }}" variant="listbox" multiple searchable clearable size="sm" :label="$field['label']" :placeholder="$field['placeholder']">
+                                        @foreach ($field['options'] as $value => $label)
+                                            <flux:select.option :value="(string) $value" wire:key="filter-{{ $key }}-{{ $value }}">{{ $label }}</flux:select.option>
+                                        @endforeach
+                                    </flux:select>
                                 @else
                                     <flux:select wire:model.live="filters.{{ $key }}" variant="listbox" size="sm" :label="$field['label']">
                                         @foreach ($field['options'] as $value => $label)

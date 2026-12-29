@@ -36,7 +36,7 @@ class Show extends Component implements ViewOnlyInModule
     #[Url(except: 'overview')]
     public string $tab = 'overview';
 
-    /** Special pass application shown in the "View" flyout. */
+    /** Special pass application shown in the "View" flyout, or being taken back. */
     public ?int $viewingApplication = null;
 
     /** "Upload document" modal fields. */
@@ -123,10 +123,35 @@ class Show extends Component implements ViewOnlyInModule
         });
     }
 
+    /** Ask before taking back a special pass application that waits for approval. */
+    public function startTakeBack(int $id): void
+    {
+        $application = $this->contractor->specialPassApplications()->findOrFail($id);
+        abort_unless((bool) $application->approvalRequest?->canBeTakenBackBy(auth()->user()), 403);
+
+        $this->viewingApplication = $application->id;
+        Flux::modal('special-pass-take-back')->show();
+    }
+
+    /** Whoever sent it (or a Super Admin) takes it back before it is decided: a draft, to change and send again. */
+    public function takeBack(): void
+    {
+        $application = $this->specialPassApplication();
+        abort_unless($application?->approvalRequest !== null, 403);
+        $problem = $application->approvalRequest->takeBack(auth()->user());
+
+        Flux::modal('special-pass-take-back')->close();
+        $problem === null
+            ? Flux::toast(variant: 'success', text: "Special pass application {$application->reference_no} taken back. It is a draft now: edit it, then send it for approval again.")
+            : Flux::toast(variant: 'warning', text: $problem);
+    }
+
     public function specialPassApplication(): ?SpecialPassApplication
     {
         return $this->viewingApplication
-            ? $this->contractor->specialPassApplications()->with('passes.application', 'passes.renewalWorkers.renewal', 'approvalRequest')->find($this->viewingApplication)
+            ? $this->contractor->specialPassApplications()
+                ->with(['passes.application', 'passes.renewalWorkers.renewal', 'approvalRequest' => ApprovalRequest::WITH_APPROVERS, 'approvalRequests' => ['requester', ...ApprovalRequest::WITH_APPROVERS]])
+                ->find($this->viewingApplication)
             : null;
     }
 

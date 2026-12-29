@@ -32,7 +32,8 @@ document.addEventListener('alpine:init', () => {
             this.$wire.$watch('templateBody', () => this.$nextTick(() => this.paint()));
 
             this.place();
-            this.paint();
+            // The message is filled in after this
+            this.$nextTick(() => this.paint());
         },
 
         destroy() {

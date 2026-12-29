@@ -7,7 +7,7 @@
             <flux:heading size="lg">Recruiters</flux:heading>
             <flux:text>
                 The recruitment agencies on workers and VDR biodata. Records link to a recruiter, so a corrected name shows on them all.
-                Once records have a recruiter, it can't be deleted, only hidden from a worker's details; those records keep it.
+                Once records have a recruiter, it can't be deleted, only hidden from a worker's or a VDR candidate's details; those records keep it.
             </flux:text>
         </div>
 

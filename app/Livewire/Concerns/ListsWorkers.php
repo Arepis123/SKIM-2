@@ -108,6 +108,7 @@ trait ListsWorkers
 
         return response()->streamDownload(function () use ($workers) {
             $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, ['Passport no.', 'Permit no.', 'Worker', 'Nationality', 'Date entry', 'Permit expires', 'Passport expiry', 'Status', 'Substatus', 'Type', 'Year in Malaysia']);
 
             foreach ($workers as $w) {

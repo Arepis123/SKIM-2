@@ -12,7 +12,7 @@ use ZipArchive;
  */
 class SpreadsheetReader
 {
-    /** @return list<list<string>> */
+    /** @return array<int, list<string>> each row by its place in the file, from 0: Excel leaves empty ones out */
     public static function rows(string $path, string $extension): array
     {
         return match (strtolower($extension)) {
@@ -25,19 +25,28 @@ class SpreadsheetReader
     private static function csv(string $path): array
     {
         $rows = [];
-        $handle = fopen($path, 'r');
+        $handle = fopen('php://temp', 'r+');
+        fwrite($handle, self::utf8((string) file_get_contents($path)));
+        rewind($handle);
 
         while (($row = fgetcsv($handle, escape: '')) !== false) {
             $rows[] = array_map(fn ($v) => trim((string) $v), $row);
         }
         fclose($handle);
 
-        // Excel's "CSV UTF-8" starts with a byte-order mark.
-        if (isset($rows[0][0])) {
-            $rows[0][0] = preg_replace('/^\x{FEFF}/u', '', $rows[0][0]);
-        }
-
         return $rows;
+    }
+
+    /** $text as UTF-8, without a byte-order mark. Excel's plain "CSV" is in Windows-1252, its "CSV UTF-8" starts with a mark. */
+    private static function utf8(string $text): string
+    {
+        return match (true) {
+            str_starts_with($text, "\xEF\xBB\xBF") => substr($text, 3),
+            str_starts_with($text, "\xFF\xFE") => mb_convert_encoding(substr($text, 2), 'UTF-8', 'UTF-16LE'),
+            str_starts_with($text, "\xFE\xFF") => mb_convert_encoding(substr($text, 2), 'UTF-8', 'UTF-16BE'),
+            mb_check_encoding($text, 'UTF-8') => $text,
+            default => mb_convert_encoding($text, 'UTF-8', 'Windows-1252'),
+        };
     }
 
     private static function xlsx(string $path): array
@@ -74,11 +83,12 @@ class SpreadsheetReader
                 $cells[$index] = trim($value);
             }
 
-            $row = [];
+            $values = [];
             for ($i = 0, $max = $cells ? max(array_keys($cells)) : -1; $i <= $max; $i++) {
-                $row[] = $cells[$i] ?? '';
+                $values[] = $cells[$i] ?? '';
             }
-            $rows[] = $row;
+            $place = (int) $row['r'];
+            $place ? $rows[$place - 1] = $values : $rows[] = $values;
         }
 
         return $rows;

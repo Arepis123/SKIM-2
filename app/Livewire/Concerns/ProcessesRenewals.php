@@ -6,6 +6,7 @@ use App\Models\ApprovalFlow;
 use App\Models\ApprovalFlowStep;
 use App\Models\ApprovalRequest;
 use App\Support\StatusLists;
+use Carbon\CarbonInterface;
 use Flux\Flux;
 use Illuminate\Support\Collection;
 use Livewire\Attributes\Computed;
@@ -17,6 +18,9 @@ use Livewire\Attributes\Computed;
  */
 trait ProcessesRenewals
 {
+    /** Closing it: each worker still Renewal In-Progress has the status from before the renewal again, if ticked. */
+    public bool $putStatusBack = false;
+
     /** @return Collection<int, string> those who can tick Processed on it, by name (StatusLists) */
     #[Computed]
     public function processors(): Collection
@@ -60,6 +64,15 @@ trait ProcessesRenewals
         abort_unless($request !== null, 403);
         $why = $request->takeBack(auth()->user());
         $this->processAnswered('renewal-take-back', $why ?? "Renewal {$this->renewal->workorder_no} taken back. Put it right, then mark it as processed again.", $why === null);
+    }
+
+    /** Closed for $reason on $on: its workers can be in another renewal, their status put back if ticked. @return string what was done */
+    private function closeWith(string $reason, CarbonInterface $on): string
+    {
+        $putBack = $this->renewal->close(auth()->user(), $reason, $on, $this->putStatusBack);
+
+        return "Renewal {$this->renewal->workorder_no} closed. Its workers can be in another renewal."
+            .($putBack ? " Status put back for {$putBack} ".str('worker')->plural($putBack).'.' : '');
     }
 
     /** Load each round it was sent for approval in, with its steps and their approvers, and the latest as its approvalRequest. */

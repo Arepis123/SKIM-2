@@ -85,7 +85,8 @@ class GlobalSearch extends Component
 
     /**
      * Workers by passport no. (theirs now, the old one or any past passport: Worker::pastPassports), permit no. or name.
-     * An exact passport or permit no. first, then an old or past passport no.
+     * An exact passport or permit no. first, then an old or past passport no. Someone who came back has an old record
+     * too (Worker::cameBackAs()): the one they have now comes first, also by a passport no. it no longer has.
      */
     private function labours(string $q): ?array
     {
@@ -96,8 +97,8 @@ class GlobalSearch extends Component
             ->orWhere('permit_no', 'like', $q.'%')->orWhere('name', 'like', '%'.$q.'%'));
 
         $workers = (clone $query)->with(['contractor:id,name', 'pastPassports' => fn ($past) => $past->where('passport_no', $Q)])
-            ->orderByRaw('case when passport_no = ? or permit_no = ? then 0 when old_passport_no = ? or id in (select worker_id from worker_past_passports where passport_no = ?) then 1 when passport_no like ? then 2 else 3 end', [$Q, $Q, $Q, $Q, $Q.'%'])
-            ->orderBy('name')->limit(self::PER_GROUP)->get();
+            ->orderByRaw('case when came_back_as_id is null and (passport_no = ? or permit_no = ?) then 0 when passport_no = ? or permit_no = ? or old_passport_no = ? or id in (select worker_id from worker_past_passports where passport_no = ?) then 1 when passport_no like ? then 2 else 3 end', [...array_fill(0, 6, $Q), $Q.'%'])
+            ->orderByRaw('came_back_as_id is not null')->orderBy('name')->limit(self::PER_GROUP)->get();
 
         return $this->group('labours', 'Labours', $workers->map(fn (Worker $w) => $this->workerItem($w, $Q))->all(), $query->count(),
             route('labour.workers', ['search' => $q]));
@@ -336,6 +337,7 @@ class GlobalSearch extends Component
             $this->opens('local-transfer') ? ['key' => 'local-transfers', 'icon' => 'handshake', 'title' => 'All Local Transfers', 'meta' => 'Local Transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.index')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'VDR', 'words' => 'statistics summary new workers', 'url' => route('vdr.dashboard')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-workorders', 'icon' => 'id-card-lanyard', 'title' => 'All VDRs', 'meta' => 'VDR', 'words' => 'workorders new workers visa batch pekerja baru', 'url' => route('vdr.workorders.index')] : null,
+            $this->opens('vdr') ? ['key' => 'vdr-candidates', 'icon' => 'users', 'title' => 'Candidates', 'meta' => 'VDR', 'words' => 'biodata new workers recruitment calon pekerja baru', 'url' => route('vdr.candidates.index')] : null,
             $this->opens('vdr') ? ['key' => 'vdr-quotas', 'icon' => 'ticket', 'title' => 'Quota', 'meta' => 'VDR', 'words' => 'kuota kdn 446 clab client approval balance', 'url' => route('vdr.quotas.index')] : null,
             $this->opens('finance') ? ['key' => 'finance-dashboard', 'icon' => 'layout-dashboard', 'title' => 'Dashboard', 'meta' => 'Finance', 'words' => 'statistics summary payments received', 'url' => route('finance.dashboard')] : null,
             $this->opens('finance') ? ['key' => 'payment-advices', 'icon' => 'send', 'title' => 'Payment Advices', 'meta' => 'Finance', 'words' => 'quotation fees to pay awaiting bayaran', 'url' => route('finance.advices.index')] : null,

@@ -12,6 +12,7 @@
         $to = $transfer->toContractor;
         $requester = $transfer->requested_by_name ?? $transfer->requestedBy?->name ?? $request?->requesterName();
         $canMarkDone = $transfer->canMarkDone(auth()->user());
+        $letters = collect(\App\Models\LocalTransfer::LETTERS)->filter(fn ($letter, $key) => $transfer->hasLetter($key));
         // View only in Local Transfer (Super Admin > Users): no editing, cancelling, contract or handover
         $editsTransfers = auth()->user()->can('edit-module', 'local-transfer');
         $canTakeBack = $editsTransfers && $request?->canBeTakenBackBy(auth()->user());
@@ -53,8 +54,18 @@
             @if ($editsTransfers && $transfer->isDraft())
                 <flux:button variant="primary" :href="route('local-transfers.edit', $transfer)" wire:navigate>Edit</flux:button>
             @endif
-            @if ($transfer->hasContract())
-                <flux:button :href="route('local-transfers.contract', $transfer)" target="_blank">Print contract</flux:button>
+            @if ($transfer->hasContract() || $letters->isNotEmpty())
+                <flux:dropdown position="bottom" align="end">
+                    <flux:button icon:trailing="chevron-down">Print</flux:button>
+                    <flux:menu>
+                        @if ($transfer->hasContract())
+                            <flux:menu.item icon="file-text" :href="route('local-transfers.contract', $transfer)" target="_blank">Outsource contract</flux:menu.item>
+                        @endif
+                        @foreach ($letters as $key => $letter)
+                            <flux:menu.item :icon="$letter['icon']" :href="route('local-transfers.letter', [$transfer, $key])" target="_blank">{{ $letter['label'] }}</flux:menu.item>
+                        @endforeach
+                    </flux:menu>
+                </flux:dropdown>
             @endif
             @if ($needsContract)
                 <flux:button variant="primary" wire:click="startContract">Generate Contract</flux:button>
@@ -372,17 +383,10 @@
     {{-- Whoever sent it takes it back, to change it --}}
     <flux:modal name="transfer-take-back" class="save-view-modal">
         @if ($canTakeBack)
-            @php $doneSteps = $request->steps->filter->isDecided()->pluck('name'); @endphp
             <form wire:submit="takeBack" class="modal-form">
-                <div>
-                    <flux:heading size="lg">Take back transfer {{ $transfer->reference_no }}?</flux:heading>
-                    <flux:text class="card-header-text">
-                        It becomes a draft, so you can edit it and send it for approval again. No one else can put its workers in another transfer meanwhile.
-                        @if ($doneSteps->isNotEmpty())
-                            It then starts again from the first step, so {{ $doneSteps->join(', ', ' and ') }} {{ $doneSteps->count() === 1 ? 'is' : 'are' }} done again.
-                        @endif
-                    </flux:text>
-                </div>
+                <x-take-back-text :request="$request" :what="'transfer '.$transfer->reference_no">
+                    It becomes a draft, so you can edit it and send it for approval again. No one else can put its workers in another transfer meanwhile.
+                </x-take-back-text>
 
                 <div class="modal-actions">
                     <flux:modal.close>

@@ -121,6 +121,7 @@ class ActivityLog extends Model
         PermitRenewal::class => 'renewal',
         PermitRenewalWorker::class => 'renewal',
         PermitRenewalLog::class => 'renewal',
+        PermitRenewalEmail::class => 'renewal',
         OutsourceRenewal::class => 'renewal',
         OutsourceRenewalWorker::class => 'renewal',
         OutsourceRenewalLog::class => 'renewal',
@@ -216,12 +217,16 @@ class ActivityLog extends Model
      * position, sent_by_id and hou_user_id are of entries until 24 Dec 2026.
      */
     private const FIELD_LABELS = [
+        'payer_tin' => 'TIN number',
+        'payer_roc' => 'ROC number',
         'rank' => 'Position', 'position' => 'Approval step (retired)', 'user_id' => 'User', 'sent_by_id' => 'Sent by', 'requested_by_id' => 'Requested by', 'hou_user_id' => 'HOU user',
         'done_user_id' => 'Done by user', 'requested_user_id' => 'Requested by user', 'uploaded_by_id' => 'Uploaded by user',
-        'decided_by_id' => 'Decided by', 'on_behalf_of_id' => 'On behalf of', 'by_name' => 'By',
+        'decided_by_id' => 'Decided by', 'on_behalf_of_id' => 'On behalf of', 'by_name' => 'By', 'can_reject' => 'Approvers may reject',
         'requested_by_name' => 'Requested by', 'decided_by_name' => 'Decided by', 'approver_id' => 'Approver',
         'retired_at' => 'Removed on', 'retired_by_id' => 'Removed by', 'on_behalf_of_name' => 'On behalf of', 'capacity' => 'Decided as',
         'approver_name' => 'Approver', 'stand_in_name' => 'Stand-in', 'starts_on' => 'From', 'ends_on' => 'To', 'set_by_name' => 'Set by', 'ended_by_name' => 'Ended by',
+        'cv_printed_at' => 'CV printed', 'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'plks_printed_at' => 'PLKS printed',
+        'is_ptm' => 'PTM', 'ptm_at' => 'PTM on', 'no_plks_at' => 'No PLKS since', 'no_plks_reason' => 'No PLKS reason',
     ];
 
     /** Seeding and the legacy import write thousands of records: not a person's doing (withoutRecording). */

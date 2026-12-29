@@ -82,6 +82,13 @@ class LocalTransfer extends Model
     /** Transferred, rejected or cancelled: the end of it, which ticks it as done (CanBeMarkedDone). */
     public const ENDED_STAGES = ['completed', 'rejected', 'cancelled'];
 
+    /** The printable letters to the receiving contractor (letters/transfer-*), by key. See hasLetter(). */
+    public const LETTERS = [
+        'handover' => ['label' => 'Handover Letter', 'icon' => 'handshake'],
+        'pengesahan' => ['label' => 'Confirmation Letter', 'icon' => 'badge-check'],
+        'reminder' => ['label' => 'Reminder Notice', 'icon' => 'triangle-exclamation-point'],
+    ];
+
     /** Marked as done for audit, or undone by a Super Admin (CanBeMarkedDone): in the transfer's tracking log. */
     private const DONE_EVENTS = [
         'done' => ['label' => 'Marked as done', 'icon' => 'lock', 'color' => 'green', 'step' => 6],
@@ -213,11 +220,6 @@ class LocalTransfer extends Model
     }
 
     /** Returned for correction, or taken back, it is a draft: its reference, workers and history stay, and its workers are still held. */
-    public function hasDraft(): bool
-    {
-        return true;
-    }
-
     public function backToDraft(): void
     {
         $this->update(['status' => 'draft']);
@@ -413,6 +415,29 @@ class LocalTransfer extends Model
         return null;
     }
 
+    /**
+     * Whether it has got far enough for a letter (LETTERS). The Handover Letter asks the contractor to collect the
+     * passports, so it is ready once the transfer is approved; the others say the workers have moved. A return to CLAB
+     * has none: CLAB would be writing to itself.
+     */
+    public function hasLetter(string $letter): bool
+    {
+        return ! $this->isReturn() && match ($letter) {
+            'handover' => in_array($this->status, ['approved', 'completed'], true),
+            'pengesahan', 'reminder' => $this->status === 'completed',
+            default => false,
+        };
+    }
+
+    /**
+     * The number in its letters' references, as legacy's: the digits of $contractor's CLAB ID ("005539"), or of the
+     * receiving contractor's when $contractor is CLAB itself, whose own is all zeros.
+     */
+    public function letterNumber(Contractor $contractor): string
+    {
+        return str($contractor->isClab() ? $this->toContractor->clab_id : $contractor->clab_id)->after('CLAB')->toString();
+    }
+
     /** What changed about $worker since they were put in the transfer, so they can't go in it ("no longer active"), or null. */
     public function workerChange(Worker $worker): ?string
     {
@@ -517,7 +542,9 @@ class LocalTransfer extends Model
     }
 
     /**
-     * Outsourced workers still on this contract: handed over, and still active with the receiving contractor.
+     * Outsourced workers still on this contract: handed over, still active with the receiving contractor, not moved there
+     * again since, and on no later contract, as an outsource renewal gives them. One already ended when this contract
+     * began is not later: made ahead by a renewal, before the worker moved here.
      *
      * @return Collection<int, Worker>
      */
@@ -527,7 +554,10 @@ class LocalTransfer extends Model
             return new Collection;
         }
 
-        return $this->workers->filter(fn (Worker $worker) => $worker->contractor_id === $this->to_contractor_id && $worker->status === 'active')->values();
+        return $this->workers->filter(fn (Worker $worker) => $worker->contractor_id === $this->to_contractor_id && $worker->status === 'active'
+            && ! $worker->currentEmployment?->started_at->gt($this->contract_starts_at)
+            && ! $worker->contracts->contains(fn (WorkerContract $contract) => $this->contract_starts_at?->lt($contract->starts_at)
+                && ($contract->ended_at === null || $contract->ended_at->gt($this->contract_starts_at))))->values();
     }
 
     /** When the workers must be back with CLAB, while any of them is still on the contract. */
@@ -546,13 +576,16 @@ class LocalTransfer extends Model
         };
     }
 
-    /** Outsource transfers whose workers are due back with CLAB within 60 days, or overdue, and still placed. */
+    /** Outsource transfers with workers due back with CLAB within 60 days, or overdue, and still on its contract (workersOnContract()). */
     public function scopeDueBackToClab(Builder $query): Builder
     {
         return $query->where('local_transfers.worker_type', 'outsource')
             ->where('local_transfers.status', 'completed')
             ->whereDate('local_transfers.contract_ends_at', '<=', today()->addDays(60))
-            ->whereHas('workers', fn ($q) => $q->whereColumn('workers.contractor_id', 'local_transfers.to_contractor_id')->where('workers.status', 'active'));
+            ->whereHas('workers', fn ($q) => $q->whereColumn('workers.contractor_id', 'local_transfers.to_contractor_id')->where('workers.status', 'active')
+                ->whereDoesntHave('currentEmployment', fn ($moved) => $moved->whereColumn('worker_employments.started_at', '>', 'local_transfers.contract_starts_at'))
+                ->whereDoesntHave('contracts', fn ($later) => $later->whereColumn('worker_contracts.starts_at', '>', 'local_transfers.contract_starts_at')
+                    ->where(fn ($q) => $q->whereNull('worker_contracts.ended_at')->orWhereColumn('worker_contracts.ended_at', '>', 'local_transfers.contract_starts_at'))));
     }
 
     /**

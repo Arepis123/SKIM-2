@@ -19,7 +19,7 @@ trait ListsPermitRenewalWorkers
     use ListsRecordWorkers;
 
     /**
-     * Each worker's Special Pass, by renewal worker ID: the one pending or in force (linked, or found on the worker's
+     * Each worker's Special Pass, by renewal worker ID: the open one (linked, or found on the worker's
      * record), or else the one linked, whatever became of it.
      *
      * @return Collection<int, SpecialPass>

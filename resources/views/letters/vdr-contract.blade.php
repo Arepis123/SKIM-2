@@ -1,13 +1,14 @@
-{{-- Outsource contract: CLAB places an outsource batch's workers who arrived with the contractor, usually for a year. Placeholder wording. --}}
+{{-- Outsource contract: CLAB places an outsource batch's workers who arrived with the contractor, usually for a year. One for each period, planned or final ($workers). Placeholder wording. --}}
 @extends('letters.vdr-layout')
 
 @php
     $contractor = $batch->workorder->contractor;
-    $placed = $batch->workers->where('is_ptm', false);
-    $planned = ! $batch->handed_over_at;
+    $first = $workers->first();
+    $endsAt = $first->contractEndsAt();
 @endphp
 
-@section('date', $batch->contract_generated_at->format('d F Y'))
+{{-- They can be generated on different days: the last one's, when all of them had arrived --}}
+@section('date', $workers->max('contract_generated_at')->format('d F Y'))
 
 @section('body')
     <p class="letter-subject">Contract for the placement of outsourced workers</p>
@@ -23,13 +24,13 @@
     </ol>
 
     <p>
-        CLAB places the {{ $placed->count() === 1 ? 'worker' : $placed->count().' workers' }} below, newly arrived in Malaysia under VDR batch {{ $batch->batch_no }},
-        with the Contractor for a period of {{ $batch->contractPeriodLabel() }}
-        from <strong>{{ $batch->contract_starts_at->format('d F Y') }}</strong>
-        to <strong>{{ $batch->contract_ends_at->format('d F Y') }}</strong>.
-        @if ($planned)
-            The dates are planned: the year runs from the handover date.
-        @endif
+        CLAB places the {{ $workers->count() === 1 ? 'worker' : $workers->count().' workers' }} below, newly arrived in Malaysia under VDR batch {{ $batch->batch_no }},
+        with the Contractor for a period of {{ \App\Support\OutsourceContract::periodLabel($first->contract_months) }}
+        from <strong>{{ $first->contract_starts_at->format('d F Y') }}</strong>
+        to <strong>{{ $endsAt->format('d F Y') }}</strong>.
+        @unless ($first->handed_over_at)
+            The dates are planned: the contract runs from the handover date.
+        @endunless
     </p>
 
     <table class="letter-workers">
@@ -37,7 +38,7 @@
             <tr><th>No.</th><th>Name</th><th>Passport no.</th><th>Nationality</th><th>Entry date</th><th>Work permit (PLKS)</th></tr>
         </thead>
         <tbody>
-            @foreach ($placed as $worker)
+            @foreach ($workers as $worker)
                 <tr>
                     <td>{{ $loop->iteration }}</td>
                     <td>{{ $worker->name }}</td>
@@ -50,5 +51,5 @@
         </tbody>
     </table>
 
-    @include('letters.partials.outsource-contract-terms', ['returnBy' => $batch->contract_ends_at])
+    @include('letters.partials.outsource-contract-terms', ['returnBy' => $endsAt])
 @endsection

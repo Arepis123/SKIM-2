@@ -24,13 +24,13 @@
             <flux:input
                 wire:model.live.debounce.300ms="search"
                 icon="search"
-                placeholder="Search receipt no., payer, CLAB ID or payment reference..."
+                placeholder="Search receipt no., payer, CLAB ID, TIN, ROC or payment reference..."
                 clearable
                 class="list-search"
             />
 
             <flux:select wire:model.live="type" variant="listbox" searchable placeholder="All payment types" class="list-status" clearable>
-                @foreach (\App\Models\Receipt::TYPES as $key => $meta)
+                @foreach (\App\Models\Receipt::types($type) as $key => $meta)
                     <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                 @endforeach
             </flux:select>
@@ -53,11 +53,6 @@
                     <div class="filter-popover-body">
                         <flux:date-picker wire:model.live="from" label="From" placeholder="Any date" clearable :max="$to" />
                         <flux:date-picker wire:model.live="to" label="To" placeholder="Any date" clearable :min="$from" />
-                        <flux:select wire:model.live="region" variant="listbox" label="Region" placeholder="All regions" clearable>
-                            @foreach (\App\Models\Receipt::REGIONS as $key => $label)
-                                <flux:select.option :value="$key">{{ $label }}</flux:select.option>
-                            @endforeach
-                        </flux:select>
                     </div>
                 </flux:popover>
             </flux:dropdown>

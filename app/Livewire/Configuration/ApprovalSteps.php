@@ -20,6 +20,7 @@ use Livewire\Component;
  *
  * Super Admin add a step, rename it, pick its approver, move it up or down, or delete it, but for the only one left.
  * Requests already sent finish on the steps they were sent with; a new approver takes over what waits at theirs.
+ * Reject is switched on or off for each kind, at once for those waiting too.
  */
 class ApprovalSteps extends Component
 {
@@ -37,6 +38,14 @@ class ApprovalSteps extends Component
 
     /** A user's id, as the select gives it. */
     public string $approver = '';
+
+    /** @var array<int, bool> Reject on or off, by each kind's id. */
+    public array $rejects = [];
+
+    public function mount(): void
+    {
+        $this->rejects = ApprovalFlow::pluck('can_reject', 'id')->all();
+    }
 
     /**
      * The kinds of application in menu order of their module, each with its steps and their approvers.
@@ -90,6 +99,16 @@ class ApprovalSteps extends Component
     public function approvers(): Collection
     {
         return $this->flow?->eligibleApprovers() ?? new Collection;
+    }
+
+    public function updatedRejects(mixed $on, string $flowId): void
+    {
+        $flow = ApprovalFlow::findOrFail((int) $flowId);
+        $flow->update(['can_reject' => (bool) $on]);
+        unset($this->flows);
+        Flux::toast(variant: 'success', text: $flow->can_reject
+            ? "{$flow->label()}: approvers may now reject it for good."
+            : "{$flow->label()}: approvers can no longer reject it, only return it for correction.");
     }
 
     public function startAdd(int $flowId): void

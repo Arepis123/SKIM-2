@@ -14,6 +14,8 @@
         $pending = $renewal->pendingSteps();
         $first = collect($pending)->first(fn ($step) => $step['workers']->isNotEmpty()) ?? null;
         $canMarkDone = $renewal->canMarkDone(auth()->user());
+        // Rejected in approval: whoever sent it chooses what to undo, and closes it off
+        $canCloseOff = $renewal->canCloseOff(auth()->user());
         $workers = $renewal->workers;
         $going = $workers->whereNull('outcome');
         $sentHome = $workers->where('outcome', 'com');
@@ -22,13 +24,13 @@
         $untouched = $renewal->status === 'approved' && $workers->every(fn ($worker) => in_array($worker->stage, ['approved', 'completed'], true) && ! $worker->hold_reason && in_array($worker->outcome, [null, 'com'], true));
         $canLeaveOut = $editsRenewals && $afterApproval && $workers->contains('stage', 'approved');
         $whom = fn ($some) => $some->count() === $workers->count() ? '' : ' · '.($some->count() <= 3 ? $some->pluck('name')->join(', ', ' and ') : $some->count().' workers');
-        $canFomema = $editsRenewals && $renewal->isOpenForFomema() && $workers->contains->isBeforeFwcms();
+        $canFomema = $editsRenewals && $renewal->isOpen() && $workers->contains->isBeforeFwcms();
         $fomemaToCome = $workers->filter(fn ($w) => $w->isBeforeFwcms() && ! in_array($w->fomema_status, ['suitable', 'unfit'], true));
         $unfit = $workers->filter->canBeSentHome();
         $payments = $renewal->paymentRequests;
-        $canRequestPayment = $editsRenewals && ! $renewal->hasEnded() && ! $renewal->isDone();
+        $canRequestPayment = $editsRenewals && $renewal->isOpen();
         $permitsEnd = $going->min('permit_expires_at');
-        $hasActions = $editsRenewals && ! $renewal->isDone() && ! $renewal->hasEnded();
+        $hasActions = $editsRenewals && $renewal->isOpen();
     @endphp
 
     <x-breadcrumbs :items="[
@@ -74,6 +76,8 @@
                 <flux:button variant="primary" :href="route($first['page'], $renewal)" wire:navigate>{{ $first['action'] }}</flux:button>
             @elseif ($editsRenewals && $first)
                 <flux:button variant="primary" wire:click="startProgress('{{ $first['stage'] }}')">{{ $first['action'] }}</flux:button>
+            @elseif ($canCloseOff)
+                <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
             @elseif ($canMarkDone)
                 <flux:button variant="primary" wire:click="startMarkDone">Mark as done</flux:button>
             @endif
@@ -108,7 +112,7 @@
         @php $daysToEnd = $permitsEnd ? (int) today()->diffInDays($permitsEnd, false) : null; @endphp
         <x-stat label="Permits end" icon="calendar" color="violet" :value="$permitsEnd?->format('d M Y') ?? '—'">
             {{ match (true) {
-                $renewal->hasEnded() => $renewal->completed_at ? 'Completed '.$renewal->completed_at->format('d M Y') : 'Closed',
+                $renewal->hasEnded() => $renewal->completed_at ? 'Completed '.$renewal->completed_at->format('d M Y') : $renewal->stageLabel(),
                 $daysToEnd === null => 'No permit date on record',
                 $daysToEnd < 0 => 'Ended '.abs($daysToEnd).' '.str('day')->plural(abs($daysToEnd)).' ago',
                 default => 'In '.$daysToEnd.' '.str('day')->plural($daysToEnd),
@@ -218,6 +222,8 @@
                 <flux:callout color="green" icon="circle-check" :heading="'Completed on '.$renewal->completed_at->format('d M Y')"
                     :text="$workers->where('outcome', 'renewed')->count().' of '.$workers->count().' '.str('permit')->plural($workers->count()).' renewed.'.($sentHome->isNotEmpty() ? ' '.$sentHome->count().' sent home (COM).' : '')" />
             </div>
+        @elseif (in_array($renewal->status, ['approval_rejected', 'rejected'], true))
+            <x-rejection-callout :record="$renewal" what="renewal">Its workers can be in another renewal.</x-rejection-callout>
         @elseif ($renewal->status === 'closed')
             <div class="approval-callout is-info">
                 <flux:callout icon="circle-x" :heading="'Closed on '.$renewal->closed_at?->format('d M Y')" :text="'Reason: '.$renewal->close_reason" />
@@ -302,7 +308,7 @@
                             <flux:text inline>At most RM {{ number_format(\App\Models\PaymentRequest::LIMIT) }} each: SKIM splits the workers over as many as it takes.</flux:text>
                             <x-info about="payment requests">
                                 <p>FOMEMA checkup: RM {{ number_format(\App\Models\PaymentRequest::setAmount('fomema'), 2) }} a worker, with a RM {{ number_format(\App\Models\PaymentRequest::requestFee('fomema'), 2) }} convenience fee on each request, as Super Admin set them in Configuration. FOMEMA appeal: each worker's own amount.</p>
-                                <p>A request goes for approval as soon as it is made, and its approvers decide it in their notifications. One returned for correction can be sent again, or cancelled.</p>
+                                <p>A request goes for approval as soon as it is made, and its approvers decide it in their notifications. One returned for correction can be sent again, or cancelled. Once one is rejected or cancelled, its workers can go on another request.</p>
                                 <p>Once approved, Finance pay it, and it is marked as paid here. A paid Lanjutan moves its workers on to the ePass.</p>
                             </x-info>
                         </div>
@@ -359,7 +365,7 @@
                                         <flux:text size="sm">{{ $request->paid_at->format('d M Y') }}{{ $request->payment_ref ? ' · '.$request->payment_ref : '' }}</flux:text>
                                     @elseif ($request->status === 'cancelled')
                                         <flux:text size="sm">{{ $request->cancel_reason }}</flux:text>
-                                    @elseif ($request->isDraft() && $request->approvalRequest?->status === 'returned')
+                                    @elseif ($request->approvalRequest && ($request->status === 'rejected' || ($request->isDraft() && $request->approvalRequest->status === 'returned')))
                                         <flux:text size="sm">{{ $request->approvalRequest->deciderLabel() }}: {{ $request->approvalRequest->decision_note }}</flux:text>
                                     @endif
                                 </flux:table.cell>
@@ -373,7 +379,7 @@
                                             <flux:button size="sm" inset="top bottom" :href="route('notifications', ['request' => $request->approvalRequest->id])" wire:navigate>Open the request</flux:button>
                                         @elseif ($request->canMarkPaid(auth()->user()))
                                             <flux:button size="sm" variant="primary" inset="top bottom" wire:click="startPaid({{ $request->id }})">Mark as paid</flux:button>
-                                        @elseif ($request->isDraft() && $editsRenewals && ! $renewal->isDone())
+                                        @elseif ($request->isDraft() && $editsRenewals && $renewal->paymentsGoOn())
                                             <flux:button size="sm" inset="top bottom" wire:click="resendPayment({{ $request->id }})">Send again</flux:button>
                                         @endif
                                         @if ($request->canCancel(auth()->user()))
@@ -412,10 +418,10 @@
         <flux:tab.panel name="approval" class="tab-panel">
             @php
                 // FOMEMA started, for every worker not left out: done once registered on FOMEMA, when CLAB starts it (the
-                // user, 23 Dec 2026), whatever the result; the clinics as the comment
+                // user, 23 Dec 2026), whatever the result
                 $fomemaFor = $workers->whereNotIn('outcome', ['not_submitted']);
                 $fomema = ['label' => 'FOMEMA process started', 'for' => $fomemaFor, 'on' => 'fomema_registered_at', 'by' => 'fomema_registered_by',
-                    'next' => $renewal->isOpenForFomema(), 'comment' => $fomemaFor->pluck('fomema_clinic')->filter()->unique()->join(', ')];
+                    'next' => $renewal->isOpen()];
                 $toFwcms = $workers->whereNotIn('outcome', ['com', 'not_submitted']);
                 $renewed = $workers->whereNotIn('outcome', ['com', 'not_submitted', 'not_renewed']);
                 $after = [
@@ -454,7 +460,7 @@
                             $firstOn->isSameDay($lastOn) => $firstOn->format('d M Y'),
                             default => $firstOn->format('d M').' – '.$lastOn->format('d M Y'),
                         },
-                        'comment' => ($row['comment'] ?? '') ?: null,
+                        'comment' => null,
                     ];
                 };
             @endphp
@@ -670,5 +676,6 @@
 
     @include('livewire.outsource-renewals.partials.progress-modals')
     @include('livewire.renewals.partials.runaway-answers-modal')
+    <x-close-off-modal :record="$renewal" what="renewal" />
     <x-done-modals :record="$renewal" what="renewal" locks="no more changes or tracking log notes" placeholder="e.g. Missing note added to the tracking log." />
 </div>

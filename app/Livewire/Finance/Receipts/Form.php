@@ -21,11 +21,16 @@ use Livewire\Component;
  * Payment Receipt form: what it is for and its fees (KeysInFees), and how it was paid. A new receipt that looks like one
  * already issued is asked about first. ?contractor= starts with that contractor, and ?advice= with a payment advice that
  * was paid: its payer, workers and fees. For a contractor with advices waiting for payment, they are offered.
+ *
+ * The payer is a contractor, always chosen, with another name only if someone else paid; or a company that isn't one, so
+ * without a record in SKIM: staff key in its name, TIN and ROC (the user, 28 Dec 2026).
  */
 #[Layout('layouts.app')]
 class Form extends Component
 {
     use KeysInFees;
+
+    public const PAYERS = ['contractor' => 'CLAB contractor', 'other' => 'Not a CLAB contractor'];
 
     /** The receipt being corrected, or null for a new one. */
     #[Locked]
@@ -35,13 +40,19 @@ class Form extends Component
     #[Locked]
     public ?int $adviceId = null;
 
-    public string $region = 'KL';
-
     public ?string $receivedOn = null;
 
+    /** A PAYERS key. */
+    public string $payerIs = 'contractor';
+
+    /** Empty for a contractor: its own name, and address unless one is keyed in. For another payer, the company's name. */
     public string $receivedFrom = '';
 
     public string $address = '';
+
+    public string $payerTin = '';
+
+    public string $payerRoc = '';
 
     public ?string $paidBy = null;
 
@@ -68,7 +79,6 @@ class Form extends Component
                 $advice->isWaiting() ? $this->useAdvice($advice->id) : $this->redirect(route('finance.advices.show', $advice));
             } elseif ($contractor = Contractor::find((int) request()->query('contractor'))) {
                 $this->contractorId = (string) $contractor->id;
-                $this->updatedContractorId();
             }
 
             return;
@@ -78,24 +88,30 @@ class Form extends Component
 
         $this->fill([
             'editingId' => $receipt->id,
-            'region' => $receipt->region,
             'receivedOn' => $receipt->received_on->toDateString(),
-            'receivedFrom' => $receipt->received_from,
-            'address' => (string) $receipt->address,
             'paidBy' => $receipt->paid_by,
             'paymentRef' => (string) $receipt->payment_ref,
             'paidOn' => $receipt->paid_on?->toDateString(),
             'discount' => (float) $receipt->discount ? $receipt->discount : '',
             'discountReason' => (string) $receipt->discount_reason,
             'remarks' => (string) $receipt->remarks,
+            'payerTin' => (string) $receipt->payer_tin,
+            'payerRoc' => (string) $receipt->payer_roc,
         ]);
         $this->fillFees($receipt);
+        $this->fillPayer($receipt->received_from, $receipt->address);
     }
 
     #[Computed]
     public function editing(): ?Receipt
     {
         return $this->editingId ? Receipt::find($this->editingId) : null;
+    }
+
+    /** The advice's type too, before there is a receipt. */
+    protected function typeToKeep(): ?string
+    {
+        return $this->editing?->payment_type ?? $this->advice?->payment_type;
     }
 
     // ----- What a choice fills in -----
@@ -121,9 +137,8 @@ class Form extends Component
         $advice = PaymentAdvice::withStatus('waiting')->with('lines')->findOrFail($id);
 
         $this->adviceId = $advice->id;
-        $this->receivedFrom = $advice->issued_to;
-        $this->address = (string) $advice->address;
         $this->fillFees($advice);
+        $this->fillPayer($advice->issued_to, $advice->address);
 
         // Amounts still at today's rates go on following the workers, in case fewer are paid for; SST is today's
         foreach ($this->lines as $fee => $line) {
@@ -142,18 +157,62 @@ class Form extends Component
         unset($this->advice, $this->waitingAdvices);
     }
 
-    /** The contractor's name and address go on the receipt, to change if it should read otherwise. */
+    /** Another contractor than its payment advice's: it isn't for that advice. One to nobody in the list says nothing of it. */
     public function updatedContractorId(): void
     {
-        if ($this->advice && (string) $this->advice->contractor_id !== (string) $this->contractorId) {
+        if ($this->advice?->contractor_id && (string) $this->advice->contractor_id !== (string) $this->contractorId) {
             $this->leaveAdvice();
         }
+        $this->resetValidation('contractorId');
+        unset($this->contractor);
+    }
 
-        if ($contractor = $this->contractorId ? Contractor::includingClab()->find((int) $this->contractorId) : null) {
-            $this->receivedFrom = $contractor->name;
-            $this->address = implode("\n", $contractor->hqAddressLines());
-            $this->resetValidation(['contractorId', 'receivedFrom', 'address']);
-        }
+    // ----- The payer -----
+
+    /** The other kind of payer starts empty; one who isn't a contractor has no advice of a contractor's. */
+    public function updatedPayerIs(): void
+    {
+        $this->payerIs = isset(self::PAYERS[$this->payerIs]) ? $this->payerIs : 'contractor';
+        $this->reset('contractorId', 'contractorSearch', 'receivedFrom', 'address', 'payerTin', 'payerRoc');
+        $this->updatedContractorId();
+        $this->resetValidation(['receivedFrom', 'address', 'payerTin', 'payerRoc']);
+    }
+
+    #[Computed]
+    public function contractor(): ?Contractor
+    {
+        return $this->contractorId ? Contractor::includingClab()->find((int) $this->contractorId) : null;
+    }
+
+    /** @return array{received_from: string, address: ?string, payer_tin: ?string, payer_roc: ?string} who the receipt is printed as received from */
+    public function payer(): array
+    {
+        $name = trim($this->receivedFrom);
+        $address = trim($this->address);
+        $number = fn (string $keyedIn): ?string => $this->payerIs === 'other' ? (mb_strtoupper(trim($keyedIn)) ?: null) : null;
+
+        return [
+            'received_from' => $name !== '' ? $name : (string) $this->contractor?->name,
+            'address' => $address !== '' ? $address : ($name === '' ? $this->contractorAddress() : null),
+            'payer_tin' => $number($this->payerTin),
+            'payer_roc' => $number($this->payerRoc),
+        ];
+    }
+
+    private function contractorAddress(): ?string
+    {
+        return implode("\n", $this->contractor?->hqAddressLines() ?? []) ?: null;
+    }
+
+    /** From an advice or receipt: only what differs from the contractor's own. */
+    private function fillPayer(string $name, ?string $address): void
+    {
+        unset($this->contractor);
+        $this->payerIs = $this->contractorId ? 'contractor' : 'other';
+        $own = $name === $this->contractor?->name && (string) $address === (string) $this->contractorAddress();
+
+        $this->receivedFrom = $own ? '' : $name;
+        $this->address = $own ? '' : (string) $address;
     }
 
     // ----- Shown -----
@@ -169,7 +228,8 @@ class Form extends Component
     public function lookalikes(): Collection
     {
         return $this->receivedOn === null ? collect() : Receipt::lookingLike([
-            'contractor_id' => $this->contractorId ? (int) $this->contractorId : null, 'received_from' => trim($this->receivedFrom),
+            'contractor_id' => $this->contractor?->id,
+            'received_from' => $this->payer()['received_from'],
             'payment_type' => $this->paymentType, 'received_on' => $this->receivedOn, 'payment_ref' => trim($this->paymentRef) ?: null,
             'total' => $this->totals()['total'],
         ]);
@@ -191,18 +251,15 @@ class Form extends Component
 
         $discount = (float) $this->discount;
         $details = [
-            'region' => $this->region,
             'payment_advice_id' => $this->adviceId,
             'received_on' => $this->receivedOn,
-            'received_from' => trim($this->receivedFrom),
-            'address' => trim($this->address) ?: null,
             'paid_by' => $this->paidBy,
             'payment_ref' => trim($this->paymentRef) ?: null,
             'paid_on' => $this->paidOn ?: null,
             'discount' => $discount,
             'discount_reason' => $discount > 0 ? trim($this->discountReason) : null,
             'remarks' => trim($this->remarks) ?: null,
-        ] + $this->feeDetails();
+        ] + $this->payer() + $this->feeDetails();
         $lines = $this->linesToSave();
 
         if ($receipt = $this->editing) {
@@ -210,7 +267,8 @@ class Form extends Component
             session()->flash('toast', "Receipt {$receipt->receipt_no} saved.");
         } else {
             $receipt = Receipt::issue($details, $lines, auth()->user());
-            session()->flash('toast', "Receipt {$receipt->receipt_no} issued.");
+            $advice = $receipt->paymentAdvice;
+            session()->flash('toast', "Receipt {$receipt->receipt_no} issued.".($advice?->subject?->receipt_no === $receipt->receipt_no ? " Its no. is filled in on {$advice->subjectLabel()}." : ''));
         }
 
         $this->redirect(route('finance.receipts.show', $receipt), navigate: true);
@@ -219,14 +277,22 @@ class Form extends Component
     private function check(): void
     {
         $this->cleanLines();
+        $isContractor = $this->payerIs !== 'other';
+        if (! $isContractor) {
+            $this->contractorId = null;
+        }
+        // One from before there were TIN and ROC, such as legacy's, can be corrected without them
+        $needsNumbers = ! $isContractor && ! ($this->editing && $this->editing->contractor_id === null && $this->editing->payer_tin === null);
         [$rules, $messages, $names] = $this->feeRules();
         $reference = Receipt::METHODS[$this->paidBy]['ref'] ?? null;
         $total = ReceiptFees::rm(ReceiptFees::sen($this->totals()['total']) + ReceiptFees::sen($this->discount));
 
         $this->validate([
-            'region' => ['required', Rule::in(array_keys(Receipt::REGIONS))],
             'receivedOn' => ['required', 'date', 'before_or_equal:today'],
-            'receivedFrom' => ['required', 'string', 'max:255'],
+            'contractorId' => [Rule::requiredIf($isContractor), 'nullable', Rule::exists('contractors', 'id')],
+            'receivedFrom' => [Rule::requiredIf(! $isContractor), 'nullable', 'string', 'max:255'],
+            'payerTin' => [Rule::requiredIf($needsNumbers), 'nullable', 'string', 'max:30'],
+            'payerRoc' => [Rule::requiredIf($needsNumbers), 'nullable', 'string', 'max:30'],
             'address' => ['nullable', 'string', 'max:1000'],
             'paidBy' => ['required', Rule::in(array_keys(Receipt::METHODS))],
             'paymentRef' => [Rule::requiredIf($reference !== null), 'nullable', 'string', 'max:255'],
@@ -235,12 +301,13 @@ class Form extends Component
             'discountReason' => [Rule::requiredIf((float) $this->discount > 0), 'nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:2000'],
         ] + $rules, [
+            'contractorId.required' => 'Choose the contractor, or “Not a CLAB contractor”.',
             'receivedOn.before_or_equal' => 'The receipt date can\'t be in the future.',
             'paidOn.before_or_equal' => 'The payment date can\'t be in the future.',
             'discount.max' => 'The discount can\'t be more than the fees.',
             'discountReason.required' => 'Say why there is a discount.',
         ] + $messages, [
-            'receivedOn' => 'receipt date', 'receivedFrom' => 'received from', 'paidBy' => 'paid by', 'paidOn' => 'payment date',
+            'receivedOn' => 'receipt date', 'receivedFrom' => $isContractor ? 'received from' : 'company name', 'payerTin' => 'TIN number', 'payerRoc' => 'ROC number', 'paidBy' => 'paid by', 'paidOn' => 'payment date',
             'paymentRef' => $reference ? mb_strtolower($reference) : 'payment reference', 'discountReason' => 'reason',
         ] + $names);
     }

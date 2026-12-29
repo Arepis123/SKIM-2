@@ -18,8 +18,8 @@ use Illuminate\Support\Collection;
  */
 class AdvisedWork
 {
-    /** The modules Operation issue payment advices in, and the payment type of each. */
-    public const PAYMENT_TYPES = ['renewal' => 'renewal_permit', 'vdr' => 'vdr'];
+    /** The modules Operation issue payment advices in, and the payment types of each: a VDR batch's goes by its workers' type (ofBatch). */
+    public const PAYMENT_TYPES = ['renewal' => ['renewal_permit'], 'vdr' => ['vdr_outsource', 'vdr_case']];
 
     /**
      * What staff may add to a renewal's fees, each at its set rate, as legacy's receipts had them (Jun to Dec 2026):
@@ -33,9 +33,6 @@ class AdvisedWork
         'fomema' => ['label' => 'FOMEMA', 'text' => 'CLAB registers them for FOMEMA: adds the medical and its processing fee.',
             'fees' => ['fomema_medical', 'fomema_processing']],
     ];
-
-    /** The fees that are others once the new permit is for year 11 or above. */
-    private const FROM_YEAR_11 = ['renewal_admin' => 'renewal_admin_year_11', 'jim_levy' => 'jim_levy_year_11'];
 
     /** VDR countries whose workers also pay a fee with no set rate, so only Finance can say how much. */
     private const FINANCE_ONLY = ['Indonesia' => 'a recruitment fee'];
@@ -72,13 +69,13 @@ class AdvisedWork
 
     public static function ofBatch(VdrBatch $batch): self
     {
-        return self::ofNewWorkers($batch->workers->where('is_ptm', false)->count(), $batch->country);
+        return self::ofNewWorkers($batch->workorder->isOutsource() ? 'vdr_outsource' : 'vdr_case', $batch->workers->where('is_ptm', false)->count(), $batch->country);
     }
 
-    /** Before there is a VDR batch: they aren't in SKIM, so staff say how many, and from which country. */
-    public static function ofNewWorkers(int $count, ?string $country): self
+    /** Before there is a VDR batch: they aren't in SKIM, so staff say which VDR payment type, how many, and from which country. */
+    public static function ofNewWorkers(string $paymentType, int $count, ?string $country): self
     {
-        return new self('vdr', $count, $country ?: null, problem: match (true) {
+        return new self($paymentType, $count, $country ?: null, problem: match (true) {
             $count < 1 => 'There are no workers yet.',
             isset(self::FINANCE_ONLY[$country]) => "Workers from {$country} also pay ".self::FINANCE_ONLY[$country].', which has no set rate, so Finance issue their payment advice.',
             default => null,
@@ -131,7 +128,7 @@ class AdvisedWork
     {
         $fees = Receipt::usualFees($this->paymentType, $this->country);
         if ($this->fromYear11) {
-            $fees = array_map(fn (string $fee): string => self::FROM_YEAR_11[$fee] ?? $fee, $fees);
+            $fees = array_map(fn (string $fee): string => ReceiptFees::FROM_YEAR_11[$fee] ?? $fee, $fees);
         }
 
         foreach (array_intersect_key($this->options(), array_flip($options)) as $option) {

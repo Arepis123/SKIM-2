@@ -37,6 +37,12 @@ trait KeepsRenewalStatus
         return $this->labourWorker?->substatus === PermitRenewal::IN_PROGRESS_SUBSTATUS;
     }
 
+    /** Still Renewal In-Progress, with the status from before the renewal kept: putBackStatus gives it back without a choice. */
+    public function canBePutBack(): bool
+    {
+        return $this->needsStatusChoice() && $this->substatus_before !== null;
+    }
+
     /**
      * The substatuses staff may choose as the worker leaves the renewal (Configuration's, and the one from before the
      * renewal even if hidden since), Renewal In-Progress left out.
@@ -51,7 +57,7 @@ trait KeepsRenewalStatus
     /**
      * Out of the renewal without a new permit (taken out, or not renewed): the substatus and status staff chose, or else
      * the ones from before markInProgress. Only while the worker is still Renewal In-Progress: a change staff made since
-     * stands. Closing the renewal changes nothing.
+     * stands. Closing the renewal does it for all its workers, if whoever closes it asks for it.
      */
     public function putBackStatus(string $reason, string $by, ?string $substatus = null, ?string $status = null): void
     {

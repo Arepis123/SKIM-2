@@ -29,7 +29,7 @@ class Index extends Component
 {
     use ArrangesColumns, ExportsList, ReceiptFigures, SavesViews, WithPagination;
 
-    private const FILTERS = ['search', 'type', 'status', 'region', 'from', 'to'];
+    private const FILTERS = ['search', 'type', 'status', 'from', 'to'];
 
     #[Url(except: '')]
     public string $search = '';
@@ -41,10 +41,6 @@ class Index extends Component
     /** A Receipt::STATUSES key. */
     #[Url(except: '')]
     public string $status = '';
-
-    /** A Receipt::REGIONS key. */
-    #[Url(except: '')]
-    public string $region = '';
 
     /** The first and last day of the receipts' dates; null when the picker is cleared. */
     #[Url(except: null)]
@@ -117,7 +113,7 @@ class Index extends Component
     /** Filters set in the Filters popover (for its badge). */
     public function advancedFilterCount(): int
     {
-        return count(array_intersect(['region', 'from', 'to'], array_keys($this->activeChips())));
+        return count(array_intersect(['from', 'to'], array_keys($this->activeChips())));
     }
 
     /** @return array<string, string> */
@@ -128,7 +124,6 @@ class Index extends Component
         return array_filter([
             'type' => isset(Receipt::TYPES[$this->type]) ? 'Type: '.Receipt::TYPES[$this->type]['label'] : null,
             'status' => isset(Receipt::STATUSES[$this->status]) ? 'Status: '.Receipt::STATUSES[$this->status] : null,
-            'region' => isset(Receipt::REGIONS[$this->region]) ? 'Region: '.Receipt::REGIONS[$this->region] : null,
             'from' => ($from = $day($this->from)) ? "From {$from}" : null,
             'to' => ($to = $day($this->to)) ? "To {$to}" : null,
         ]);
@@ -156,11 +151,11 @@ class Index extends Component
         return ReceiptList::class;
     }
 
-    /** @return array{search: string, type: string, status: string, region: string, from: ?string, to: ?string, sortBy: string, sortDirection: string} */
+    /** @return array{search: string, type: string, status: string, from: ?string, to: ?string, sortBy: string, sortDirection: string} */
     protected function listFilters(): array
     {
         return [
-            'search' => $this->search, 'type' => $this->type, 'status' => $this->status, 'region' => $this->region,
+            'search' => $this->search, 'type' => $this->type, 'status' => $this->status,
             'from' => $this->from, 'to' => $this->to, 'sortBy' => $this->sortBy, 'sortDirection' => $this->sortDirection,
         ];
     }

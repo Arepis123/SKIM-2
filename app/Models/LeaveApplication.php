@@ -10,9 +10,11 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A worker's application for leave to return to their home country. Staff submit it, and it goes through the Leave
- * approval steps (Configuration > Approval Steps: the CEO's, as it starts), each decided in Notifications. Once
- * approved, CLAB issues a letter for Immigration (Jabatan Imigresen Malaysia).
+ * A worker's application for leave to return to their home country. Staff submit it, which sends it through the Leave
+ * approval steps (Configuration > Approval Steps: the CEO's, as it starts), each decided in Notifications. Returned for
+ * correction, or taken back by whoever sent it, it is a draft: only then can it be edited, and it is sent again from
+ * there. It keeps the worker's dates meanwhile. Once approved, CLAB issues a letter for Immigration (Jabatan Imigresen
+ * Malaysia).
  */
 class LeaveApplication extends Model
 {
@@ -56,8 +58,12 @@ class LeaveApplication extends Model
         ]],
     ];
 
-    /** Shown status: stored status plus where an approved leave is in time. */
+    /** Not rejected or cancelled: the worker's dates are taken. */
+    public const HOLDING = ['draft', 'pending', 'approved'];
+
+    /** Shown status: stored status plus where an approved leave is in time. A draft was returned, or taken back. */
     public const STATUSES = [
+        'draft' => ['label' => 'Draft', 'color' => 'zinc'],
         'pending' => ['label' => 'Pending approval', 'color' => 'amber'],
         'approved' => ['label' => 'Approved', 'color' => 'blue'],
         'on_leave' => ['label' => 'On leave', 'color' => 'teal'],
@@ -84,19 +90,16 @@ class LeaveApplication extends Model
         return self::TRANSPORTS[$this->transport]['label'] ?? null;
     }
 
-    /**
-     * Pending applications can be edited until a step of their approval is decided: once one is, its approver went by
-     * what it said. Once approved, the letter depends on it.
-     */
-    public function canEdit(): bool
+    /** The only time it can be edited: while it waits, its approvers go by what it says; once approved, the letter does. */
+    public function isDraft(): bool
     {
-        return $this->status === 'pending' && ! $this->approvalRequest?->steps->contains(fn (ApprovalRequestStep $step) => $step->isDecided());
+        return $this->status === 'draft';
     }
 
     /** Leave that hasn't started can still be cancelled. */
     public function canCancel(): bool
     {
-        return in_array($this->status(), ['pending', 'approved'], true);
+        return in_array($this->status(), self::HOLDING, true);
     }
 
     /** The worker has left (or should be back): CLAB records the return. */
@@ -135,14 +138,24 @@ class LeaveApplication extends Model
         return true;
     }
 
-    /** Back from leave: the substatus the worker had before markAway, unless staff have changed it since. */
-    public function markBack(string $by): void
+    /**
+     * Back from leave: the substatus the worker had before markAway, unless staff have changed it since. One who came
+     * back through VDR, on a new record, leaves this one as it is.
+     *
+     * @return ?string where they are on that new one (Worker::cameBackTo())
+     */
+    public function markBack(string $by): ?string
     {
         $worker = $this->worker;
+        if (! $this->worker_away_at || $worker->substatus !== self::AWAY_SUBSTATUS) {
+            return null;
+        }
 
-        if ($this->worker_away_at && $worker->substatus === self::AWAY_SUBSTATUS) {
+        if (($now = $worker->cameBackTo()) === null) {
             $worker->changeSubstatus((string) $this->worker_substatus_before, "Back from leave {$this->reference_no}.", $by);
         }
+
+        return $now;
     }
 
     public function hasLetter(): bool
@@ -168,6 +181,33 @@ class LeaveApplication extends Model
     public function rejectedInApproval(User $by, string $note): void
     {
         $this->update(['status' => 'rejected', 'decided_by' => $by->name, 'decided_at' => now(), 'decision_note' => $note]);
+    }
+
+    public function backToDraft(): void
+    {
+        $this->update(['status' => 'draft']);
+    }
+
+    /**
+     * A draft put right, with $changes, and sent for approval again by $by, from the first step. False if it is no
+     * longer a draft (sent or cancelled meanwhile by someone else).
+     *
+     * @param  array<string, mixed>  $changes
+     */
+    public function sendAgain(User $by, array $changes): bool
+    {
+        $sent = ApprovalRequest::locking($this, function (self $leave) use ($by, $changes): bool {
+            if (! $leave->isDraft()) {
+                return false;
+            }
+            $leave->update($changes + ['status' => 'pending']);
+            ApprovalRequest::send($leave, $by);
+
+            return true;
+        });
+        $this->refresh();
+
+        return $sent;
     }
 
     public function worker(): BelongsTo
@@ -240,7 +280,7 @@ class LeaveApplication extends Model
     /**
      * Why $worker can't take leave from $from to $returnBy, or null when it can.
      * The worker must be active, the leave at most MAX_DAYS, the permit and passport valid until the
-     * return date (to re-enter Malaysia), and no other pending or approved leave may overlap.
+     * return date (to re-enter Malaysia), and no other leave of theirs, a draft too, may overlap.
      */
     public static function problemFor(Worker $worker, Carbon $from, Carbon $returnBy, ?int $ignoreId = null): ?string
     {
@@ -252,7 +292,7 @@ class LeaveApplication extends Model
             $days > self::MAX_DAYS => 'Leave can be at most '.self::MAX_DAYS." days (this is {$days}).",
             ! $worker->permit_expires_at || $worker->permit_expires_at->lt($returnBy) => 'The work permit expires on '.($worker->permit_expires_at?->format('d M Y') ?? '—').', before the return date. Renew it first.',
             ! $worker->passport_expires_at || $worker->passport_expires_at->lt($returnBy) => 'The passport expires on '.($worker->passport_expires_at?->format('d M Y') ?? '—').', before the return date.',
-            static::where('worker_id', $worker->id)->whereIn('status', ['pending', 'approved'])->whereNull('returned_at')
+            static::where('worker_id', $worker->id)->whereIn('status', self::HOLDING)->whereNull('returned_at')
                 ->when($ignoreId, fn ($q) => $q->whereKeyNot($ignoreId))
                 ->whereDate('leave_from', '<=', $returnBy)->whereDate('return_by', '>=', $from)->exists() => 'The worker already has a leave application for these dates.',
             default => null,

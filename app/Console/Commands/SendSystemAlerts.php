@@ -5,6 +5,8 @@ namespace App\Console\Commands;
 use App\Models\Contractor;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
+use App\Models\OutsourceRenewal;
+use App\Models\PermitRenewal;
 use App\Models\User;
 use App\Models\VdrBatch;
 use App\Models\VdrQuota;
@@ -16,14 +18,15 @@ use Illuminate\Console\Command;
  * Daily alerts from SKIM about records that need attention, to those who open the module: workers not back from leave,
  * outsourced workers due back to CLAB, expiring permits, passports and contractor memberships, VDR quotas expiring with
  * places left, and active workers at the 13-year limit. Each alert links to the list, already filtered. An alert goes
- * out at most once a day per user. Super Admins are also told when no one's position is CEO or no one holds an
+ * out at most once a day per user. Whoever sent an application that was rejected in approval is reminded to choose what
+ * to undo, until it is closed off (ClosesOffRejection). Super Admins are also told when no one's position is CEO or no one holds an
  * approval step (User::alertApprovalGaps).
  */
 class SendSystemAlerts extends Command
 {
     protected $signature = 'skim:alerts';
 
-    protected $description = 'Alert users of each module to expiring permits and passports, workers not back from leave, outsourced workers due back to CLAB, expiring contractor memberships, VDR quotas expiring with places left and workers at the 13-year limit, and Super Admins to no CEO or approval steps no one holds';
+    protected $description = 'Alert users of each module to expiring permits and passports, workers not back from leave, outsourced workers due back to CLAB, expiring contractor memberships, VDR quotas expiring with places left and workers at the 13-year limit, whoever sent a rejected application to close it off, and Super Admins to no CEO or approval steps no one holds';
 
     public function handle(): int
     {
@@ -34,7 +37,7 @@ class SendSystemAlerts extends Command
         $overdue = LeaveApplication::notReturned()->count();
         $dueBack = LocalTransfer::dueBackToClab()->pluck('contract_ends_at');
         $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
-        $vdrDueBack = VdrBatch::dueBackToClab()->pluck('contract_ends_at');
+        $vdrDueBack = VdrBatch::dueBackToClab()->withDueBack()->pluck('due_back_at');
         $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
         $contractors = Contractor::expiringSoon()->count();
         $quotas = VdrQuota::openByKind('expiring');
@@ -112,6 +115,12 @@ class SendSystemAlerts extends Command
         $sent = 0;
         foreach ($alerts as [$module, $alert]) {
             $sent += $alert->sendTo($users->filter(fn (User $user) => $user->canOpen($module)));
+        }
+
+        foreach ([VdrBatch::class, PermitRenewal::class, OutsourceRenewal::class] as $kind) {
+            foreach ($kind::toCloseOff() as $rejected) {
+                $sent += $rejected->closeOffReminder()->sendTo($rejected->closers());
+            }
         }
 
         $sent += User::alertApprovalGaps();

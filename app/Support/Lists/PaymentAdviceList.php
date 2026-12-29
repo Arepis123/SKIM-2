@@ -68,7 +68,7 @@ class PaymentAdviceList extends ListDefinition
     public const NUMERIC = ['workers_count', 'amount', 'sst', 'total'];
 
     /**
-     * @param  array{search: string, type: string, status: string, from: ?string, to: ?string, sortBy: string, sortDirection: string}  $filters
+     * @param  array{search: string, type: string|list<string>, status: string, from: ?string, to: ?string, sortBy: string, sortDirection: string}  $filters
      */
     public static function query(array $filters, User $user): Builder
     {
@@ -84,7 +84,7 @@ class PaymentAdviceList extends ListDefinition
                 ->orWhereHas('receipt', fn (Builder $receipt) => $receipt->where('receipt_no', 'like', $term))
                 ->orWhereIn('payment_advices.contractor_id', Contractor::includingClab()->select('id')
                     ->where(fn (Builder $contractor) => $contractor->where('clab_id', 'like', $term)->orWhere('name', 'like', $term)))))
-            ->when(isset(Receipt::TYPES[$filters['type']]), fn (Builder $query) => $query->where('payment_advices.payment_type', $filters['type']))
+            ->when(array_intersect((array) $filters['type'], array_keys(Receipt::TYPES)), fn (Builder $query, array $types) => $query->whereIn('payment_advices.payment_type', $types))
             ->withStatus($filters['status'])
             ->issuedBetween(ReceiptList::day($filters['from']), ReceiptList::day($filters['to']))
             ->orderBy($column, $direction)

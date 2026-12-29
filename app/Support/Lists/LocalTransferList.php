@@ -113,8 +113,9 @@ class LocalTransferList extends ListDefinition
     {
         return [
             'fromContractor', 'toContractor',
-            // Status says who it waits for; the approval dates are its steps'
+            // Status says who it waits for, or that its workers are due back; the approval dates are its steps'
             ...(array_intersect(['status', 'hou_verified_at', 'ceo_approved_at'], $columns) !== [] ? ['approvalRequest.steps'] : []),
+            ...(in_array('status', $columns, true) ? ['workers.contracts', 'workers.currentEmployment'] : []),
             ...(in_array('requested_by', $columns, true) ? ['requestedBy'] : []),
         ];
     }

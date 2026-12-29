@@ -81,6 +81,21 @@ class WorkerContract extends Model
     }
 
     /**
+     * The worker is still with the contractor on this contract, past its end or not: active there, and on no later
+     * contract (an outsource renewal's follows this one without ending it). One ended early because they stopped working
+     * (Runaway, say) counts again once they are active there again. One from before they last moved there never does, ended
+     * early or run out.
+     */
+    public function scopeStillPlaced(Builder $query): Builder
+    {
+        return $query
+            ->whereHas('worker', fn (Builder $worker) => $worker->where('workers.status', 'active')->whereColumn('workers.contractor_id', 'worker_contracts.contractor_id')
+                ->whereDoesntHave('currentEmployment', fn (Builder $employment) => $employment->whereColumn('worker_employments.started_at', '>', 'worker_contracts.starts_at')))
+            ->whereNotExists(fn ($later) => $later->from('worker_contracts as later')
+                ->whereColumn('later.worker_id', 'worker_contracts.worker_id')->whereColumn('later.starts_at', '>', 'worker_contracts.starts_at'));
+    }
+
+    /**
      * Put each worker on a contract with the contractor, from $startsOn for $months months.
      *
      * @param  iterable<Worker>  $workers

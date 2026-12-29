@@ -53,12 +53,12 @@ class FinanceTest extends TestCase
             ->set('contractorId', (string) $contractor->id)->set('paidBy', 'online_transfer')->set('paymentRef', 'IBG 2026/77');
     }
 
-    /** New receipt for other charges of RM 180, from a payer who is no contractor, ready to issue. */
+    /** New receipt for other charges of RM 180, from a company that is no contractor, ready to issue. */
     private function plainReceipt(User $user): Testable
     {
         return Livewire::actingAs($user)->test(Form::class)
-            ->set('paymentType', 'others')->set('receivedFrom', 'Encik Azman')->set('paidBy', 'cdm')
-            ->set('addFee', 'other_charges')->set('lines.other_charges.amount', '180')->set('lines.other_charges.description', 'Late collection');
+            ->set('paymentType', 'others')->set('payerIs', 'other')->set('receivedFrom', 'Azman Trading')->set('payerTin', 'c2088 005')->set('payerRoc', '202001012345')->set('paidBy', 'cdm')
+            ->set('lines.other_charges.amount', '180')->set('lines.other_charges.description', 'Late collection');
     }
 
     // ----- Issuing -----
@@ -70,7 +70,6 @@ class FinanceTest extends TestCase
         $user = $this->staff();
 
         $this->renewalReceipt($user, $contractor)
-            ->assertSet('receivedFrom', 'Bina Jaya Sdn. Bhd.')->assertSet('address', "12, Jalan Bina\n80000 Johor Bahru\nJohor")
             ->assertSee('7,792.70')
             ->call('submit')->assertHasNoErrors()->assertRedirect(route('finance.receipts.show', Receipt::sole()));
 
@@ -79,6 +78,137 @@ class FinanceTest extends TestCase
         $this->assertSame(['Renewal permit', 'JIM', 'Insurance'], array_column($receipt->linesByPayee(), 'payee'));
         $this->assertSame(['OR000001-KL', $contractor->id, 3, 'Myanmar', $user->id, 'Chong Mei Ling'],
             [$receipt->receipt_no, $receipt->contractor_id, $receipt->workers_count, $receipt->country, $receipt->created_by_id, $receipt->created_by_name]);
+    }
+
+    /** Finance, 28 Dec 2026: the contractor is always there; another name is only for a payer who isn't the contractor. */
+    public function test_a_receipt_has_the_contractors_name_and_address_unless_another_payer_is_keyed_in(): void
+    {
+        $user = $this->staff();
+        $contractor = $this->contractor();
+
+        $this->renewalReceipt($user, $contractor)->call('submit')->assertHasNoErrors();
+        $receipt = Receipt::sole();
+        $this->assertSame(['Bina Jaya Sdn. Bhd.', "12, Jalan Bina\n80000 Johor Bahru\nJohor"], [$receipt->received_from, $receipt->address]);
+
+        // Corrected to another contractor, it follows it: the name was the contractor's own
+        $other = $this->contractor('Lain Sdn. Bhd.', 'CLAB004902');
+        $edit = fn (): Testable => Livewire::actingAs($user)->test(Form::class, ['receipt' => $receipt->fresh()]);
+        $edit()->assertSet('receivedFrom', '')->set('contractorId', (string) $other->id)->call('submit')->assertHasNoErrors();
+        $this->assertSame([$other->id, 'Lain Sdn. Bhd.'], [$receipt->fresh()->contractor_id, $receipt->fresh()->received_from]);
+
+        // Paid by someone else: their name, and not the contractor's address
+        $edit()->set('receivedFrom', 'Encik Azman')->call('submit')->assertHasNoErrors();
+        $this->assertSame([$other->id, 'Encik Azman', null], array_values($receipt->fresh()->only(['contractor_id', 'received_from', 'address'])));
+        $edit()->assertSet('receivedFrom', 'Encik Azman');
+    }
+
+    /** SKIM has no record of them, so their TIN and ROC are keyed in and kept on the receipt (the user, 28 Dec 2026). */
+    public function test_a_payer_who_is_no_contractor_is_kept_with_their_tin_and_roc(): void
+    {
+        $user = $this->staff();
+        $this->plainReceipt($user)->call('submit')->assertHasNoErrors();
+
+        $receipt = Receipt::sole();
+        $this->assertSame([null, 'Azman Trading', 'C2088 005', '202001012345'], array_values($receipt->only(['contractor_id', 'received_from', 'payer_tin', 'payer_roc'])));
+        $this->get(route('finance.receipts.show', $receipt))->assertSeeInOrder(['Azman Trading', 'C2088 005', '202001012345']);
+        $this->get(route('finance.receipts.print', $receipt))->assertSeeInOrder(['Azman Trading', 'ROC No.', '202001012345', 'TIN', 'C2088 005']);
+        Livewire::actingAs($user)->test(Index::class)->set('search', '202001012345')->assertSee($receipt->receipt_no)->set('search', '202001099999')->assertDontSee($receipt->receipt_no);
+
+        // It was a contractor after all: the numbers go, as its record has its own
+        Livewire::actingAs($user)->test(Form::class, ['receipt' => $receipt])->assertSet('payerIs', 'other')->assertSet('payerTin', 'C2088 005')
+            ->set('payerIs', 'contractor')->call('submit')->assertHasErrors(['contractorId' => 'required'])
+            ->set('contractorId', (string) $this->contractor()->id)->call('submit')->assertHasNoErrors();
+        $this->assertSame(['Bina Jaya Sdn. Bhd.', null, null], array_values($receipt->fresh()->only(['received_from', 'payer_tin', 'payer_roc'])));
+        $this->get(route('finance.receipts.print', $receipt))->assertDontSee('ROC No.');
+    }
+
+    public function test_an_older_receipt_without_a_tin_and_roc_can_still_be_corrected(): void
+    {
+        $receipt = Receipt::factory()->paying(['transportation' => [200, 16]])->create(['received_from' => 'Azman Trading']);
+
+        Livewire::actingAs($this->staff())->test(Form::class, ['receipt' => $receipt])->assertSet('payerIs', 'other')->set('remarks', 'Checked')->call('submit')->assertHasNoErrors();
+
+        $this->assertSame(['Azman Trading', 'Checked'], array_values($receipt->fresh()->only(['received_from', 'remarks'])));
+    }
+
+    public function test_payers_who_are_no_contractor_are_told_apart_by_name(): void
+    {
+        $user = $this->staff();
+        $this->plainReceipt($user)->call('submit')->assertHasNoErrors();
+
+        $this->plainReceipt($user)->set('receivedFrom', 'Rohana Enterprise')->call('submit')->assertDontSee('Azman Trading')->assertRedirect();
+        $this->plainReceipt($user)->call('submit')->assertNoRedirect()->assertSee('Azman Trading');
+        $this->assertSame(2, Receipt::count());
+    }
+
+    // ----- What Finance asked for (28 Dec 2026) -----
+
+    /** @param  array<string, string>  $only  the fees one has and the other doesn't, for a worker from Nepal */
+    #[DataProvider('vdrTypes')]
+    public function test_the_two_vdr_types_share_clabs_fees_but_for_the_admin_fee_and_salary_deposit(string $type, array $only): void
+    {
+        $form = Livewire::actingAs($this->staff())->test(Form::class)->set('paymentType', $type)->set('workersCount', '1')->set('country', 'Nepal');
+
+        $amounts = array_map(fn (array $line): string => $line['amount'], $form->get('lines'));
+        $this->assertSame($only, array_intersect_key($amounts, ['quota_admin' => 0, 'clab_admin' => 0, 'salary_deposit' => 0]));
+        $this->assertSame([array_key_first($only), 'transportation', 'clab_transit_centre', 'fomema_processing', 'clab_green_card'], $form->instance()->lineGroups()['CLAB (with SST)']);
+        $this->assertArrayNotHasKey('jim_levy', $amounts);
+    }
+
+    /** @return array<string, array{0: string, 1: array<string, string>}> */
+    public static function vdrTypes(): array
+    {
+        return [
+            'Outsource' => ['vdr_outsource', ['quota_admin' => '200.00', 'salary_deposit' => '1700.00']],
+            'Case-to-Case' => ['vdr_case', ['clab_admin' => '300.00']],
+        ];
+    }
+
+    public function test_the_levy_of_a_renewal_is_normal_or_year_11_and_its_admin_fee_goes_with_it(): void
+    {
+        $fees = fn (Testable $form): array => array_values(array_intersect(array_keys($form->get('lines')), ['renewal_admin', 'jim_levy', 'renewal_admin_year_11', 'jim_levy_year_11']));
+
+        $form = $this->renewalReceipt($this->staff(), $this->contractor())->assertSet('levy', 'normal')->set('levy', 'year_11');
+        $this->assertSame(['renewal_admin_year_11', 'jim_levy_year_11'], $fees($form));
+        $this->assertSame('18000.00', $form->get('lines')['jim_levy_year_11']['amount']);
+
+        // Without an admin fee, as for the special quota, the levy changes alone. With both levies it is neither
+        $form->call('removeLine', 'renewal_admin_year_11')->set('levy', 'normal');
+        $this->assertSame(['jim_levy'], $fees($form));
+        $form->set('addFee', 'jim_levy_year_11')->assertSet('levy', null);
+    }
+
+    public function test_special_pass_and_compound_are_on_a_renewal_receipt_only_when_keyed_in(): void
+    {
+        $user = $this->staff();
+        $contractor = $this->contractor();
+
+        // Left empty, or taken away
+        $this->renewalReceipt($user, $contractor)->assertSee('Leave it empty if it')->call('removeLine', 'jim_compound')->call('submit')->assertHasNoErrors();
+        $this->assertSame([], Receipt::sole()->lines->pluck('fee')->intersect(['jim_special_pass', 'jim_compound'])->all());
+
+        $this->renewalReceipt($user, $contractor)->call('useSuggested', 'jim_special_pass')->set('lines.jim_compound.amount', '500')->call('submit', true)->assertHasNoErrors();
+        $receipt = Receipt::latest('id')->first();
+        $this->assertSame(['jim_compound' => '500.00', 'jim_special_pass' => '60.00'], $receipt->lines->pluck('amount', 'fee')->only(['jim_special_pass', 'jim_compound'])->sortKeys()->all());
+        $this->assertSame('8352.70', $receipt->total);
+    }
+
+    public function test_others_has_an_amount_with_sst_and_one_without(): void
+    {
+        $form = $this->plainReceipt($this->staff())->assertSee('Amount (with SST)')->assertSee('Amount (without SST)');
+        $form->set('lines.other_charges.amount', '')->set('lines.other_charges.description', '')->call('submit')->assertHasErrors('lines')->assertSee('Key in the amount of at least one fee.');
+
+        $form->set('lines.other_fees.amount', '100')->assertSet('lines.other_fees.sst', '8.00')->set('lines.other_fees.description', 'Photocopies')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['other_fees' => '100.00', 'total' => '108.00'], Receipt::sole()->lines->pluck('amount', 'fee')->all() + ['total' => Receipt::sole()->total]);
+    }
+
+    public function test_payment_types_no_longer_used_are_kept_only_by_the_receipts_that_have_them(): void
+    {
+        $this->assertSame([], array_intersect(['transit_centre', 'local_worker', 'clab_fee'], array_keys(Livewire::actingAs($this->staff())->test(Form::class)->instance()->paymentTypes())));
+
+        $receipt = Receipt::factory()->paying(['transit_fees' => [100, 8]])->create(['payment_type' => 'transit_centre', 'contractor_id' => $this->contractor()->id, 'workers_count' => 1]);
+        Livewire::actingAs($this->staff())->test(Form::class, ['receipt' => $receipt])->set('remarks', 'Checked')->call('submit')->assertHasNoErrors();
+        $this->assertSame(['transit_centre', 'Checked'], array_values($receipt->fresh()->only(['payment_type', 'remarks'])));
     }
 
     public function test_the_next_receipt_no_runs_on_from_the_last_whatever_its_region(): void
@@ -99,7 +229,7 @@ class FinanceTest extends TestCase
             ->assertSet('lines.renewal_admin.amount', '600')->assertSet('lines.jim_plks.amount', '120.00');
 
         // The usual amount for 2 workers is 600: nothing to go back to. For 4 it is 1,200
-        $form->assertDontSee('Usually')->set('workersCount', '4')->assertSee('Usually 1,200.00')
+        $form->assertDontSee('Usually 600.00')->set('workersCount', '4')->assertSee('Usually 1,200.00')
             ->call('useSuggested', 'renewal_admin')->assertSet('lines.renewal_admin.amount', '1200.00')->assertSet('lines.renewal_admin.sst', '96.00');
     }
 
@@ -129,12 +259,16 @@ class FinanceTest extends TestCase
     public static function incompleteReceipts(): array
     {
         return [
-            'no payer' => [['receivedFrom' => ''], 'receivedFrom', 'The received from field is required.'],
+            'no contractor' => [['payerIs' => 'contractor'], 'contractorId', 'Choose the contractor, or “Not a CLAB contractor”.'],
+            'no company name' => [['receivedFrom' => ''], 'receivedFrom', 'The company name field is required.'],
+            'no TIN' => [['payerTin' => ' '], 'payerTin', 'The TIN number field is required.'],
+            'no ROC' => [['payerRoc' => ''], 'payerRoc', 'The ROC number field is required.'],
             'no fees' => [['lines' => []], 'lines', 'Add at least one fee.'],
             'a fee with no amount' => [['lines.other_charges.amount' => ''], 'lines.other_charges.amount', 'Key in the amount, or remove this fee.'],
-            'a part of a sen' => [['lines.other_charges.amount' => '1.005'], 'lines.other_charges.amount', 'decimal places'],
+            'a part of a cent' => [['lines.other_charges.amount' => '1.005'], 'lines.other_charges.amount', 'decimal places'],
             'other charges for nothing in particular' => [['lines.other_charges.description' => ''], 'lines.other_charges.description', 'Say what it is for.'],
-            'a type for workers, without how many' => [['paymentType' => 'transit_centre'], 'workersCount', 'The number of workers field is required.'],
+            'a type for workers, without how many' => [['paymentType' => 'transfer_endorsement'], 'workersCount', 'The number of workers field is required.'],
+            'a type no longer used' => [['paymentType' => 'transit_centre'], 'paymentType', 'The selected payment type is invalid.'],
             'a type by nationality, without the country' => [['paymentType' => 'cancel_permit', 'workersCount' => '1', 'lines.jim_cancel_permit.amount' => '750'], 'country', 'The country field is required.'],
             'a cheque without its no.' => [['paidBy' => 'cheque'], 'paymentRef', 'The cheque / bank draft no. field is required.'],
             'a date to come' => [['receivedOn' => '2999-01-01'], 'receivedOn', 'The receipt date can\'t be in the future.'],
@@ -188,11 +322,11 @@ class FinanceTest extends TestCase
     public function test_correcting_a_receipt_keeps_its_number_and_logs_each_fee_changed(): void
     {
         $receipt = Receipt::factory()->paying(['sicw_admin' => [50, 4], 'sicw_class' => [40], 'sicw_green_card' => [35]])
-            ->create(['number' => 500, 'payment_type' => 'sicw', 'workers_count' => 1]);
+            ->create(['number' => 500, 'payment_type' => 'sicw', 'workers_count' => 1, 'contractor_id' => $this->contractor()->id]);
 
         Livewire::actingAs($this->staff())->test(Form::class, ['receipt' => $receipt])
             ->assertSet('lines.sicw_admin.amount', '50.00')
-            ->set('region', 'JB')->set('lines.sicw_admin.amount', '100')->call('removeLine', 'sicw_green_card')
+            ->set('lines.sicw_admin.amount', '100')->call('removeLine', 'sicw_green_card')
             ->call('submit')->assertHasNoErrors()->assertRedirect(route('finance.receipts.show', $receipt));
 
         $receipt->refresh();
@@ -226,7 +360,7 @@ class FinanceTest extends TestCase
 
     public function test_a_correction_sent_after_the_receipt_was_cancelled_is_refused(): void
     {
-        $receipt = Receipt::factory()->paying(['transit_fees' => [100, 8]])->create();
+        $receipt = Receipt::factory()->paying(['transit_fees' => [100, 8]])->create(['contractor_id' => $this->contractor()->id]);
         $form = Livewire::actingAs($this->staff())->test(Form::class, ['receipt' => $receipt])->set('receivedFrom', 'Someone else');
         $receipt->cancel('Issued twice', $this->staff());
 
@@ -363,7 +497,7 @@ class FinanceTest extends TestCase
         $this->assertSame([540.0, 329.6], array_column(array_slice($page->monthlyTotals, -2), 'total'));
         // The last 30 days: from 25 Nov, so the receipt of the 24th is out
         $this->assertSame(['Fomema' => 'RM 221.60', 'Transit Centre' => 'RM 108.00'], array_column($page->byType, 'text', 'label'));
-        $this->assertSame(['FOMEMA' => 'RM 200.00', 'Transit centre' => 'RM 108.00', 'Others (SST)' => 'RM 21.60'], array_column($page->byPayee, 'text', 'label'));
+        $this->assertSame(['FOMEMA' => 'RM 200.00', 'Transit centre' => 'RM 108.00', 'CLAB (with SST)' => 'RM 21.60'], array_column($page->byPayee, 'text', 'label'));
     }
 
     // ----- Configuration and search -----
@@ -371,7 +505,7 @@ class FinanceTest extends TestCase
     public function test_super_admin_change_the_rates_and_a_receipt_already_issued_keeps_its_amounts(): void
     {
         $admin = User::factory()->create(['role' => User::ROLE_SUPER_ADMIN]);
-        $receipt = Receipt::factory()->paying(['transportation' => [200, 16]])->create();
+        $receipt = Receipt::factory()->paying(['transportation' => [200, 16]])->create(['contractor_id' => $this->contractor()->id]);
         $this->actingAs($admin)->get(route('configuration', 'receipt-fees'))->assertOk()->assertSee('Receipt Fees')->assertSee('Fees by Country');
 
         Livewire::actingAs($admin)->test(ReceiptFeesSection::class)->assertSet('rates.transportation', '200.00')->assertSet('rates.sst_percent', '8.00')

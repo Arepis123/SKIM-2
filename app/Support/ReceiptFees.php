@@ -12,8 +12,10 @@ use App\Models\Setting;
  * Configuration > Finance; they start from what legacy's receipts charged in Dec 2026. A receipt keeps its own amounts,
  * so a new rate changes only the receipts made after it.
  *
- * Each fee has its "label" ("printed": as legacy's receipt has it, where that is shorter), who it is paid to ("payee"),
- * whether it has SST ("sst": CLAB's own service tax, but for insurance the insurer's, sstIsClabs), and one of:
+ * Each fee has its "label" ("printed": as legacy's receipt has it, where that is shorter; "advised": as a payment advice has
+ * it, where the label needs its payee beside it to be understood), who it is paid to ("payee"),
+ * whether it has SST ("sst": CLAB's own service tax, but for insurance the insurer's, sstIsClabs), whether it is no longer
+ * charged ("old": only on receipts already issued), and one of:
  *  - "rate": so much a worker, kept in Configuration > Finance > Receipt Fees;
  *  - "country": so much a worker by nationality, a list_options column (Configuration > Finance > Fees by Country, and
  *    Labour > Cancel Permit Fees);
@@ -25,7 +27,7 @@ class ReceiptFees
 {
     /** Whom each fee is paid to, in the order of legacy's form. */
     public const PAYEES = [
-        'clab' => 'CLAB',
+        'clab' => 'CLAB (with SST)',
         'renewal_permit' => 'Renewal permit',
         'contractor_registration' => 'Contractor registration',
         'contractor_renewal' => 'Contractor renewal',
@@ -41,30 +43,37 @@ class ReceiptFees
         'others' => 'Others (no SST)',
     ];
 
-    /** @var array<string, array{payee: string, label: string, printed?: string, sst?: bool, rate?: float, country?: string, premium?: bool, describe?: bool}> */
+    /** On a payment advice, the fees CLAB collects for others. Any other fee is CLAB's own. */
+    private const COLLECTED_FOR = ['jim' => 'Immigration (JIM)', 'fomema' => 'FOMEMA', 'insurance' => 'Insurance', 'others' => 'Others'];
+
+    /** @var array<string, array{payee: string, label: string, printed?: string, advised?: string, sst?: bool, rate?: float, country?: string, premium?: bool, describe?: bool, old?: bool}> */
     private const FEES = [
-        'clab_admin' => ['payee' => 'clab', 'label' => 'Admin / agency fee', 'sst' => true, 'rate' => 300],
+        // In the order Finance gave for VDR (28 Dec 2026). A VDR Outsource's admin fee was the special quota's before.
+        'clab_admin' => ['payee' => 'clab', 'label' => 'Admin fees', 'sst' => true, 'rate' => 300],
+        'quota_admin' => ['payee' => 'clab', 'label' => 'Admin fees (VDR Outsource)', 'printed' => 'Admin fees', 'advised' => 'Admin fees', 'sst' => true, 'rate' => 200],
+        'transportation' => ['payee' => 'clab', 'label' => 'Transportation & documentation fees', 'sst' => true, 'rate' => 200],
         'clab_transit_centre' => ['payee' => 'clab', 'label' => 'Transit centre', 'sst' => true, 'rate' => 300],
+        'fomema_processing' => ['payee' => 'clab', 'label' => 'FOMEMA processing fees', 'sst' => true, 'rate' => 20],
         'clab_green_card' => ['payee' => 'clab', 'label' => 'Green card', 'sst' => true, 'rate' => 115],
 
-        'renewal_admin' => ['payee' => 'renewal_permit', 'label' => 'Admin fee', 'printed' => 'Admin fee ext', 'sst' => true, 'rate' => 300],
-        'renewal_admin_year_11' => ['payee' => 'renewal_permit', 'label' => 'Admin fee (year 11 and above)', 'printed' => 'Admin fee year 11 & above', 'sst' => true, 'rate' => 500],
+        'renewal_admin' => ['payee' => 'renewal_permit', 'label' => 'Admin fee', 'printed' => 'Admin fee ext', 'advised' => 'Admin fee (renewal)', 'sst' => true, 'rate' => 300],
+        'renewal_admin_year_11' => ['payee' => 'renewal_permit', 'label' => 'Admin fee (year 11 and above)', 'printed' => 'Admin fee year 11 & above', 'advised' => 'Admin fee (renewal, year 11 and above)', 'sst' => true, 'rate' => 500],
         'renewal_green_card' => ['payee' => 'renewal_permit', 'label' => 'Green card', 'sst' => true, 'rate' => 60],
 
-        'rehiring_1' => ['payee' => 'rehiring', 'label' => '1st payment', 'sst' => true],
-        'rehiring_2' => ['payee' => 'rehiring', 'label' => '2nd payment', 'sst' => true],
+        'rehiring_1' => ['payee' => 'rehiring', 'label' => '1st payment', 'advised' => 'Rehiring, 1st payment', 'sst' => true],
+        'rehiring_2' => ['payee' => 'rehiring', 'label' => '2nd payment', 'advised' => 'Rehiring, 2nd payment', 'sst' => true],
 
-        'local_disbursement' => ['payee' => 'local_worker', 'label' => 'Disbursement', 'sst' => true],
-        'local_reimbursement' => ['payee' => 'local_worker', 'label' => 'Reimbursement', 'sst' => true],
+        'local_disbursement' => ['payee' => 'local_worker', 'label' => 'Disbursement', 'advised' => 'Disbursement (local worker)', 'sst' => true, 'old' => true],
+        'local_reimbursement' => ['payee' => 'local_worker', 'label' => 'Reimbursement', 'advised' => 'Reimbursement (local worker)', 'sst' => true, 'old' => true],
 
-        'green_card_new' => ['payee' => 'green_card', 'label' => 'New', 'sst' => true],
-        'green_card_renew' => ['payee' => 'green_card', 'label' => 'Renew', 'sst' => true],
+        'green_card_new' => ['payee' => 'green_card', 'label' => 'New', 'advised' => 'Green card (new)', 'sst' => true],
+        'green_card_renew' => ['payee' => 'green_card', 'label' => 'Renew', 'advised' => 'Green card (renewal)', 'sst' => true],
 
-        'membership' => ['payee' => 'clab_fee', 'label' => 'Membership', 'sst' => true],
-        'introducer' => ['payee' => 'clab_fee', 'label' => 'Introducer', 'sst' => true],
+        'membership' => ['payee' => 'clab_fee', 'label' => 'Membership', 'sst' => true, 'old' => true],
+        'introducer' => ['payee' => 'clab_fee', 'label' => 'Introducer', 'sst' => true, 'old' => true],
 
         'jim_plks' => ['payee' => 'jim', 'label' => 'PLKS', 'rate' => 60],
-        'jim_fees' => ['payee' => 'jim', 'label' => 'Fees', 'rate' => 125],
+        'jim_fees' => ['payee' => 'jim', 'label' => 'Fees', 'advised' => 'Processing fee', 'rate' => 125],
         'jim_visa' => ['payee' => 'jim', 'label' => 'Visa', 'country' => 'visa_fee'],
         'jim_levy' => ['payee' => 'jim', 'label' => 'Levy (normal)', 'rate' => 1850],
         'jim_levy_year_11' => ['payee' => 'jim', 'label' => 'Levy (year 11 and above)', 'rate' => 6000],
@@ -72,7 +81,7 @@ class ReceiptFees
         'jim_levy_6_months' => ['payee' => 'jim', 'label' => 'Levy (6 months, G1-G3)'],
         'jim_special_pass' => ['payee' => 'jim', 'label' => 'Special Pass (SP)', 'printed' => 'SP', 'rate' => 20],
         'jim_cancel_permit' => ['payee' => 'jim', 'label' => 'Cancel Permit (CP)', 'printed' => 'CP', 'country' => 'cancel_permit_fee'],
-        'jim_compound' => ['payee' => 'jim', 'label' => 'Compound'],
+        'jim_compound' => ['payee' => 'jim', 'label' => 'Compound', 'rate' => 1000],
 
         // FOMEMA's price has SST in it already: CLAB passes it on and charges none itself. Set in Renewal > FOMEMA Fees.
         'fomema_medical' => ['payee' => 'fomema', 'label' => 'Medical'],
@@ -82,29 +91,30 @@ class ReceiptFees
         'insurance_fwhs' => ['payee' => 'insurance', 'label' => 'Hospital insurance (FWHS)', 'printed' => 'FWHS', 'sst' => true, 'premium' => true],
         'insurance_fwcs' => ['payee' => 'insurance', 'label' => 'Workmen compensation (FWCS)', 'printed' => 'FWCS', 'sst' => true],
 
-        'transit_fees' => ['payee' => 'transit_centre', 'label' => 'Fees', 'sst' => true],
-        'transit_green_card' => ['payee' => 'transit_centre', 'label' => 'Green card', 'sst' => true],
+        'transit_fees' => ['payee' => 'transit_centre', 'label' => 'Fees', 'advised' => 'Transit centre', 'sst' => true, 'old' => true],
+        'transit_green_card' => ['payee' => 'transit_centre', 'label' => 'Green card', 'sst' => true, 'old' => true],
 
         // What legacy's remarks say its "Others" amounts were for
-        'fomema_processing' => ['payee' => 'others_sst', 'label' => 'FOMEMA processing fee', 'sst' => true, 'rate' => 20],
-        'special_pass_processing' => ['payee' => 'others_sst', 'label' => 'SP processing fee', 'sst' => true, 'rate' => 500],
-        'transportation' => ['payee' => 'others_sst', 'label' => 'Transportation and documentation', 'sst' => true, 'rate' => 200],
-        'quota_admin' => ['payee' => 'others_sst', 'label' => 'Admin fee (special quota)', 'sst' => true, 'rate' => 200],
-        'quota_documentation' => ['payee' => 'others_sst', 'label' => 'Documentation fee (special quota)', 'sst' => true, 'rate' => 200],
+        'special_pass_processing' => ['payee' => 'others_sst', 'label' => 'SP processing fee', 'advised' => 'Special Pass processing fee', 'sst' => true, 'rate' => 500],
+        'quota_documentation' => ['payee' => 'others_sst', 'label' => 'Documentation fee (special quota)', 'sst' => true, 'rate' => 200, 'old' => true],
         'sicw_admin' => ['payee' => 'others_sst', 'label' => 'SICW admin fee', 'sst' => true, 'rate' => 50],
         'sicw_renewal_admin' => ['payee' => 'others_sst', 'label' => 'SICW renewal admin fee', 'sst' => true, 'rate' => 25],
         'green_card_processing' => ['payee' => 'others_sst', 'label' => 'Green card processing fee', 'sst' => true, 'rate' => 20],
-        'other_fees' => ['payee' => 'others_sst', 'label' => 'Other fees', 'sst' => true, 'describe' => true],
+        'other_fees' => ['payee' => 'others_sst', 'label' => 'Amount (with SST)', 'printed' => 'Other fees', 'advised' => 'Other fees', 'sst' => true, 'describe' => true],
 
         'salary_deposit' => ['payee' => 'others', 'label' => 'Salary deposit', 'rate' => 1700],
         'sicw_class' => ['payee' => 'others', 'label' => 'SICW class', 'rate' => 40],
         'sicw_green_card' => ['payee' => 'others', 'label' => 'SICW green card', 'rate' => 35],
         'green_card_replacement' => ['payee' => 'others', 'label' => 'Green card replacement', 'rate' => 60],
+        'transfer_endorsement' => ['payee' => 'others', 'label' => 'Transfer endorsement', 'rate' => 200],
         'fomema_appeal' => ['payee' => 'others', 'label' => 'FOMEMA appeal'],
         'guarantee_deposit' => ['payee' => 'others', 'label' => 'Guarantee deposit'],
         'excess_payment' => ['payee' => 'others', 'label' => 'Excess payment'],
-        'other_charges' => ['payee' => 'others', 'label' => 'Other charges', 'describe' => true],
+        'other_charges' => ['payee' => 'others', 'label' => 'Amount (without SST)', 'printed' => 'Other charges', 'advised' => 'Other charges', 'describe' => true],
     ];
+
+    /** The fees of a renewal that are others from year 11 on. */
+    public const FROM_YEAR_11 = ['renewal_admin' => 'renewal_admin_year_11', 'jim_levy' => 'jim_levy_year_11'];
 
     /** Rates that aren't one fee's: each with its label and starting value (Configuration > Finance > Receipt Fees). */
     public const OTHER_RATES = [
@@ -157,6 +167,7 @@ class ReceiptFees
         $terms = fn (string $payee, string $label): array => collect(Contractor::MEMBERSHIP_TERMS)
             ->mapWithKeys(fn (int $price, int $years): array => ["{$payee}_{$years}" => [
                 'payee' => $payee, 'label' => "{$label} {$years} ".str('year')->plural($years), 'fixed' => $price,
+                'advised' => 'Contractor '.lcfirst($label)." ({$years} ".str('year')->plural($years).')',
             ]])->all();
 
         return $all = collect(self::FEES + $terms('contractor_registration', 'Registration') + $terms('contractor_renewal', 'Renewal'))
@@ -170,6 +181,12 @@ class ReceiptFees
         return self::all()[$fee] ?? null;
     }
 
+    /** Whether it is still charged, so that a receipt or payment advice can take it. */
+    public static function isCharged(string $fee): bool
+    {
+        return ! (self::find($fee)['old'] ?? false);
+    }
+
     /** "Levy (normal)". */
     public static function label(string $fee): string
     {
@@ -180,6 +197,21 @@ class ReceiptFees
     public static function printedLabel(string $fee): string
     {
         return mb_strtoupper(self::find($fee)['printed'] ?? self::label($fee));
+    }
+
+    /** As on the printed payment advice: "Admin fee (renewal)", "Insurance Guarantee (IG)". */
+    public static function advisedLabel(string $fee): string
+    {
+        return self::find($fee)['advised'] ?? self::label($fee);
+    }
+
+    /**
+     * Whose fee it is, on the printed payment advice: "CLAB", "Immigration (JIM)". Not "paid to", as the contractor pays
+     * all of it to CLAB.
+     */
+    public static function collectedFor(string $fee): string
+    {
+        return self::COLLECTED_FOR[self::find($fee)['payee'] ?? 'others'] ?? 'CLAB';
     }
 
     /**

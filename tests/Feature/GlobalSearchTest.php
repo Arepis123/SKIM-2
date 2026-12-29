@@ -87,6 +87,19 @@ class GlobalSearchTest extends TestCase
 
         Livewire::actingAs($this->staff())->test(GlobalSearch::class)->set('query', 'L9103663')
             ->assertSeeInOrder(['Labours', 'Ram Bahadur Rai', 'L9103663', 'Hired', 'Actions', 'Apply for leave for Ram Bahadur Rai']);
+
+        // Back through VDR, they have a new record: that one first, and what to do next is for it, whatever the names
+        $new = $this->worker($c, 'Ram Bahadur Rai', 'L9103663');
+        $ram->update(['name' => 'Ram Bahadur', 'status' => 'inactive', 'substatus' => 'Com/Deported', 'came_back_as_id' => $new->id]);
+        $groups = collect($this->search($this->staff(), 'L9103663'))->keyBy('key');
+        $this->assertSame([$new->id, $ram->id], array_column($groups['labours']['items'], 'id'));
+        $this->assertSame(route('labour.leave.create', ['worker' => $new->id]), $groups['actions']['items'][0]['url']);
+
+        // On a new passport since: by the one before, still on the old record, the new one comes first too
+        Worker::replacing('Edit Worker', fn () => $new->update(['passport_no' => 'L7777777']));
+        $groups = collect($this->search($this->staff(), 'L9103663'))->keyBy('key');
+        $this->assertSame([$new->id, $ram->id], array_column($groups['labours']['items'], 'id'));
+        $this->assertSame(route('labour.leave.create', ['worker' => $new->id]), $groups['actions']['items'][0]['url']);
     }
 
     public function test_company_name_and_clab_id_find_the_contractor(): void
@@ -171,6 +184,7 @@ class GlobalSearchTest extends TestCase
         $this->assertSame(['Leave Application'], $titles($staff, 'menus'));
         $this->assertSame(['New leave application'], $titles($staff, 'actions'));
         $this->assertSame(['Change Status', 'Change Status'], $titles($this->search($this->staff(), 'change status'), 'menus'));
+        $this->assertSame(['Candidates'], $titles($this->search($this->staff(), 'candidates'), 'menus'));
 
         $management = $this->search($this->management(), 'a');
         $this->assertNotContains('All Labours', $titles($management, 'menus'));

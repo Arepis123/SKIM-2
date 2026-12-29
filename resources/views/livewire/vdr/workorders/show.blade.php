@@ -15,6 +15,8 @@
         $problem = $workorder->quotaProblem();
         $expiryTone = $quota?->expiryTone();
         $ptm = $workorder->batches->sum('ptm_count');
+        // A rejected batch that gave its places back no longer counts
+        $batchCount = $workorder->batches->whereNull('places_released_at')->count();
     @endphp
 
     {{-- Header --}}
@@ -70,7 +72,7 @@
         </x-stat>
 
         <x-stat label="Applied for" icon="user-plus" color="blue" :value="$used">
-            In {{ $workorder->batches->count() }} {{ str('batch')->plural($workorder->batches->count()) }}{{ $ptm ? ' · '.$ptm.' did not turn up' : '' }}
+            In {{ $batchCount }} {{ str('batch')->plural($batchCount) }}{{ $ptm ? ' · '.$ptm.' did not turn up' : '' }}
         </x-stat>
 
         <x-stat label="Places left" icon="layers" color="violet" :value="$left" :tone="$quota?->isExpired() && $left ? 'expired' : null">
@@ -126,7 +128,12 @@
                         <flux:table.cell>{{ $batch->submitted_at->format('d M Y') }}</flux:table.cell>
                         <flux:table.cell>{{ $batch->country }}</flux:table.cell>
                         <flux:table.cell>{{ $batch->receipt_no ?? '—' }}</flux:table.cell>
-                        <flux:table.cell align="end" class="tabular">{{ $batch->workers_count }}</flux:table.cell>
+                        <flux:table.cell align="end" class="tabular">
+                            {{ $batch->workers_count }}
+                            @if ($batch->places_released_at)
+                                <flux:text size="sm">Places given back</flux:text>
+                            @endif
+                        </flux:table.cell>
                         <flux:table.cell>
                             OWN {{ $batch->own_count }} · CLAB {{ $batch->workers_count - $batch->own_count }}
                             @if ($batch->ptm_count)
@@ -136,6 +143,9 @@
                         <flux:table.cell align="end" class="tabular">{{ $leftAfter[$batch->id] }}</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge size="sm" :color="$batch->stageColor()" inset="top bottom">{{ $batch->stageLabel() }}</flux:badge>
+                            @if ($batch->to_arrive_count && in_array($batch->status, ['arrived', 'handed_over'], true))
+                                <flux:badge size="sm" color="amber" inset="top bottom">{{ $batch->to_arrive_count }} still to arrive</flux:badge>
+                            @endif
                             <x-done-badge :record="$batch" inset="top bottom" />
                         </flux:table.cell>
                     </flux:table.row>

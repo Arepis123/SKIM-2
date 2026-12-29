@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\IsFeeLine;
+use App\Support\ReceiptFees;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -17,5 +18,11 @@ class PaymentAdviceLine extends Model
     public function paymentAdvice(): BelongsTo
     {
         return $this->belongsTo(PaymentAdvice::class);
+    }
+
+    /** As printed on the advice, with what it is for where the label doesn't say: "Other fees: Late collection". */
+    public function printed(): string
+    {
+        return ReceiptFees::advisedLabel($this->fee).($this->description ? ': '.$this->description : '');
     }
 }

@@ -20,10 +20,10 @@ use Illuminate\Support\Facades\DB;
  * It is sent with send(): its kind's steps (ApprovalFlow, Configuration > Approval Steps) are copied into the round
  * (steps(), ApprovalRequestStep) and decided one after the other in Notifications, each by its approver (read live), by
  * whoever stands in for them while they are away (ApprovalDelegation), or by any Super Admin for them, the first
- * decision counting. Pending while open; approved once its last step is, or rejected at any step (canBeRejected). One
- * with a draft to go back to (all but leave and Special Pass) may also be returned for correction at any step, or taken
- * back by whoever sent it (takeBack, but for payment requests): sending it again is a new request, for a new round from
- * the first step. Who decided each step, for whom and as what is kept on the step.
+ * decision counting. Pending while open; approved once its last step is, or rejected at any step (canBeRejected). It may
+ * also be returned for correction at any step, or taken back by whoever sent it (takeBack, but for payment requests),
+ * which makes the application a draft: sending it again is a new request, for a new round from the first step. Who
+ * decided each step, for whom and as what is kept on the step.
  *
  * Its approvers are notified as it reaches them, and see it from then; whoever asked sees where it waits ("Pending HOU
  * Operation"), and anyone who decided a step their own part ("Verified by you"), until it is decided (statusFor). The
@@ -378,6 +378,14 @@ class ApprovalRequest extends Model
             : null;
     }
 
+    /** How it ended, with the reason given: "Returned by Datuk Hamid on 24 Dec 2026: No ticket attached.", or null while it is open. */
+    public function endedLine(): ?string
+    {
+        return $this->decided_at && ! in_array($this->status, self::OPEN, true)
+            ? $this->statusLabel().($this->status === 'withdrawn' ? '' : ' by '.$this->deciderLabel()).' on '.$this->decided_at->format('d M Y').($this->decision_note ? ': '.$this->decision_note : '')
+            : null;
+    }
+
     /** Where staff carry on once it is decided. */
     public function recordUrl(): ?string
     {
@@ -488,12 +496,6 @@ class ApprovalRequest extends Model
     public function canBeRejected(): bool
     {
         return (bool) ($this->currentStep()?->flowStep?->flow ?? ApprovalFlow::ofType((string) $this->flow_type))?->can_reject;
-    }
-
-    /** Whether whoever decides it may return it for correction: one with a draft to go back to. */
-    public function canBeReturned(): bool
-    {
-        return (bool) $this->subject?->hasDraft();
     }
 
     /** Whether $user may take it back to its draft, to change it: it still waits, and they sent it, or they are a Super Admin. */
@@ -694,24 +696,25 @@ class ApprovalRequest extends Model
 
     /**
      * The step it waits at is decided by $by, under the lock (locking): checked again there, so the first decision
-     * counts and a later one changes nothing (its message is returned). Approved, it goes on to the next step, whose
-     * approver is told, or after the last the application is approved (GoesForApproval::approvedByAll) and whoever
-     * asked is told; rejected, it ends there; returned, it goes back to its draft, and they are told why. A decision for
-     * someone else (by the approver's stand-in, or a Super Admin) is marked so and logged as done for them, and they are
-     * told. Notices go out once it is saved.
+     * counts and a later one changes nothing (its message is returned), nor falls on the step after the one it was read
+     * at. Approved, it goes on to the next step, whose approver is told, or after the last the application is approved
+     * (GoesForApproval::approvedByAll) and whoever asked is told; rejected, it ends there; returned, it goes back to its
+     * draft, and they are told why. A decision for someone else (by the approver's stand-in, or a Super Admin) is marked
+     * so and logged as done for them, and they are told. Notices go out once it is saved.
      */
     private function decide(User $by, string $outcome, ?string $note): ?string
     {
         $note = trim((string) $note) ?: null;
-        $notices = self::locking($this->subject, function (Model $subject) use ($by, $outcome, $note) {
+        $seen = $this->currentStep();
+        $notices = self::locking($this->subject, function (Model $subject) use ($by, $outcome, $note, $seen) {
             $request = static::with(self::WITH_APPROVERS)->lockForUpdate()->findOrFail($this->id);
             $step = $request->currentStep();
 
-            if (! $step) {
+            if (! $step || ($seen && ! $seen->is($step))) {
                 return $request->alreadyDecidedMessage();
             }
             $capacity = $request->capacityOf($by);
-            abort_unless($capacity !== null && ($outcome !== 'returned' || $request->canBeReturned()) && ($outcome !== 'rejected' || $request->canBeRejected()), 403);
+            abort_unless($capacity !== null && ($outcome !== 'rejected' || $request->canBeRejected()), 403);
             if ($outcome === 'approved' && ($problem = $subject->approvalCheck())) {
                 return "Can't approve: {$problem}";
             }

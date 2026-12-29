@@ -126,6 +126,7 @@
 
             <flux:textarea wire:model="actionReason" label="Reason" rows="2" />
             <flux:date-picker wire:model="actionDate" label="Closing date" :max="today()->toDateString()" :min="$renewal->submitted_at->toDateString()" />
+            @include('livewire.renewals.partials.put-status-back')
 
             <div class="modal-actions">
                 <flux:modal.close>

@@ -89,6 +89,7 @@ trait ListsRecordWorkers
 
         return response()->streamDownload(function () use ($workers, $columns) {
             $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
             fputcsv($out, ['No.', ...array_keys($columns)]);
 
             foreach ($workers as $i => $worker) {

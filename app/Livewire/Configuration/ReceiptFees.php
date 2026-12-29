@@ -25,12 +25,12 @@ class ReceiptFees extends Component
         $this->fillFromSettings();
     }
 
-    /** @return array<string, array<string, string>> the fees with a rate, under whom each is paid to: payee => fee => label */
+    /** @return array<string, array<string, string>> the fees with a rate that are still charged, under whom each is paid to: payee => fee => label */
     public function feeGroups(): array
     {
         $groups = [];
         foreach (Fees::all() as $fee => $about) {
-            if (isset($about['rate'])) {
+            if (isset($about['rate']) && Fees::isCharged($fee)) {
                 $groups[Fees::payeeLabel($fee)][$fee] = $about['label'];
             }
         }

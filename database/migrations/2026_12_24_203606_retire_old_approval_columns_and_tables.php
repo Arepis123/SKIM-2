@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Schema;
  * HOU Operation's part of a local transfer (hou_*), and when a request reached the CEO.
  *
  * Nothing is lost yet: each record's values are copied to old_approval_columns first, and the tables of steps done are
- * kept as old_*. Both go once the approvals on production are checked against them. Run again, it skips what is done.
+ * kept as old_*. Both go once the approvals on production are checked against them
+ * (after-go-live/2026_12_25_175807_drop_old_approval_tables). Run again, it skips what is done.
  */
 return new class extends Migration
 {

@@ -9,6 +9,7 @@ use App\Models\Contractor;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
+use App\Models\VdrBatchWorker;
 use App\Models\VdrBiodata;
 use App\Models\VdrDocument;
 use App\Models\VdrLog;
@@ -35,9 +36,10 @@ use Illuminate\Support\Str;
  * batches are further along: drafts are a few days old, completed ones months old. Some workers did not turn
  * up (PTM); the batch after one with PTM workers is a replacement batch. A pool of biodata not yet applied for
  * stands in for the recruitment system. About one workorder in four is for Outsource workers, the rest for Normal:
- * their batches' workers go to the contractor on CLAB's 12-month contract (generated before the handover; half the
- * outsource batches still waiting for their handover have it already). Each worker's own contract row comes from
- * WorkerContractSeeder.
+ * their batches' workers come on an eVisa instead of a Calling Visa, and go to the contractor on CLAB's 12-month
+ * contract (generated before the handover; half the outsource batches still waiting for their handover have it
+ * already). Each worker's own contract row comes from WorkerContractSeeder. In a few batches that arrived, a worker is
+ * still to come.
  *
  * CLAB's own quotas (CLAB_QUOTAS): each batch went to FWCMS under the valid one expiring soonest with room for
  * it (a case-to-case quota for its contractor first), so the older ones are used up or expired. Workers handed
@@ -227,7 +229,7 @@ class VdrSeeder extends Seeder
         $handedOver = DB::table('vdr_batch_workers')->whereNotNull('worker_id')->pluck('worker_id');
         $contractorIds = Worker::whereKey($handedOver)->distinct()->pluck('contractor_id');
         Worker::whereKey($handedOver)->delete();
-        foreach (['vdr_documents', 'vdr_logs', 'old_vdr_approval_steps', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders', 'vdr_biodata'] as $table) {
+        foreach (['vdr_documents', 'vdr_logs', 'vdr_batch_workers', 'vdr_batches', 'vdr_quotas', 'vdr_workorders', 'vdr_biodata'] as $table) {
             DB::table($table)->delete();
         }
 
@@ -602,7 +604,7 @@ class VdrSeeder extends Seeder
             'country' => $batch['country'],
             'branch' => $branch,
             'submitted_at' => $batch['at'],
-            'receipt_no' => $rank > 0 || $this->chance(50) ? sprintf('OR%06d-%s', mt_rand(100000, 199999), $branch) : null,
+            'receipt_no' => $rank > 0 || $this->chance(50) ? sprintf('OR%06d-KL', mt_rand(100000, 199999)) : null,
             // Whoever keyed it in at the counter; its person in charge is whoever processes it (round)
             'attending_officer' => $this->pick(self::OFFICERS),
             'sender_name' => $contractor->pic_name,
@@ -817,8 +819,9 @@ class VdrSeeder extends Seeder
                 'cv_fee_paid_at' => $visa->copy()->subDays(mt_rand(1, 3))->max($submitted)->toDateString(),
                 'cv_expires_at' => $visa->copy()->addMonths(3)->subDay()->toDateString(),
             ]);
-            $this->log($batch, $visa, 'Calling Visa approved.', $officer);
+            $this->log($batch, $visa, $batch->workorder->isOutsource() ? 'Visa approved. eVisas printed.' : 'Calling Visa approved.', $officer);
         }
+        $this->visaDates($batch, $rank);
         if ($plan['status'] === 'closed') {
             $this->log($batch, $batch->closed_at->copy()->setTime(mt_rand(9, 16), mt_rand(0, 59)), 'Batch closed: '.$batch->close_reason, $officer);
 
@@ -831,7 +834,17 @@ class VdrSeeder extends Seeder
         $arrivedAt = Carbon::parse($arrived)->setTime(mt_rand(9, 16), mt_rand(0, 59));
         $came = $plan['size'] - $plan['ptm'];
         $batch->update(['arrived_at' => $arrivedAt->toDateString()]);
-        $this->log($batch, $arrivedAt, "Workers arrived: {$came} of {$plan['size']}".($plan['ptm'] ? ", {$plan['ptm']} did not turn up (PTM)." : '.'), $officer);
+        // They come over a few days, the last of them before the handover (a week after the first at the soonest)
+        $lastDay = $arrivedAt->copy()->addDays(6)->toDateString();
+        $batch->workers()->whereDate('entry_date', '>', $lastDay)->update(['entry_date' => $lastDay]);
+        $batch->workers()->where('is_ptm', true)->update(['ptm_at' => $arrivedAt->toDateString()]);
+        // One batch in three still waits for its last worker (picked by number)
+        $late = $rank === 4 && $came >= 3 && $batch->batch_no % 3 === 0;
+        if ($late) {
+            $batch->workers()->whereNotNull('entry_date')->reorder('entry_date', 'desc')->orderByDesc('id')->first()->update(['entry_date' => null]);
+            $came--;
+        }
+        $this->arrivals($batch, $arrivedAt, $officer);
         $outsource = $batch->workorder->isOutsource();
         if ($rank < 5) {
             // Half the outsource batches waiting for their handover already have their contract (picked by number)
@@ -852,23 +865,74 @@ class VdrSeeder extends Seeder
         $this->joinLabour($batch, $handedOver, $completed, $contractEnd);
         $batch->update(['handed_over_at' => $handedOver->toDateString()]);
         $this->log($batch, $handedOver, "Handed over to the contractor: {$came} ".str('worker')->plural($came).' added to Labour. PLKS applied for.'
-            .($contractEnd ? " On contract for {$batch->contractPeriodLabel()}, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $officer);
+            .($contractEnd ? " On contract for one year, due back with CLAB by {$contractEnd->format('d M Y')}." : ''), $officer);
         if ($completed) {
             $batch->update(['completed_at' => $completed->toDateString()]);
+            $batch->workers()->whereNotNull('worker_id')->update(['plks_printed_at' => $completed->toDateString()]);
             $this->log($batch, $completed, "PLKS issued for {$came} ".str('worker')->plural($came).'. Batch completed.', $officer);
         }
     }
 
+    /** A line in the log for each date its workers came, those who did not turn up (PTM) said on the first. */
+    private function arrivals(VdrBatch $batch, Carbon $firstAt, string $by): void
+    {
+        $workers = $batch->workers()->get();
+        $ptm = $workers->where('is_ptm', true)->count();
+        $came = 0;
+        foreach ($workers->whereNotNull('entry_date')->countBy(fn (VdrBatchWorker $worker) => $worker->entry_date->toDateString())->sortKeys() as $date => $count) {
+            $came += $count;
+            $left = $workers->count() - $ptm - $came;
+            $this->log($batch, $firstAt->copy()->setDateFrom(Carbon::parse($date)), $count.' '.str('worker')->plural($count).' arrived on '.Carbon::parse($date)->format('d M Y').": {$came} of {$workers->count()}"
+                .($left ? ' so far' : '').($ptm ? ", {$ptm} did not turn up (PTM)" : '').($left ? ", {$left} still to arrive." : '.'), $by);
+        }
+    }
+
     /**
-     * An outsource batch's contract, generated at $at by $by and planned to start on $startsOn (three days on if not
-     * given). The handover date sets the final dates, so a batch handed over is given its handover date.
+     * When each worker's Calling Visa was printed (within days of its approval; a few of a batch still waiting for its
+     * arrival are not yet) and when their eVisa was submitted and printed. Worked out from the worker's ID, not drawn, so
+     * the rest of the demo data stays the same. Outsource workers have only an eVisa, which every one who came has.
+     */
+    private function visaDates(VdrBatch $batch, int $rank): void
+    {
+        $outsource = $batch->workorder->isOutsource();
+        foreach ($batch->workers()->get() as $worker) {
+            $turn = $worker->id % 7;
+            if ($outsource) {
+                $printed = $rank >= 3 && ! ($batch->status === 'visa_approved' && $turn === 0) ? $batch->visa_approved_at->copy()->addDays($rank === 3 ? $turn % 3 : 0)->min(today()) : null;
+                $worker->update([
+                    'cv_receipt_no' => null, 'cv_fee_paid_at' => null, 'cv_expires_at' => null,
+                    'evisa_submitted_at' => ($printed ?? $batch->fwcms_submitted_at)->copy()->subDays($printed ? 3 : 0)->max($batch->fwcms_submitted_at)->toDateString(),
+                    'evisa_printed_at' => $printed?->toDateString(),
+                ]);
+
+                continue;
+            }
+            $cv = $rank >= 3 ? $batch->visa_approved_at->copy()->addDays($rank === 3 ? $turn % 3 : 0) : null;
+            if ($rank === 3 && $batch->status === 'visa_approved' && $turn === 0) {
+                $worker->cv_receipt_no = null;
+                $cv = null;
+            }
+            $submitted = ($cv ?? $batch->fwcms_submitted_at)->copy()->addDays($turn % 3);
+            $printed = $submitted->copy()->addDays(3 + $turn);
+            $before = $worker->entry_date ?? $batch->closed_at ?? today()->addDay();
+            $worker->update([
+                'cv_printed_at' => $cv?->min(today())->toDateString(),
+                'evisa_submitted_at' => $submitted->lt($before) && $turn !== 5 ? $submitted->toDateString() : null,
+                'evisa_printed_at' => $rank >= 3 && $printed->lt($before) && $turn !== 5 ? $printed->toDateString() : null,
+            ]);
+        }
+    }
+
+    /**
+     * The contract of an outsource batch's workers who came, generated at $at by $by and planned to start on $startsOn
+     * (three days on if not given). The handover date sets the final dates, so those handed over are given theirs.
      */
     private function contract(VdrBatch $batch, Carbon $at, string $by, ?Carbon $startsOn = null): void
     {
         $startsOn ??= $at->copy()->addDays(3)->startOfDay();
-        $batch->update([
+        $batch->workers()->whereNotNull('entry_date')->update([
+            'contract_months' => OutsourceContract::MONTHS,
             'contract_starts_at' => $startsOn->toDateString(),
-            'contract_ends_at' => OutsourceContract::end($startsOn)->toDateString(),
             'contract_generated_at' => $at,
             'contract_generated_by' => $by,
         ]);
@@ -897,7 +961,7 @@ class VdrSeeder extends Seeder
             ]);
             $labour->setTrades($worker->labourTrades());
             $labour->employments()->create(['contractor_id' => $contractorId, 'started_at' => $handedOver->toDateString(), 'created_at' => $handedOver]);
-            $worker->update(['worker_id' => $labour->id]);
+            $worker->update(['worker_id' => $labour->id, 'handed_over_at' => $handedOver->toDateString()]);
         }
     }
 

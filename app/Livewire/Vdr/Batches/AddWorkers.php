@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 
 /**
- * VDR > Batch > Add workers (/vdr/batches/{batch}/add-workers): more workers for a draft batch, from the biodata of
+ * VDR > Batch > Add workers (/vdr/batches/{batch}/add-workers): more workers for a draft batch, from the candidates of
  * the batch's country, within the workorder's quota. Once the batch has left draft, it goes back to the batch page.
  */
 class AddWorkers extends Component
@@ -44,6 +44,9 @@ class AddWorkers extends Component
     public function submit()
     {
         abort_unless($this->batch->canChangeWorkers(), 400);
+        if ($this->dropUnavailable()) {
+            return null;
+        }
         $this->validate($this->biodataRules(), $this->biodataMessages());
 
         $picked = $this->pickedBiodata();

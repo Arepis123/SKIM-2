@@ -22,7 +22,7 @@
     </div>
 
     <x-callout-stack>
-        {{-- Ready to process, or approved and to pay, for those on their status lists --}}
+        {{-- Ready to process, rejected in approval and to close off, or approved and to pay, for those they wait for --}}
         @php
             $mine = $this->waitingForMe;
             $payments = $this->paymentsForMe;
@@ -38,7 +38,9 @@
                         ])->filter()->join(' and ') }} waiting for you
                     </flux:callout.heading>
                     <flux:callout.text>
-                        {{ $mine->isNotEmpty() ? 'To be processed: '.$names($mine->pluck('workorder_no')).'.' : '' }}
+                        @php [$toCloseOff, $toProcess] = $mine->partition->isToCloseOff(); @endphp
+                        {{ $toProcess->isNotEmpty() ? 'To be processed: '.$names($toProcess->pluck('workorder_no')).'.' : '' }}
+                        {{ $toCloseOff->isNotEmpty() ? 'Rejected, to close off: '.$names($toCloseOff->pluck('workorder_no')).'.' : '' }}
                         {{ $payments->isNotEmpty() ? 'To pay: '.$names($payments->pluck('reference_no')).'.' : '' }}
                     </flux:callout.text>
                     <x-slot name="actions">
@@ -99,7 +101,7 @@
 
                         <flux:separator variant="subtle" />
 
-                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals for you to process, or with a payment for you to mark paid." />
+                        <flux:switch wire:model.live="waiting" label="Waiting for you" description="Renewals for you to process, or to close off once rejected, or with a payment for you to mark paid." />
                     </div>
                 </flux:popover>
             </flux:dropdown>

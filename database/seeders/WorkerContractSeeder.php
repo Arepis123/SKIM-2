@@ -4,7 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Contractor;
 use App\Models\LocalTransfer;
-use App\Models\VdrBatch;
+use App\Models\VdrBatchWorker;
 use App\Models\Worker;
 use App\Models\WorkerContract;
 use App\Models\WorkerEmployment;
@@ -33,12 +33,11 @@ class WorkerContractSeeder extends Seeder
             }
         }
 
-        $batches = VdrBatch::with('workorder', 'workers.labourWorker')->whereNotNull('contract_generated_at')->whereNotNull('handed_over_at')->orderBy('handed_over_at')->get();
-        foreach ($batches as $batch) {
-            foreach ($batch->workers->pluck('labourWorker')->filter() as $worker) {
-                $this->contract($worker, $batch->workorder->contractor_id, $batch->contractMonths(), $batch->contract_starts_at,
-                    $batch->contract_ends_at, ['vdr_batch_id' => $batch->id], $batch->contract_generated_by);
-            }
+        $placed = VdrBatchWorker::with('batch.workorder', 'labourWorker')->whereNotNull('contract_generated_at')->whereNotNull('handed_over_at')->whereHas('labourWorker')
+            ->orderBy('handed_over_at')->orderBy('id')->get();
+        foreach ($placed as $worker) {
+            $this->contract($worker->labourWorker, $worker->batch->workorder->contractor_id, $worker->contract_months, $worker->contract_starts_at,
+                $worker->contractEndsAt(), ['vdr_batch_id' => $worker->vdr_batch_id], $worker->contract_generated_by);
         }
     }
 

@@ -130,11 +130,11 @@ class Index extends Component
         $this->resetPage();
     }
 
-    /** Renewals with FOMEMA started for the current user to process, longest waiting first. */
+    /** Renewals with FOMEMA started for the current user to process, and rejected ones for them to close off, longest waiting first. */
     #[Computed]
     public function waitingForMe(): Collection
     {
-        return OutsourceRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no']);
+        return OutsourceRenewal::waitingFor(auth()->user())->orderBy('updated_at')->get(['id', 'workorder_no', 'status']);
     }
 
     /** Payment requests approved, for the current user to mark paid, longest waiting first. */

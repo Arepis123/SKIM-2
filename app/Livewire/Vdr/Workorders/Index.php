@@ -53,7 +53,7 @@ class Index extends Component
     #[Url(except: '')]
     public string $stage = '';
 
-    /** Workorders with a batch waiting for a status the current user ticks: Received or Processed. */
+    /** Workorders with a batch waiting for the current user: to tick Received or Processed, or to close off once rejected. */
     #[Url(except: false)]
     public bool $waiting = false;
 
@@ -168,11 +168,12 @@ class Index extends Component
     #[Computed]
     public function dueBackBatches()
     {
-        return VdrBatch::dueBackToClab()->orderBy('contract_ends_at')->get(['id', 'batch_no', 'contract_ends_at']);
+        return VdrBatch::dueBackToClab()->withDueBack()->orderBy('due_back_at')->get();
     }
 
     /**
-     * Batches waiting for a status the current user ticks, by the stage they are at (VdrBatch::TICKS), longest waiting first.
+     * Batches waiting for the current user, by the stage they are at: to tick (VdrBatch::TICKS), or to close off once
+     * rejected in approval, longest waiting first.
      *
      * @return Collection<string, Collection<int, VdrBatch>>
      */
@@ -228,15 +229,6 @@ class Index extends Component
         return isset(Worker::TYPES[$this->workerType]) ? Worker::TYPES[$this->workerType].' tab' : 'All tab';
     }
 
-    /** @return array<string, int> workorders of each worker type, and in all (the tabs) */
-    #[Computed]
-    public function typeCounts(): array
-    {
-        $counts = VdrWorkorder::query()->selectRaw('worker_type, count(*) as total')->groupBy('worker_type')->pluck('total', 'worker_type')->all();
-
-        return ['all' => array_sum($counts)] + $counts;
-    }
-
     /** Workorders in the tab whose quota is in each state (for the quota filter). */
     #[Computed]
     public function quotaCounts(): array
@@ -250,9 +242,7 @@ class Index extends Component
     #[Computed]
     public function stageCounts(): array
     {
-        return VdrBatch::query()
-            ->when(isset(Worker::TYPES[$this->workerType]), fn ($q) => $q->whereHas('workorder', fn ($q) => $q->where('worker_type', $this->workerType)))
-            ->selectRaw('status, count(distinct vdr_workorder_id) as total')->groupBy('status')->pluck('total', 'status')->all();
+        return VdrBatch::stageCounts(isset(Worker::TYPES[$this->workerType]) ? $this->workerType : null, 'vdr_batches.vdr_workorder_id');
     }
 
     public function render()
