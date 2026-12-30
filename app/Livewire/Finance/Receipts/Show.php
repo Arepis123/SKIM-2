@@ -12,8 +12,9 @@ use Livewire\Component;
 
 /**
  * Receipt details: who paid, the fees it covers by whom each is paid to, how it was paid, and the PLKS renewals and VDR
- * batches it was used on. Staff print it, correct it (Form) or cancel it here. A cancelled one keeps its number, and can
- * only be looked at and printed, marked cancelled. ?action=cancel opens that straight away (from the list's row menu).
+ * batches it was used on. Staff print or correct it (Form) here, and the Finance Manager cancels it. A cancelled one keeps
+ * its number, and can only be looked at and printed, marked cancelled. ?action=cancel opens that straight away (from the
+ * list's row menu).
  */
 #[Layout('layouts.app')]
 #[Title('Receipt Details')]
@@ -46,13 +47,15 @@ class Show extends Component implements ViewOnlyInModule
             Flux::toast(variant: 'success', text: session('toast'));
         }
 
-        if (request()->query('action') === 'cancel' && ! $receipt->isCancelled() && auth()->user()->canEdit('finance')) {
+        if (request()->query('action') === 'cancel' && ! $receipt->isCancelled() && auth()->user()->canCancelReceipts()) {
             $this->startCancel();
         }
     }
 
     public function startCancel(): void
     {
+        abort_unless(auth()->user()->canCancelReceipts(), 403);
+
         $this->reset('cancelReason');
         $this->resetValidation();
         Flux::modal('receipt-cancel')->show();
@@ -60,6 +63,8 @@ class Show extends Component implements ViewOnlyInModule
 
     public function cancel(): void
     {
+        abort_unless(auth()->user()->canCancelReceipts(), 403);
+
         $this->validate(['cancelReason' => ['required', 'string', 'max:255']], [], ['cancelReason' => 'reason']);
 
         $cancelled = $this->receipt->cancel(trim($this->cancelReason), auth()->user());

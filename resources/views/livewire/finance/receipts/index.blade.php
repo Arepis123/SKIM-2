@@ -126,6 +126,8 @@
                                     @if (! $receipt->isCancelled())
                                         @can('edit-module', 'finance')
                                             <flux:menu.item icon="pencil" :href="route('finance.receipts.edit', $receipt)" wire:navigate>Edit</flux:menu.item>
+                                        @endcan
+                                        @can('cancel-receipts')
                                             <flux:menu.separator />
                                             <flux:menu.item icon="undo-2" variant="danger" :href="route('finance.receipts.show', [$receipt, 'action' => 'cancel'])" wire:navigate>Cancel receipt</flux:menu.item>
                                         @endcan

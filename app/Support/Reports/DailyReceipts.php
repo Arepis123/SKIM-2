@@ -10,8 +10,9 @@ use Illuminate\Support\Collection;
 
 /**
  * Finance: the receipts of a day, or of the days chosen, for one or more payment types, as Finance asked in place of
- * legacy's daily report (28 Dec 2026). A cancelled receipt is listed, since its number was used, but without amounts:
- * the columns add up to the figures above.
+ * legacy's daily report (28 Dec 2026). Its first columns are legacy's, in the same order and with their names (30 Dec
+ * 2026); SKIM's own come after. A cancelled receipt is listed, since its number was used, but without amounts: the
+ * columns add up to the figures above.
  */
 class DailyReceipts extends Report
 {
@@ -22,6 +23,8 @@ class DailyReceipts extends Report
     public const MODULE = 'finance';
 
     public const NAME = 'Daily report of payments received';
+
+    public const EXPORTS_NUMBERED = true;
 
     public const DESCRIPTION = 'The receipts of a day or a period, by payment type, with their totals.';
 
@@ -48,18 +51,19 @@ class DailyReceipts extends Report
     public function columns(): array
     {
         return array_values(array_filter([
-            ['label' => 'Receipt no.'],
-            ['label' => 'Date'],
-            ['label' => 'Received from'],
+            ['label' => 'Date received'],
             ['label' => 'Payment type'],
-            ['label' => 'Amount (RM)', 'align' => 'end'],
+            ['label' => 'Company'],
+            ['label' => 'FCL', 'align' => 'end'],
+            ['label' => 'Nationality'],
+            ['label' => 'OR no.'],
+            ['label' => 'Total payment collected (RM)', 'align' => 'end'],
+            ['label' => 'Before SST (RM)', 'align' => 'end'],
             ['label' => 'SST (RM)', 'align' => 'end'],
             $this->hasDiscounts() ? ['label' => 'Discount (RM)', 'align' => 'end'] : null,
-            ['label' => 'Total (RM)', 'align' => 'end'],
             ['label' => 'Status'],
             ['label' => 'Paid by'],
             ['label' => 'Payment reference'],
-            ['label' => 'Workers', 'align' => 'end'],
             ['label' => 'CLAB ID'],
         ]));
     }
@@ -75,18 +79,19 @@ class DailyReceipts extends Report
         $money = fn (string $column): ?float => $row->isCancelled() ? null : (float) $row->{$column};
 
         return [
-            ['text' => $row->receipt_no, 'href' => route('finance.receipts.show', $row), 'nowrap' => true],
             ['date' => $row->received_on],
-            $row->received_from,
             $row->typeLabel(),
+            $row->received_from,
+            $row->workers_count,
+            $row->country,
+            ['text' => $row->receipt_no, 'href' => route('finance.receipts.show', $row), 'nowrap' => true],
+            $money('total'),
             $money('amount'),
             $money('sst'),
             ...($this->hasDiscounts() ? [(float) $row->discount ? $money('discount') : null] : []),
-            $money('total'),
             ['text' => $row->statusLabel(), 'color' => $row->statusColor()],
             $row->methodLabel(),
             $row->payment_ref,
-            $row->workers_count,
             $row->contractor?->clab_id,
         ];
     }

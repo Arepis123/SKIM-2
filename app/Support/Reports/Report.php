@@ -53,6 +53,9 @@ abstract class Report
 
     public const DESCRIPTION = '';
 
+    /** Whether its CSV starts with "No." too, as the page and the print do. */
+    public const EXPORTS_NUMBERED = false;
+
     /** Rows on a page on screen. */
     public const PER_PAGE = 50;
 

@@ -107,13 +107,14 @@ class PermitRenewalWorker extends Model
     {
         return match ($step) {
             'submitted' => ! $this->hasPaymentFor('lanjutan'),
+            self::RESULT_STAGE => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
     }
 
     /**
      * The workers of renewals still being worked on who may need a payment request for $purpose: Lanjutan
-     * (canBeInPaymentFor() tells who does). Green cards are claimed back: greenCardsToClaim().
+     * (canBeInPaymentFor() tells who does). For green cards: waitingForGreenCard().
      *
      * @return Builder<PermitRenewalWorker>
      */
@@ -123,7 +124,7 @@ class PermitRenewalWorker extends Model
             ->where('stage', $purpose === 'lanjutan' ? 'submitted' : '');
     }
 
-    /** Lanjutan once submitted to FWCMS/JIM, or a green card to claim back. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */
+    /** Lanjutan once submitted to FWCMS/JIM, or the green card once their permit is renewed. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */
     public function canBeInPaymentFor(string $purpose): bool
     {
         return $this->isWaitingToBePaidFor($purpose);
@@ -137,7 +138,8 @@ class PermitRenewalWorker extends Model
             'approved' => $this->isOnHold() ? 'On hold · '.$this->holdLabel() : 'To submit to FWCMS/JIM',
             'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
             'paid' => 'With JIM',
-            'jim_received' => 'To process GC/TP',
+            'jim_received' => $this->paymentLabel('green_card', 'GC payment'),
+            'gc_transferred' => 'To process GC/TP',
             'gc_processed' => 'To record TP CIDB',
             'tp_received' => $this->renewal->isFromEclab() ? 'To upload to e-CLAB' : 'To notify contractor',
             'contractor_told' => 'Passport to collect',

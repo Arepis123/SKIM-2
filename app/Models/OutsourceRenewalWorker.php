@@ -155,6 +155,7 @@ class OutsourceRenewalWorker extends Model
         return match ($step) {
             'approved' => $this->isFomemaSuitable(),
             'submitted' => ! $this->hasPaymentFor('lanjutan'),
+            self::RESULT_STAGE => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
     }
@@ -162,7 +163,7 @@ class OutsourceRenewalWorker extends Model
     /**
      * A FOMEMA checkup for a worker still before FWCMS once FOMEMA started for them, registered on it; an appeal once
      * FOMEMA found them unfit, before or after the appeal is recorded (the user, 23 Dec 2026); Lanjutan once submitted to
-     * FWCMS/JIM; a green card to claim back. Never twice for one purpose.
+     * FWCMS/JIM; the green card once their permit is renewed. Never twice for one purpose.
      */
     public function canBeInPaymentFor(string $purpose): bool
     {
@@ -195,7 +196,8 @@ class OutsourceRenewalWorker extends Model
             },
             'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
             'paid' => 'Waiting for the ePass',
-            'epass_received' => 'To process GC/TP',
+            'epass_received' => $this->paymentLabel('green_card', 'GC payment'),
+            'gc_transferred' => 'To process GC/TP',
             'gc_processed' => 'To record TP CIDB',
             'tp_received' => $this->isWithClab() ? 'To complete (with CLAB)' : 'To upload to e-CLAB',
             default => 'Done',
@@ -245,7 +247,7 @@ class OutsourceRenewalWorker extends Model
             },
             $this->stage === 'submitted' => 'lanjutan',
             $this->stage === 'paid' => 'epass',
-            $this->nextStep() === 'gc_processed' => 'tp',
+            $this->stage === 'gc_processed' || ($this->stage === 'epass_received' && $this->without_gc) => 'tp',
             $this->stage === 'epass_received' => 'green_card',
             default => 'eclab',
         };

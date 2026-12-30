@@ -43,8 +43,8 @@
                 @include('livewire.finance.partials.contractor')
 
                 <flux:field class="span-2">
-                    <flux:label>Name</flux:label>
-                    <flux:input wire:model="issuedTo" placeholder="The name printed on the payment advice" />
+                    <flux:label badge="Optional">Name</flux:label>
+                    <flux:input wire:model="issuedTo" placeholder="If it is empty, the contractor's name is printed" />
                     <flux:error name="issuedTo" />
                 </flux:field>
 
@@ -73,7 +73,7 @@
         <flux:card size="sm">
             <flux:field>
                 <flux:label badge="Optional">Remarks</flux:label>
-                <flux:textarea wire:model="remarks" rows="2" placeholder="Printed on the payment advice, e.g. PLKS renewal for 3 workers" />
+                <flux:textarea wire:model="remarks" rows="2" :placeholder="'Printed on the payment advice, '.($this->hasOtherFees() ? 'so say what it is for' : 'e.g. PLKS renewal for 3 workers')" />
                 <flux:error name="remarks" />
             </flux:field>
         </flux:card>

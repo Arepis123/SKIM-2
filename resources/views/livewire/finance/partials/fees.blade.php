@@ -52,11 +52,12 @@
                             <flux:table.cell variant="strong">{{ $loop->first ? $payee : '' }}</flux:table.cell>
                             <flux:table.cell class="receipt-fee">
                                 {{ $about['label'] }}
-                                @if ($about['describe'] ?? false)
-                                    <flux:input wire:model="lines.{{ $fee }}.description" size="sm" placeholder="What it is for" :aria-label="'What '.$about['label'].' are for'" />
+                                {{-- Keyed in beside the fee, as until 30 Dec 2026: it is printed, so it can be changed or taken away --}}
+                                @if (trim((string) $line['description']) !== '')
+                                    <flux:input wire:model="lines.{{ $fee }}.description" size="sm" :aria-label="'What '.$about['label'].' are for'" />
                                     <flux:error name="lines.{{ $fee }}.description" />
                                 @endif
-                                @if ($this->isLeftOut($fee) && ! ($about['describe'] ?? false))
+                                @if ($this->isLeftOut($fee) && $paymentType !== 'others')
                                     <flux:text size="sm">Leave it empty if it isn't charged.</flux:text>
                                 @endif
                                 {{-- Keyed over: what SKIM works out, to go back to --}}

@@ -4,7 +4,6 @@ namespace App\Livewire\PaymentRequests;
 
 use App\Livewire\Concerns\PicksWorkersByContractor;
 use App\Livewire\Concerns\SearchesContractors;
-use App\Livewire\Concerns\TakesReceiptFiles;
 use App\Models\Contractor;
 use App\Models\OutsourceRenewal;
 use App\Models\OutsourceRenewalWorker;
@@ -35,9 +34,8 @@ use Livewire\WithPagination;
  * the workers ticked. A page, not a modal, as a batch is often 20 workers or more (the user, 23 Dec 2026). Which workers
  * can be ticked follows from the renewal's kind and the purpose (PaymentRequest::KINDS, PURPOSES):
  *
- * - Green card, PLKS or outsource: a claim for what staff paid CIDB, for the workers of several applications at once, a
- *   card an application (groups()). The proforma invoice no. keyed in is for each one ticked with none of its own, and
- *   the receipts can be uploaded (the user, 30 Dec 2026).
+ * - Green card, PLKS or outsource: the money to pay CIDB with, for the workers of several applications at once, a card an
+ *   application (groups()). It is transferred to who asks (the user, 30 Dec 2026).
  * - Outsource otherwise: those of the renewal chosen.
  * - PLKS, Lanjutan: those who wait for it in every PLKS renewal, or in the one chosen.
  * - PLKS, FOMEMA: Normal workers of the contractors added, one or several (the user, 30 Dec 2026), straight from Labour as
@@ -53,7 +51,7 @@ use Livewire\WithPagination;
 #[Title('New Payment Request')]
 class Create extends Component
 {
-    use PicksWorkersByContractor, SearchesContractors, TakesReceiptFiles, WithoutUrlPagination, WithPagination;
+    use PicksWorkersByContractor, SearchesContractors, WithoutUrlPagination, WithPagination;
 
     /** Normal workers listed on a page of the table (PLKS FOMEMA). */
     private const WORKERS_PER_PAGE = 10;
@@ -61,8 +59,8 @@ class Create extends Component
     /** Renewals the renewal picker offers. */
     private const RENEWAL_OPTIONS = 20;
 
-    /** Applications with green cards to claim back that show at once, those ticked aside. */
-    private const CLAIMS_SHOWN = 30;
+    /** Applications with green cards to pay for that show at once, those ticked aside. */
+    private const APPLICATIONS_SHOWN = 30;
 
     /** A PaymentRequest::KINDS key. */
     #[Url(as: 'type')]
@@ -96,12 +94,6 @@ class Create extends Component
 
     /** What is typed to find an application, or a worker in one. */
     public string $search = '';
-
-    /** The proforma invoice of every application ticked with none of its own. */
-    public string $invoiceNo = '';
-
-    /** @var array<string, string|null> an application's own proforma invoice, by its card (groups()): filled in with the one keyed in when it was processed */
-    public array $ownInvoices = [];
 
     // ----- PLKS FOMEMA -----
 
@@ -205,14 +197,13 @@ class Create extends Component
     private function startAfresh(): void
     {
         $this->resetValidation();
-        $this->reset('ticks', 'search', 'workerAmounts', 'paymentRefs', 'lists', 'invoiceNo', 'ownInvoices', 'incoming', 'files');
+        $this->reset('ticks', 'search', 'workerAmounts', 'paymentRefs', 'lists');
         unset($this->renewal, $this->contractors, $this->workers, $this->groups);
 
         $amount = PaymentRequest::defaultAmount($this->purpose);
         $this->amount = $amount !== null ? number_format($amount, 2, '.', '') : '';
-        if ($this->isClaim()) {
-            $this->ownInvoices = array_map(fn (array $claim) => (string) $claim['workers']->first()->proforma_invoice, $this->groups);
-            $this->ticks = array_map(fn (array $claim) => $claim['renewal']->id === (int) $this->renewalId ? $claim['workers']->map(fn (Model $worker) => (string) $worker->id)->all() : [], $this->groups);
+        if ($this->isForGreenCards()) {
+            $this->ticks = array_map(fn (array $group) => $group['renewal']->id === (int) $this->renewalId ? $group['workers']->map(fn (Model $worker) => (string) $worker->id)->all() : [], $this->groups);
 
             return;
         }
@@ -257,8 +248,8 @@ class Create extends Component
         return in_array($this->purpose, PaymentRequest::FOMEMA_PURPOSES, true);
     }
 
-    /** Green cards staff paid for with their own money, and claim back (PaymentRequest::isClaim()). */
-    public function isClaim(): bool
+    /** For the workers of several applications at once, the money transferred to who asks (PaymentRequest::isAdvance()). */
+    public function isForGreenCards(): bool
     {
         return $this->purpose === 'green_card';
     }
@@ -275,7 +266,7 @@ class Create extends Component
     #[Computed]
     public function renewal(): OutsourceRenewal|PermitRenewal|null
     {
-        if ($this->isClaim()) {
+        if ($this->isForGreenCards()) {
             return ($this->kind === 'plks' ? PermitRenewal::class : OutsourceRenewal::class)::find((int) $this->renewalId);
         }
         $renewal = (int) $this->renewalId ? $this->renewalsOpen()->find((int) $this->renewalId) : null;
@@ -312,7 +303,7 @@ class Create extends Component
     {
         return match (true) {
             $this->isPlksFomema() => collect(),
-            $this->isClaim() => $this->greenCardsToClaim(),
+            $this->isForGreenCards() => $this->greenCardWorkers(),
             $this->kind === 'plks' => PermitRenewalWorker::waitingToBePaidFor($this->purpose)
                 ->when($this->renewal, fn (Builder $query) => $query->where('permit_renewal_id', $this->renewal->id))
                 ->with('renewal.contractor', 'paymentRequests')->orderBy('name')->orderBy('id')->get()
@@ -323,19 +314,19 @@ class Create extends Component
     }
 
     /**
-     * The workers a card a contractor; green cards, a card an application, or one for each proforma invoice it was
-     * processed on, with the renewal, and named by its contractor or its arrival batch.
+     * The workers a card a contractor; green cards, a card an application, with the renewal, and named by its contractor
+     * or its arrival batch.
      *
      * @return array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>, renewal?: OutsourceRenewal|PermitRenewal}>
      */
     #[Computed]
     public function groups(): array
     {
-        if (! $this->isClaim()) {
+        if (! $this->isForGreenCards()) {
             return self::byContractor($this->workers);
         }
 
-        return $this->workers->groupBy(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => "r{$w->renewal->id}-".substr(md5((string) $w->proforma_invoice), 0, 8))
+        return $this->workers->groupBy(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => "r{$w->renewal->id}")
             ->map(fn (Collection $workers) => [
                 'name' => $this->kind === 'plks' ? $workers->first()->renewal->contractor->name : $workers->first()->renewal->batchLabel().' · '.$workers->first()->renewal->nationality,
                 'workers' => $workers->sortBy('name')->values(),
@@ -343,37 +334,28 @@ class Create extends Component
             ])->all();
     }
 
-    /** @return Collection<int, OutsourceRenewalWorker|PermitRenewalWorker> every green card of the kind to claim back: those the user processed first, then the latest */
-    private function greenCardsToClaim(): Collection
+    /** @return Collection<int, OutsourceRenewalWorker|PermitRenewalWorker> every worker of the kind waiting for their green card payment: those whose permit the user recorded first, then the latest */
+    private function greenCardWorkers(): Collection
     {
         $worker = $this->kind === 'plks' ? PermitRenewalWorker::class : OutsourceRenewalWorker::class;
+        $received = $worker::RESULT_STAGE;
 
-        return $worker::greenCardsToClaim()->with(PaymentRequest::CLAIMED_WITH[$worker])
-            ->orderByRaw('gc_processed_by = ? desc', [auth()->user()->name])->latest('gc_processed_at')->latest('id')->get();
+        return $worker::waitingForGreenCard()->with(PaymentRequest::GREEN_CARD_WITH[$worker])
+            ->orderByRaw("{$received}_by = ? desc", [auth()->user()->name])->latest("{$received}_at")->latest('id')->get();
     }
 
-    /** @return array<string, array<string, mixed>> the applications with green cards that show (groups()): those ticked, and up to CLAIMS_SHOWN found by the search */
-    public function shownClaims(): array
+    /** @return array<string, array<string, mixed>> the applications that show for green cards (groups()): those ticked, and up to APPLICATIONS_SHOWN found by the search */
+    public function shownApplications(): array
     {
         $term = mb_strtolower(trim($this->search));
         $shown = 0;
 
-        return array_filter($this->groups, function (array $claim, string $key) use ($term, &$shown) {
-            $found = $term === '' || str_contains(mb_strtolower($claim['name'].' '.$claim['renewal']->workorder_no), $term)
-                || $claim['workers']->contains(fn (Model $worker) => str_contains(mb_strtolower("{$worker->name} {$worker->passport_no} {$worker->new_passport_no} {$worker->contractorName()}"), $term));
+        return array_filter($this->groups, function (array $group, string $key) use ($term, &$shown) {
+            $found = $term === '' || str_contains(mb_strtolower($group['name'].' '.$group['renewal']->workorder_no), $term)
+                || $group['workers']->contains(fn (Model $worker) => str_contains(mb_strtolower("{$worker->name} {$worker->passport_no} {$worker->new_passport_no} {$worker->contractorName()}"), $term));
 
-            return ($found && $shown++ < self::CLAIMS_SHOWN) || ($this->ticks[$key] ?? []) !== [];
+            return ($found && $shown++ < self::APPLICATIONS_SHOWN) || ($this->ticks[$key] ?? []) !== [];
         }, ARRAY_FILTER_USE_BOTH);
-    }
-
-    /** @return array<int, string> each worker ticked => the proforma invoice they were paid on: their application's own, or else the one for all; '' for none */
-    private function invoices(): array
-    {
-        $picked = $this->picked();
-
-        return collect($this->groups)->flatMap(fn (array $claim, string $key) => $claim['workers']->filter(fn (Model $worker) => in_array((string) $worker->id, $picked, true))
-            ->map(fn (Model $worker) => [$worker->id, trim((string) ($this->ownInvoices[$key] ?? '')) ?: trim($this->invoiceNo)]))
-            ->mapWithKeys(fn (array $paid) => [$paid[0] => $paid[1]])->all();
     }
 
     /** An outsource FOMEMA checkup: the workers still before FWCMS, on no request, left out as not registered on FOMEMA yet. */
@@ -542,15 +524,9 @@ class Create extends Component
             'kind' => ['required', Rule::in(array_keys(PaymentRequest::KINDS))],
             'purpose' => ['required', Rule::in(array_keys(PaymentRequest::PURPOSES))],
             ...($this->isPlksFomema() ? $this->fomemaRules() : [
-                'renewalId' => $this->kind === 'outsource' && ! $this->isClaim() ? ['required', fn (string $attribute, mixed $value, Closure $fail) => $this->renewal ?: $fail('This renewal is no longer open. Choose another.')] : ['nullable'],
+                'renewalId' => $this->kind === 'outsource' && ! $this->isForGreenCards() ? ['required', fn (string $attribute, mixed $value, Closure $fail) => $this->renewal ?: $fail('This renewal is no longer open. Choose another.')] : ['nullable'],
                 ...$this->tickRules($this->workers),
             ]),
-            ...($this->isClaim() ? [
-                'invoiceNo' => [Rule::requiredIf(in_array('', $this->invoices(), true)), 'string', 'max:100'],
-                'ownInvoices.*' => ['nullable', 'string', 'max:100'],
-                'files' => ['array', 'max:'.self::MAX_FILES],
-                'files.*' => self::receiptRules(),
-            ] : []),
             'amount' => ! $this->amountsVary() && PaymentRequest::setAmount($this->purpose) === null ? ['required', 'numeric', 'gt:0', 'max:'.$most] : ['nullable'],
             ...($this->amountsVary() ? collect($picked)->mapWithKeys(fn (string $id) => ["workerAmounts.{$id}" => ['required', 'numeric', 'gt:0', 'max:'.$most]])->all() : []),
         ], [
@@ -559,14 +535,12 @@ class Create extends Component
             'ticks.*.*.in' => 'A worker ticked is on another request since. Reload the page and try again.',
             'workerAmounts.*.required' => 'Key in their amount.',
             'paymentRefs.*.required' => 'Key in the e-CLAB payment ref. no.',
-            'invoiceNo.required' => 'Key in the proforma invoice no., here or on each application ticked.',
-        ], ['amount' => 'amount a worker', 'workerAmounts.*' => 'amount', 'paymentRefs.*' => 'e-CLAB payment ref. no.',
-            'invoiceNo' => 'proforma invoice no.', 'ownInvoices.*' => 'proforma invoice no.', 'files.*' => 'file']);
+        ], ['amount' => 'amount a worker', 'workerAmounts.*' => 'amount', 'paymentRefs.*' => 'e-CLAB payment ref. no.']);
 
         $by = auth()->user();
         $requests = match (true) {
             $this->isPlksFomema() => PaymentRequest::askForFomema($by, $this->purpose, array_values($this->askedFor())),
-            $this->isClaim() => PaymentRequest::claimGreenCards($by, $this->kind, $this->invoices(), $this->files),
+            $this->isForGreenCards() => PaymentRequest::askForGreenCards($by, $this->kind, $picked),
             $this->kind === 'plks' => PermitRenewal::requestPayment($by, $this->purpose, $this->amounts()),
             default => $this->renewal->requestPayment($by, $this->purpose, $this->amounts()),
         };

@@ -444,22 +444,22 @@ class ReportTest extends TestCase
     public function test_payments_received_lists_a_days_receipts_for_the_payment_types_picked(): void
     {
         $this->travelTo('2026-12-28 10:00');
-        $of = fn (int $number, string $type, string $on, array $fees): ReceiptFactory => Receipt::factory()->paying($fees)->state(['number' => $number, 'payment_type' => $type, 'received_on' => $on, 'received_from' => "Payer {$number}"]);
+        $of = fn (int $number, string $type, string $on, array $fees): ReceiptFactory => Receipt::factory()->paying($fees)->state(['workers_count' => 2, 'country' => 'Nepal', 'number' => $number, 'payment_type' => $type, 'received_on' => $on, 'received_from' => "Payer {$number}"]);
         $of(3, 'fomema', '2026-12-28', ['fomema_medical' => [200.50], 'fomema_processing' => [20, 1.60]])->create();
         $of(2, 'sicw', '2026-12-28', ['sicw_class' => [1040]])->create();
         $of(4, 'sicw', '2026-12-28', ['sicw_class' => [999]])->cancelled()->create();
         $of(1, 'fomema', '2026-12-26', ['fomema_medical' => [100]])->create();
         $staff = User::factory()->create(['modules' => ['finance']]);
 
-        // Today's, in the order issued; a cancelled one has no amounts, so the columns add up to the figures
+        // Today's, in the order issued, with legacy's columns first (Finance, 30 Dec 2026); a cancelled one has no amounts, so the columns add up to the figures
         $page = Livewire::actingAs($staff)->test(Index::class, ['report' => 'daily-receipts'])->assertSee('28 Dec 2026, all payment types')->assertSee('1,040.00');
         $rows = $this->exported($page);
-        $this->assertSame(['Receipt no.', 'Date', 'Received from', 'Payment type', 'Amount (RM)', 'SST (RM)', 'Total (RM)', 'Status'], array_values(array_intersect_key($rows[0], array_flip($shown = [0, 1, 2, 3, 4, 5, 6, 7]))));
         $this->assertSame([
-            ['OR000002-KL', '2026-12-28', 'Payer 2', 'SICW', '1040', '0', '1040', 'Issued'],
-            ['OR000003-KL', '2026-12-28', 'Payer 3', 'Fomema', '220.5', '1.6', '222.1', 'Issued'],
-            ['OR000004-KL', '2026-12-28', 'Payer 4', 'SICW', '', '', '', 'Cancelled'],
-        ], array_map(fn (array $row): array => array_values(array_intersect_key($row, array_flip($shown))), array_slice($rows, 1)));
+            ['No.', 'Date received', 'Payment type', 'Company', 'FCL', 'Nationality', 'OR no.', 'Total payment collected (RM)', 'Before SST (RM)', 'SST (RM)', 'Status'],
+            ['1', '2026-12-28', 'SICW', 'Payer 2', '2', 'Nepal', 'OR000002-KL', '1040', '1040', '0', 'Issued'],
+            ['2', '2026-12-28', 'Fomema', 'Payer 3', '2', 'Nepal', 'OR000003-KL', '222.1', '220.5', '1.6', 'Issued'],
+            ['3', '2026-12-28', 'SICW', 'Payer 4', '2', 'Nepal', 'OR000004-KL', '', '', '', 'Cancelled'],
+        ], array_map(fn (array $row): array => array_slice($row, 0, 11), $rows));
         $this->assertSame(['Receipts issued' => 2, 'Before service tax' => 'RM 1,260.50', 'Service tax' => 'RM 1.60', 'Total received' => 'RM 1,262.10', 'Cancelled' => 1], $this->figures($page));
         $this->assertSame(['SICW' => 1040.0, 'Fomema' => 222.1], array_column($this->chartRows($page), 'total', 'label'));
 
@@ -473,7 +473,7 @@ class ReportTest extends TestCase
         $this->assertNotContains('Discount (RM)', $rows[0]);
         $of(5, 'sicw', '2026-12-28', ['sicw_class' => [100]])->create(['discount' => 10, 'total' => 90]);
         $page->set('filters.types', ['sicw']);
-        $this->assertSame(['Discount (RM)' => '10', 'Total (RM)' => '90'], array_intersect_key(array_combine($this->exported($page)[0], $this->exported($page)[3]), ['Discount (RM)' => 0, 'Total (RM)' => 0]));
+        $this->assertSame(['Total payment collected (RM)' => '90', 'Discount (RM)' => '10'], array_intersect_key(array_combine($this->exported($page)[0], $this->exported($page)[3]), ['Discount (RM)' => 0, 'Total payment collected (RM)' => 0]));
         $this->assertSame('RM 1,130.00', $this->figures($page)['Total received']);
 
         $page->set('filters.types', [])->set('filters.status', 'cancelled')->assertSee('Payer 4')->assertDontSee('Payer 3');

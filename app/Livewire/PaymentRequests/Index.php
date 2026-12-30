@@ -22,8 +22,8 @@ use Livewire\WithPagination;
 
 /**
  * Renewal > Payment Requests: what CLAB pays out for the workers of its PLKS and outsource renewals (PaymentRequest),
- * newest first. A row opens the request (Show), where it is marked paid, sent again or cancelled; its menu goes straight
- * to one of those. New ones are asked for on a page of their own (Create).
+ * newest first. A row opens the request (Show), where it is marked paid, sent again or cancelled, and given the invoice
+ * and the receipt of green cards; its menu goes straight to one of those. New ones are asked for on a page of their own (Create).
  */
 #[Layout('layouts.app')]
 #[Title('Payment Requests')]
@@ -42,7 +42,10 @@ class Index extends Component
     #[Url(as: 'for', except: '')]
     public string $purpose = '';
 
-    /** A PaymentRequest::STAGES key, or 'open': those not paid yet, at any stage. */
+    /**
+     * A PaymentRequest::STAGES key, 'open': those not paid yet, at any stage, 'receipt_to_come': for green cards, the money
+     * transferred and the invoice or the receipt still to come, or 'receipt_from_me': those of them the user asked for.
+     */
     #[Url(except: '')]
     public string $status = '';
 
@@ -93,11 +96,18 @@ class Index extends Component
         return PaymentRequest::waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
     }
 
-    /** The callout's button: only those to pay. */
-    public function showToPay(): void
+    /** @return SupportCollection<int, string> the reference nos. of the user's own for green cards, the money transferred to them, without all invoices and a receipt yet, longest waiting first */
+    #[Computed]
+    public function receiptToCome(): SupportCollection
+    {
+        return PaymentRequest::receiptToComeFrom(auth()->user())->orderBy('paid_at')->orderBy('id')->pluck('reference_no');
+    }
+
+    /** A callout's button: only those it is about. */
+    public function showOnly(string $status): void
     {
         $this->clearFilters();
-        $this->status = 'approved';
+        $this->status = $status;
     }
 
     /** The contractors of workers on a request, CLAB too. */
@@ -122,6 +132,8 @@ class Index extends Component
             ->when(isset(PaymentRequest::KINDS[$this->kind]), fn (Builder $query) => $query->where('kind', $this->kind))
             ->when(isset(PaymentRequest::PURPOSES[$this->purpose]), fn (Builder $query) => $query->where('purpose', $this->purpose))
             ->when($this->status === 'open', fn (Builder $query) => $query->whereIn('status', PaymentRequest::OPEN_STAGES))
+            ->when($this->status === 'receipt_to_come', fn (Builder $query) => $query->receiptToCome())
+            ->when($this->status === 'receipt_from_me', fn (Builder $query) => $query->receiptToComeFrom(auth()->user()))
             ->when(isset(PaymentRequest::STAGES[$this->status]), fn (Builder $query) => $query->where('status', $this->status))
             ->when((int) $this->contractorId, fn (Builder $query, int $id) => $query->forContractor($id))
             ->when(trim($this->search) !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q
@@ -129,10 +141,11 @@ class Index extends Component
                 ->orWhere('payment_ref', 'like', $term)
                 ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))
                 ->orWhereHas('lines', fn (Builder $line) => $line->where(fn (Builder $l) => $l->where('name', 'like', $term)->orWhere('passport_no', 'like', $term)
-                    ->orWhere('proforma_invoice', 'like', $term)
                     ->orWhere('eclab_payment_ref', 'like', $term)
-                    ->orWhereHas('permitRenewalWorker.renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))
-                    ->orWhereHas('outsourceRenewalWorker.renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))))))
+                    ->orWhereHas('permitRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
+                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))
+                    ->orWhereHas('outsourceRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
+                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))))))
             ->latest('id')->paginate(15);
     }
 

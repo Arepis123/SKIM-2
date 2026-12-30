@@ -31,7 +31,8 @@ use LogicException;
  * Notifications, JIM with the Lanjutan payment, the green card, the CIDB temporary pass, then the upload to e-CLAB, or
  * telling the contractor and the handover) with the clock set back to when each happened, so the approval history,
  * tracking log and notices are as the app writes them. One from e-CLAB has only the payment's ref. no., as e-CLAB's API
- * sends. The green cards staff paid CIDB for are claimed back a week's applications at a time.
+ * sends. The money for a renewal's green cards is asked for and transferred before they are processed, and its receipt
+ * is on the request (with no file behind it), but for the latest.
  *
  * History: a worker whose permit ends within the next year had it renewed a year before, each renewal for a few workers
  * of one contractor whose permits ended about the same time. About ECLAB_SHARE percent came from e-CLAB through its API
@@ -50,7 +51,8 @@ use LogicException;
  * for workers whose permits are about to end or have ended; workers already due are picked last, so the dashboard
  * still has some due at the counter. Runs after NotificationSeeder (which clears every approval request); safe to
  * run again on its own, which replaces every renewal. addApproved() only adds renewals approved at every step
- * (APPROVED_CASES), keeping the others: ApprovedRenewalSeeder runs it.
+ * (APPROVED_CASES), keeping the others: ApprovedRenewalSeeder runs it. addForPayments() does so with renewals at each
+ * step of the payments (PAYMENT_CASES): PaymentRenewalSeeder runs it.
  */
 class RenewalSeeder extends Seeder
 {
@@ -83,7 +85,7 @@ class RenewalSeeder extends Seeder
         'Payment not made: the contractor will apply again once it is paid.',
     ];
 
-    /** Percent of the green cards the employer pays CIDB for, with nothing to claim back (legacy: about 4%). */
+    /** Percent of the green cards the employer pays CIDB for, with nothing asked for (legacy: about 4%). */
     private const GC_BY_EMPLOYER_SHARE = 4;
 
     private const NOT_RENEWED = [
@@ -118,7 +120,8 @@ class RenewalSeeder extends Seeder
     /**
      * Renewals in progress now. days: working days ago it was received; stop: where it is now (draft; an approval step's
      * legacy_key: waiting there; returned: a draft again after the return; submitted: Lanjutan to be asked for; lanjutan_asked:
-     * its payment request in approval; paid: with JIM); must: a worker it needs, if there is one; eclab:
+     * its payment request in approval; paid: with JIM; jim_received: the green card to be asked for; gc_asked: that waiting
+     * for Finance; gc_transferred: to process; gc_processed: the receipt to come); must: a worker it needs, if there is one; eclab:
      * from e-CLAB, if its workers' permits had more than COUNTER_WITHIN_DAYS days left (otherwise at the counter);
      * ahead: how many days ahead a permit may end (DUE_AHEAD_DAYS by default), the soonest picked first.
      */
@@ -163,6 +166,25 @@ class RenewalSeeder extends Seeder
         ['days' => 6, 'stop' => 'approved', 'size' => 3, 'min' => 2, 'eclab' => true],
         ['days' => 7, 'stop' => 'approved', 'size' => 5, 'min' => 2],
         ['days' => 8, 'stop' => 'approved', 'size' => 2, 'min' => 2],
+    ];
+
+    /**
+     * At each step of the payments, for trying them (the user, 30 Dec 2026): drafts to take through from the start, Lanjutan
+     * to ask for, green cards of several applications to ask for in one request, then one waiting for Finance, one to
+     * process and one with the receipt to come. Only added on their own, by addForPayments().
+     */
+    private const PAYMENT_CASES = [
+        ['days' => 0, 'stop' => 'draft', 'size' => 3, 'min' => 2, 'ahead' => 120],
+        ['days' => 1, 'stop' => 'draft', 'size' => 2, 'min' => 2, 'ahead' => 120, 'eclab' => true],
+        ['days' => 8, 'stop' => 'submitted', 'size' => 3, 'min' => 2, 'ahead' => 120],
+        ['days' => 9, 'stop' => 'submitted', 'size' => 2, 'min' => 2, 'ahead' => 120, 'eclab' => true],
+        ['days' => 31, 'stop' => 'jim_received', 'size' => 4, 'min' => 2, 'ahead' => 120],
+        ['days' => 32, 'stop' => 'jim_received', 'size' => 3, 'min' => 2, 'ahead' => 120, 'eclab' => true],
+        ['days' => 33, 'stop' => 'jim_received', 'size' => 2, 'min' => 2, 'ahead' => 120],
+        ['days' => 34, 'stop' => 'jim_received', 'size' => 2, 'min' => 2, 'ahead' => 120, 'eclab' => true],
+        ['days' => 35, 'stop' => 'gc_asked', 'size' => 3, 'min' => 2, 'ahead' => 120],
+        ['days' => 36, 'stop' => 'gc_transferred', 'size' => 3, 'min' => 2, 'ahead' => 120],
+        ['days' => 37, 'stop' => 'gc_processed', 'size' => 2, 'min' => 2, 'ahead' => 120, 'eclab' => true],
     ];
 
     /** The real time: Carbon's test clock is moved to each action as it is replayed. */
@@ -210,7 +232,6 @@ class RenewalSeeder extends Seeder
             $this->replayAll($this->historyPlans($workers));
             // After the history, so they leave out its workers still in a renewal
             $this->replayAll($this->pipelinePlans($workers));
-            $this->claimGreenCards();
         } finally {
             Carbon::setTestNow();
         }
@@ -219,12 +240,27 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * Approved renewals (APPROVED_CASES), added to those there are: no renewal is taken out. Nothing goes in
-     * the activity log, as for the rest of the sample data.
+     * Approved renewals (APPROVED_CASES), added to those there are: no renewal is taken out.
      *
      * @return int how many were added (fewer when not enough workers of one application are free)
      */
     public function addApproved(): int
+    {
+        return $this->add(self::APPROVED_CASES);
+    }
+
+    /** Renewals at each step of the payments (PAYMENT_CASES), added in the same way: how many were. */
+    public function addForPayments(): int
+    {
+        return $this->add(self::PAYMENT_CASES);
+    }
+
+    /**
+     * Set cases added to the renewals there are. Nothing goes in the activity log, as for the rest of the sample data.
+     *
+     * @param  list<array<string, mixed>>  $cases
+     */
+    private function add(array $cases): int
     {
         $this->now = now();
         // e-CLAB numbers its applications in one running sequence: after the last one here
@@ -233,14 +269,15 @@ class RenewalSeeder extends Seeder
         if (! $workers) {
             return 0;
         }
+        $there = ['renewals' => (int) PermitRenewal::max('id'), 'payments' => (int) PaymentRequest::max('id'), 'approvals' => (int) ApprovalRequest::max('id')];
 
         try {
-            $plans = $this->pipelinePlans($workers, self::APPROVED_CASES);
+            $plans = $this->pipelinePlans($workers, $cases);
             ActivityLog::withoutRecording(fn () => $this->replayAll($plans));
         } finally {
             Carbon::setTestNow();
         }
-        $this->tidyNotices();
+        $this->tidyNotices($there);
 
         return count($plans);
     }
@@ -720,13 +757,10 @@ class RenewalSeeder extends Seeder
 
         // Each step for the workers at it: a worker on hold, or not renewed, is not among them
         $t = $this->daysAfter($t, 0, 3);
-        if ($plan['stop'] === 'jim_received' || ! $this->reach($t, $natural)) {
+        if ($plan['stop'] === 'jim_received' || ! $this->reach($t, $natural) || ! $processedOn = $this->greenCards($renewal, $plan, $t)) {
             return;
         }
-        if ($ids = $this->at($renewal, 'jim_received')) {
-            $renewal->processGreenCards($this->officer(), $t, sprintf('PFHQP%s%07d', $t->format('ym'), mt_rand(1, 9999999)), $this->chance(self::GC_BY_EMPLOYER_SHARE), $ids);
-        }
-        $t = $this->daysAfter($t, 1, 4);
+        $t = $this->daysAfter($processedOn, 1, 4);
         if ($plan['stop'] === 'gc_processed' || ! $this->reach($t, $natural)) {
             return;
         }
@@ -767,7 +801,7 @@ class RenewalSeeder extends Seeder
     /** @return list<int> the IDs of the renewal's workers whose next step is $step (PermitRenewal::NEXT_ACTIONS) */
     private function at(PermitRenewal $renewal, string $step): array
     {
-        return $renewal->load('workers')->workersAtStep($step)->pluck('id')->all();
+        return $renewal->load('workers.paymentRequests')->workersAtStep($step)->pluck('id')->all();
     }
 
     /**
@@ -795,21 +829,47 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * Staff claim back the green cards they paid CIDB for, the applications of a week together the Friday after, each on
-     * its own proforma invoice. Those of the last days are still to claim.
+     * The green cards of the renewal's workers waiting for them, from $t on: paid by the employer, or with the money staff
+     * ask for, once it is transferred to them (settle()). They then add the receipt, but for a renewal the plan stops right
+     * after. Returns when they were processed, or $t if no one waits for it; null when that has not come yet, or the plan
+     * stops before it.
+     *
+     * @param  array<string, mixed>  $plan
      */
-    private function claimGreenCards(): void
+    private function greenCards(PermitRenewal $renewal, array $plan, Carbon $t): ?Carbon
     {
-        $weeks = PermitRenewalWorker::greenCardsToClaim()->orderBy('gc_processed_at')->orderBy('id')->get()
-            ->groupBy(fn (PermitRenewalWorker $w) => $w->gc_processed_at->format('o-W').$w->gc_processed_by);
-
-        foreach ($weeks as $workers) {
-            $t = $this->later($workers->last()->gc_processed_at->copy()->startOfWeek()->addDays(4)->setTime(8, 30));
-            if ($this->reach($t, true)) {
-                $by = collect($this->officers)->firstWhere('name', $workers->first()->gc_processed_by);
-                $this->settle(PaymentRequest::claimGreenCards($by, 'plks', $workers->pluck('proforma_invoice', 'id')->all()), $t, true);
-            }
+        $ids = $this->at($renewal, 'jim_received');
+        if ($ids === []) {
+            return $t;
         }
+        $by = $this->officer();
+        $invoice = sprintf('PFHQP%s%07d', $t->format('ym'), mt_rand(1, 9999999));
+        // Not where the plan stops on the way to the money
+        if (! str_starts_with($plan['stop'], 'gc_') && $this->chance(self::GC_BY_EMPLOYER_SHARE)) {
+            $renewal->processGreenCards($by, $t, $invoice, true, $ids);
+
+            return $t;
+        }
+
+        $requests = PaymentRequest::askForGreenCards($by, 'plks', $ids);
+        $transferredOn = $plan['stop'] === 'gc_asked' ? null : $this->settle($requests, $t, $plan['natural']);
+        if ($transferredOn === null || $plan['stop'] === 'gc_transferred') {
+            return null;
+        }
+        $t = $this->later($transferredOn);
+        if (! $this->reach($t, $plan['natural'])) {
+            return null;
+        }
+        $renewal->processGreenCards($by, $t, $invoice, false, $ids);
+        if ($plan['stop'] !== 'gc_processed') {
+            $requests->each(function (PaymentRequest $request) use ($by, $invoice, $renewal) {
+                $request->files()->create(['file_name' => "Resit {$invoice}.pdf", 'size' => mt_rand(60, 400) * 1024,
+                    'path' => "payment-request-receipts/{$request->id}/sample-{$renewal->id}.pdf", 'uploaded_by' => $by->name, 'uploaded_by_id' => $by->id]);
+                $request->proofAdded();
+            });
+        }
+
+        return $t;
     }
 
     /**
@@ -969,15 +1029,20 @@ class RenewalSeeder extends Seeder
 
     /**
      * Notices only for the last three weeks, as older ones would have been cleared; those over two days old have been
-     * read, unless what they ask for is still waiting.
+     * read, unless what they ask for is still waiting. Renewals only added leave the notices of those there before alone:
+     * $there is the last ID of each before them.
+     *
+     * @param  array{renewals: int, payments: int, approvals: int}  $there
      */
-    private function tidyNotices(): void
+    private function tidyNotices(array $there = ['renewals' => 0, 'payments' => 0, 'approvals' => 0]): void
     {
-        $requests = $this->approvalRequests()->pluck('id');
+        $requests = $this->approvalRequests()->where('id', '>', $there['approvals'])->pluck('id');
         $pending = $this->approvalRequests()->where('status', 'pending')->pluck('id');
+        $renewals = PermitRenewal::where('id', '>', $there['renewals'])->pluck('id');
         $waiting = PermitRenewal::where('status', 'in_approval')->pluck('id');
-        $payments = PaymentRequest::where('kind', 'plks')->pluck('id');
-        $ours = fn () => DB::table('notifications')->where(fn ($q) => $q->where('type', PermitRenewalNotice::class)->orWhereIn('data->approval_request_id', $requests)
+        $payments = PaymentRequest::where('kind', 'plks')->where('id', '>', $there['payments'])->pluck('id');
+        $ours = fn () => DB::table('notifications')->where(fn ($q) => $q->where(fn ($q) => $q->where('type', PermitRenewalNotice::class)->whereIn('data->permit_renewal_id', $renewals))
+            ->orWhereIn('data->approval_request_id', $requests)
             ->orWhere(fn ($q) => $q->where('type', PaymentRequestNotice::class)->whereIn('data->payment_request_id', $payments)));
 
         $ours()->where('created_at', '<', $this->now->copy()->subDays(21))->delete();

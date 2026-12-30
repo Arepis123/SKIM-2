@@ -12,9 +12,10 @@
         $canProcess = $renewal->canProcess(auth()->user());
         $request = $renewal->approvalRequest;
         $canTakeBack = $editsRenewals && $request?->canBeTakenBackBy(auth()->user());
-        // After the approval each worker goes on alone: the steps waiting, earliest first, and who is on hold
+        // After the approval each worker goes on alone: the steps waiting, earliest first, and who is on hold. None to take
+        // while they only wait for a payment asked for
         $pending = $renewal->pendingSteps();
-        $first = collect($pending)->first(fn ($step) => $step['workers']->isNotEmpty()) ?? $pending[0] ?? null;
+        $first = collect($pending)->first(fn ($step) => $step['workers']->isNotEmpty()) ?? collect($pending)->first(fn ($step) => $step['held']->isNotEmpty());
         $canMarkDone = $renewal->canMarkDone(auth()->user());
         // Rejected in approval: whoever sent it chooses what to undo, and closes it off
         $canCloseOff = $renewal->canCloseOff(auth()->user());
@@ -279,7 +280,7 @@
         {{-- What CLAB pays out for its workers, only listed: made, paid and cancelled in Renewal > Payment Requests --}}
         <flux:tab.panel name="payments" class="tab-panel">
             @include('livewire.payment-requests.partials.renewal-list', ['requestFor' => $editsRenewals ? $renewal->nextPayment() : null,
-                'none' => 'The FOMEMA payment is requested before the renewal, and the Lanjutan once the workers are submitted to FWCMS/JIM. Green cards are claimed back once processed.'])
+                'none' => 'The FOMEMA payment is requested before the renewal, and the Lanjutan once the workers are submitted to FWCMS/JIM. The green card payment is requested once their permits are renewed.'])
         </flux:tab.panel>
 
         {{-- Required documents (picking the date received ticks one off; none from e-CLAB) and the payment, as on the legacy renewal
@@ -431,7 +432,7 @@
                     ['label' => 'Received from JIM', 'for' => $toJim, 'on' => 'jim_received_at', 'by' => 'jim_received_by', 'stage' => 'paid',
                         'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_ref_no ? 'Ref. no. '.$w->jim_ref_no : null)],
                     ['label' => 'Processed GC/TP', 'for' => $renewed->reject->without_gc, 'on' => 'gc_processed_at', 'by' => 'gc_processed_by', 'stage' => 'jim_received',
-                        'note' => fn ($done) => $notes($done, fn ($w) => $w->proformaInvoice())],
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->proforma_invoice)],
                     ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'gc_processed',
                         'note' => fn ($done) => null],
                     ...($fromEclab ? [

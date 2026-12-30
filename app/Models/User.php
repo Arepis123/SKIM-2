@@ -197,6 +197,15 @@ class User extends Authenticatable
     }
 
     /**
+     * Whether they may cancel an official receipt: the Finance Manager only, so a Manager who may change Finance (Finance,
+     * 30 Dec 2026), and Super Admin. Everyone who may change Finance corrects receipts.
+     */
+    public function canCancelReceipts(): bool
+    {
+        return $this->isSuperAdmin() || ($this->rank === 'manager' && $this->canEdit('finance'));
+    }
+
+    /**
      * Whether they may tick a status in $module now (Super Admin > Configuration > Status Lists): still active, their
      * access not ended, and they may change the module (not view only there).
      */

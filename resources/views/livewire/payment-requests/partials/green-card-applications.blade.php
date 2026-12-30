@@ -1,12 +1,14 @@
-{{-- A new green card payment request, PLKS or outsource: the applications with a green card to claim back, a card each with
-     its own tick-all, as staff claim for several at once (the user, 30 Dec 2026). The proforma invoice no. above is for
-     every application ticked that has none of its own here. $claims: Create::shownClaims() --}}
-@php $total = count($this->groups); @endphp
+{{-- A new green card payment request, PLKS or outsource: the applications with workers waiting for it, a card each with
+     its own tick-all, as staff ask for several at once (the user, 30 Dec 2026). $applications: Create::shownApplications() --}}
+@php
+    $total = count($this->groups);
+    $received = $kind === 'plks' ? \App\Models\PermitRenewalWorker::RESULT_STAGE : \App\Models\OutsourceRenewalWorker::RESULT_STAGE;
+@endphp
 <div class="contractor-cards">
     <div class="card-header">
         <div>
             <flux:heading>Applications</flux:heading>
-            <flux:text class="card-header-text">Green cards processed and not claimed yet: tick every application you paid for.</flux:text>
+            <flux:text class="card-header-text">Permits renewed, green card not paid yet: tick every application to pay CIDB for.</flux:text>
         </div>
         @if ($total > 1)
             <flux:input wire:model.live.debounce.300ms="search" size="sm" icon="search" placeholder="Search applications or workers" clearable class="worker-search" aria-label="Search the applications" />
@@ -15,22 +17,18 @@
     <flux:error name="ticks" class="worker-error" />
     <flux:error name="ticks.*.*" class="worker-error" />
 
-    @forelse ($claims as $key => $claim)
-        <flux:card size="sm" class="table-card" wire:key="claim-{{ $kind }}-{{ $key }}">
+    @forelse ($applications as $key => $application)
+        <flux:card size="sm" class="table-card" wire:key="application-{{ $kind }}-{{ $key }}">
             <flux:checkbox.group wire:model.live="ticks.{{ $key }}">
                 <div class="card-header contractor-card-header">
                     <div>
                         <flux:field variant="inline">
                             <flux:checkbox.all />
-                            <flux:label>{{ $claim['name'] }} <span class="beside-name">{{ $claim['workers']->count() }} {{ str('worker')->plural($claim['workers']->count()) }}</span></flux:label>
+                            <flux:label>{{ $application['name'] }} <span class="beside-name">{{ $application['workers']->count() }} {{ str('worker')->plural($application['workers']->count()) }}</span></flux:label>
                         </flux:field>
                         <flux:text size="sm" class="card-header-text">
-                            Workorder <flux:link :href="route($kind === 'plks' ? 'renewals.show' : 'outsource-renewals.show', $claim['renewal'])" target="_blank">{{ $claim['renewal']->workorder_no }}</flux:link>
+                            Workorder <flux:link :href="route($kind === 'plks' ? 'renewals.show' : 'outsource-renewals.show', $application['renewal'])" target="_blank">{{ $application['renewal']->workorder_no }}</flux:link>
                         </flux:text>
-                    </div>
-                    <div class="worker-search">
-                        <flux:input wire:model.live.blur="ownInvoices.{{ $key }}" size="sm" placeholder="Invoice no. if not the one above" aria-label="Proforma invoice no. of {{ $claim['renewal']->workorder_no }}, if not the one above" />
-                        <flux:error name="ownInvoices.{{ $key }}" />
                     </div>
                 </div>
 
@@ -43,12 +41,12 @@
                         @if ($kind === 'outsource')
                             <flux:table.column>Contractor</flux:table.column>
                         @endif
-                        <flux:table.column>Processed</flux:table.column>
+                        <flux:table.column>{{ $kind === 'plks' ? 'Received from JIM' : 'ePass received' }}</flux:table.column>
                     </flux:table.columns>
 
                     <flux:table.rows>
-                        @foreach ($claim['workers'] as $worker)
-                            <flux:table.row :key="'claim-'.$worker->id">
+                        @foreach ($application['workers'] as $worker)
+                            <flux:table.row :key="'application-'.$worker->id">
                                 <flux:table.cell class="check-col">
                                     <flux:checkbox :value="(string) $worker->id" :aria-label="'Tick '.$worker->name" />
                                 </flux:table.cell>
@@ -58,7 +56,7 @@
                                 @if ($kind === 'outsource')
                                     <flux:table.cell class="cell-name">{{ $worker->contractorName() }}</flux:table.cell>
                                 @endif
-                                <flux:table.cell>{{ $worker->gc_processed_at->format('d M Y') }} · {{ $worker->gc_processed_by }}</flux:table.cell>
+                                <flux:table.cell>{{ implode(' · ', array_filter([$worker->{$received.'_at'}?->format('d M Y'), $worker->{$received.'_by'}])) ?: '—' }}</flux:table.cell>
                             </flux:table.row>
                         @endforeach
                     </flux:table.rows>
@@ -71,7 +69,7 @@
         </flux:card>
     @endforelse
 
-    @if (trim($search) === '' && count($claims) < $total)
-        <flux:text size="sm">{{ count($claims) }} of {{ $total }} applications shown: search to find the others.</flux:text>
+    @if (trim($search) === '' && count($applications) < $total)
+        <flux:text size="sm">{{ count($applications) }} of {{ $total }} applications shown: search to find the others.</flux:text>
     @endif
 </div>

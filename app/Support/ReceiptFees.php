@@ -21,7 +21,8 @@ use App\Models\Setting;
  *    Labour > Cancel Permit Fees);
  *  - "fixed": one amount, however many workers (a contractor's membership term);
  *  - "premium": worked out in its own way (insurance);
- * or none, for one with no set amount, which staff key in. "describe": the label doesn't say what it is for, so staff do.
+ * or none, for one with no set amount, which staff key in. What "Other fees" and "Other charges" are for is
+ * in the remarks (Finance, 30 Dec 2026).
  */
 class ReceiptFees
 {
@@ -46,7 +47,7 @@ class ReceiptFees
     /** On a payment advice, the fees CLAB collects for others. Any other fee is CLAB's own. */
     private const COLLECTED_FOR = ['jim' => 'Immigration (JIM)', 'fomema' => 'FOMEMA', 'insurance' => 'Insurance', 'others' => 'Others'];
 
-    /** @var array<string, array{payee: string, label: string, printed?: string, advised?: string, sst?: bool, rate?: float, country?: string, premium?: bool, describe?: bool, old?: bool}> */
+    /** @var array<string, array{payee: string, label: string, printed?: string, advised?: string, sst?: bool, rate?: float, country?: string, premium?: bool, old?: bool}> */
     private const FEES = [
         // In the order Finance gave for VDR (28 Dec 2026). A VDR Outsource's admin fee was the special quota's before.
         'clab_admin' => ['payee' => 'clab', 'label' => 'Admin fees', 'sst' => true, 'rate' => 300],
@@ -100,7 +101,7 @@ class ReceiptFees
         'sicw_admin' => ['payee' => 'others_sst', 'label' => 'SICW admin fee', 'sst' => true, 'rate' => 50],
         'sicw_renewal_admin' => ['payee' => 'others_sst', 'label' => 'SICW renewal admin fee', 'sst' => true, 'rate' => 25],
         'green_card_processing' => ['payee' => 'others_sst', 'label' => 'Green card processing fee', 'sst' => true, 'rate' => 20],
-        'other_fees' => ['payee' => 'others_sst', 'label' => 'Amount (with SST)', 'printed' => 'Other fees', 'advised' => 'Other fees', 'sst' => true, 'describe' => true],
+        'other_fees' => ['payee' => 'others_sst', 'label' => 'Other fees', 'sst' => true],
 
         'salary_deposit' => ['payee' => 'others', 'label' => 'Salary deposit', 'rate' => 1700],
         'sicw_class' => ['payee' => 'others', 'label' => 'SICW class', 'rate' => 40],
@@ -110,7 +111,7 @@ class ReceiptFees
         'fomema_appeal' => ['payee' => 'others', 'label' => 'FOMEMA appeal'],
         'guarantee_deposit' => ['payee' => 'others', 'label' => 'Guarantee deposit'],
         'excess_payment' => ['payee' => 'others', 'label' => 'Excess payment'],
-        'other_charges' => ['payee' => 'others', 'label' => 'Amount (without SST)', 'printed' => 'Other charges', 'advised' => 'Other charges', 'describe' => true],
+        'other_charges' => ['payee' => 'others', 'label' => 'Other charges'],
     ];
 
     /** The fees of a renewal that are others from year 11 on. */

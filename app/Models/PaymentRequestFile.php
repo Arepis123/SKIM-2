@@ -9,9 +9,8 @@ use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * A CIDB receipt uploaded to a green card payment request, which claims back what staff paid (PaymentRequest::isClaim()):
- * Finance and the approvers open it. Staff add more until the claim is paid, and delete their own while it is returned to
- * them, so what an approver saw stays.
+ * A CIDB receipt on a green card payment request, uploaded by staff once they paid CIDB with the money transferred to them
+ * (PaymentRequest::addProof()). Finance open it. Staff delete their own, a Super Admin any.
  */
 class PaymentRequestFile extends Model
 {
@@ -41,7 +40,7 @@ class PaymentRequestFile extends Model
 
     public function canBeDeletedBy(User $user): bool
     {
-        return $this->paymentRequest->isDraft() && ($user->isSuperAdmin() || ($user->canEdit(PaymentRequest::MODULE) && $this->uploaded_by_id === $user->id));
+        return $user->isSuperAdmin() || ($user->canEdit(PaymentRequest::MODULE) && $this->uploaded_by_id === $user->id);
     }
 
     /** The file, its download kept in the Activity Logs. */

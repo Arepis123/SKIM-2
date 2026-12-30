@@ -1,6 +1,7 @@
 {{--
     CLAB's Official Receipt / Invoice, print-ready (A4), from the receipt in Finance > Receipts. Laid out as legacy's
-    (Print Invoice A4): a row for each payee before service tax, the remarks beside Others (SST), then the totals.
+    (Print Invoice A4): a row for each payee before service tax, then the totals. The remarks, beside Others (SST) on
+    legacy's, have a row of their own above the service tax, as Finance asked (30 Dec 2026).
 --}}
 @php
     $title = 'Official receipt '.$receipt->receipt_no;
@@ -69,17 +70,15 @@
                     <tr>
                         <td class="is-middle">{{ $row['paid'] }}</td>
                         <td class="is-middle">{{ $row['payee'] }}</td>
-                        <td>
-                            {{ $row['fees'] }}
-                            @if ($row['payee'] === mb_strtoupper(\App\Support\ReceiptFees::PAYEES['others_sst']) && $remarks)
-                                <div class="receipt-remarks"><u>Remarks:</u><br>@foreach ($remarks as $remark){{ $remark }}<br>@endforeach</div>
-                            @endif
-                        </td>
+                        <td>{{ $row['fees'] }}</td>
                         <td class="is-middle">{{ $row['workers'] !== null ? number_format($row['workers']) : '' }}</td>
                         <td class="is-end">{{ $row['unit'] !== null ? $rm($row['unit']) : '' }}</td>
                         <td class="is-end">{{ $rm($row['total']) }}</td>
                     </tr>
                 @endforeach
+                @if ($remarks)
+                    <tr><td></td><td></td><td colspan="4"><u>Remarks:</u><br>@foreach ($remarks as $remark){{ $remark }}<br>@endforeach</td></tr>
+                @endif
                 <tr><td></td><td></td><td colspan="2">Service Tax @ {{ $receipt->sstRate() }}%</td><td class="is-end">{{ $rm($receipt->sst) }}</td><td class="is-end">{{ $rm($taxed) }}</td></tr>
                 <tr><td></td><td></td><td colspan="3">Service Tax @ 0%</td><td class="is-end">{{ $rm($untaxed) }}</td></tr>
                 <tr><td></td><td></td><td colspan="3">Total Before Service Tax (RM)</td><td class="is-end">{{ $rm($receipt->amount) }}</td></tr>

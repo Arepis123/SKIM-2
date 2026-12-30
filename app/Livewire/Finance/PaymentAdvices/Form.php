@@ -7,6 +7,7 @@ use App\Models\Contractor;
 use App\Models\PaymentAdvice;
 use App\Support\PhoneNumber;
 use Illuminate\Contracts\View\View;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
@@ -14,8 +15,9 @@ use Livewire\Component;
 
 /**
  * Finance > New payment advice (/finance/payment-advices/create), or correcting one still waiting for payment
- * (/finance/payment-advices/{advice}/edit): what it is for, whom it is to, and the fees to pay (KeysInFees). ?contractor=
- * starts with that contractor.
+ * (/finance/payment-advices/{advice}/edit): what it is for, whom it is to, and the fees to pay (KeysInFees). It is always
+ * to a contractor, in its own name unless another is keyed in (Finance, 30 Dec 2026). ?contractor= starts with that
+ * contractor.
  */
 #[Layout('layouts.app')]
 class Form extends Component
@@ -98,7 +100,7 @@ class Form extends Component
 
         $details = [
             'issued_on' => $this->issuedOn,
-            'issued_to' => trim($this->issuedTo),
+            'issued_to' => trim($this->issuedTo) ?: Contractor::includingClab()->findOrFail((int) $this->contractorId)->name,
             'attention' => trim($this->attention) ?: null,
             'phone' => $this->phone ?: null,
             'address' => trim($this->address) ?: null,
@@ -123,15 +125,19 @@ class Form extends Component
         $this->phone = PhoneNumber::international($this->phone);
         $this->cleanLines();
         [$rules, $messages, $names] = $this->feeRules();
+        // One from before, to someone who is no contractor, can be corrected as it is
+        $needsContractor = ! ($this->editing && $this->editing->contractor_id === null);
 
         $this->validate([
             'issuedOn' => ['required', 'date', 'before_or_equal:today'],
-            'issuedTo' => ['required', 'string', 'max:255'],
+            'contractorId' => [Rule::requiredIf($needsContractor), 'nullable', Rule::exists('contractors', 'id')],
+            'issuedTo' => [Rule::requiredIf(! $needsContractor && ! $this->contractorId), 'nullable', 'string', 'max:255'],
             'attention' => ['nullable', 'string', 'max:255'],
             'phone' => ['nullable', 'string', 'regex:'.PhoneNumber::INTERNATIONAL],
             'address' => ['nullable', 'string', 'max:1000'],
             'remarks' => ['nullable', 'string', 'max:2000'],
         ] + $rules, [
+            'contractorId.required' => 'Choose the contractor.',
             'issuedOn.before_or_equal' => 'The date can\'t be in the future.',
             'phone.regex' => PhoneNumber::MESSAGE,
         ] + $messages, ['issuedOn' => 'date', 'issuedTo' => 'name'] + $names);

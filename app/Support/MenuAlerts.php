@@ -91,6 +91,7 @@ class MenuAlerts
         $plksTicks = $user->canOpen('renewal') ? PermitRenewal::waitingFor($user)->count() : 0;
         $outsourceTicks = $user->canOpen('renewal') ? OutsourceRenewal::waitingFor($user)->count() : 0;
         $toPay = $user->canOpen('renewal') ? PaymentRequest::toPayBy($user)->count() : 0;
+        $receiptsToCome = $user->canOpen('renewal') ? PaymentRequest::receiptToComeFrom($user)->count() : 0;
 
         return array_values(array_filter([
             $vdrTicks ? [
@@ -116,6 +117,12 @@ class MenuAlerts
                 'title' => 'Approved, to pay and mark as paid',
                 'color' => 'amber',
                 'url' => route('payment-requests.index', ['status' => 'approved']),
+            ] : null,
+            $receiptsToCome ? [
+                'label' => self::count($receiptsToCome, 'green card receipt').' to come from you',
+                'title' => 'Money transferred to you: pay CIDB, then add the proforma invoice and the receipt',
+                'color' => 'amber',
+                'url' => route('payment-requests.index', ['status' => 'receipt_from_me']),
             ] : null,
             // Each by itself, to its own page: no list shows only these
             ...ApprovalRequest::returnedTo($user)->map(fn (ApprovalRequest $request): array => [

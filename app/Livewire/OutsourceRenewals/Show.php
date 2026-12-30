@@ -331,7 +331,7 @@ class Show extends Component implements ViewOnlyInModule
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
+        $this->reset('actionNote', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -432,7 +432,7 @@ class Show extends Component implements ViewOnlyInModule
     private function workersAt(string $step): Collection
     {
         abort_unless($this->renewal->isAfterApproval(), 400);
-        $workers = $this->renewal->load('workers')->workersAtStep($step);
+        $workers = $this->renewal->load('workers.paymentRequests')->workersAtStep($step);
         abort_if($workers->isEmpty(), 400);
 
         return $workers;
@@ -442,7 +442,7 @@ class Show extends Component implements ViewOnlyInModule
     private function reachedOn(OutsourceRenewalWorker $worker): ?CarbonInterface
     {
         return match ($worker->stage) {
-            'epass_received' => $worker->epass_received_at,
+            'epass_received' => $worker->greenCardTransferredOn() ?? $worker->epass_received_at,
             'gc_processed' => $worker->gc_processed_at,
             'tp_received' => $worker->tp_received_at,
             default => $this->renewal->approvalRequest?->decided_at,
@@ -484,7 +484,7 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'progressStage', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'progressStage', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice');
         $this->forgetRunaways();
         $this->renewal->refresh();
     }

@@ -409,7 +409,7 @@ class OperationPaymentAdviceTest extends TestCase
 
     public function test_finances_receipt_from_the_advice_fills_in_the_applications_receipt_no_until_it_is_cancelled(): void
     {
-        [$user, $finance] = [$this->staff(), $this->staff(['name' => 'Chong Mei Ling', 'modules' => ['finance']])];
+        [$user, $finance] = [$this->staff(), $this->staff(['name' => 'Chong Mei Ling', 'modules' => ['finance'], 'rank' => 'manager'])];
         $contractor = $this->contractor();
         $renewal = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min')]);
         $this->form($user, 'renewal', ['renewal' => $renewal->id])->call('submit');

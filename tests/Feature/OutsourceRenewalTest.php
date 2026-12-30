@@ -797,7 +797,7 @@ class OutsourceRenewalTest extends TestCase
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()]);
         // The green card first, here paid by the employers, so with no payment request: then the TP
         $page->call('startProgress', 'epass_received')->assertSet('progressIds', [(string) $renewedLine->id, (string) $clabLine->id])
-            ->set('proformaInvoice', 'PFHQP26120001234')->set('paidByEmployer', true)->call('processGreenCards')->assertHasNoErrors();
+            ->set('proformaInvoice', 'PFHQP26120001234')->call('processGreenCards')->assertHasNoErrors();
         $this->assertSame(['gc_processed', 'PFHQP26120001234 · Paid by the employer', 'To record TP CIDB'],
             [$renewedLine->fresh()->stage, $renewedLine->fresh()->greenCardDetail(), $renewedLine->fresh()->progressLabel()]);
         $page->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $renewedLine->id, (string) $clabLine->id])
@@ -809,7 +809,7 @@ class OutsourceRenewalTest extends TestCase
 
         Livewire::actingAs($staff)->test(RecordEpassResult::class, ['renewal' => $renewal->fresh()])->call('submit')->assertHasNoErrors();
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()]);
-        $page->call('startProgress', 'epass_received')->set('paidByEmployer', true)->call('processGreenCards');
+        $page->call('startProgress', 'epass_received')->call('processGreenCards');
         $page->call('startProgress', 'gc_processed')->call('recordTp');
         $page->call('startProgress', 'tp_received')->call('complete')->assertHasNoErrors();
 
@@ -818,30 +818,36 @@ class OutsourceRenewalTest extends TestCase
         $this->assertTrue($renewal->isDone());
     }
 
-    public function test_green_cards_of_several_outsource_renewals_are_claimed_back_together_even_once_a_renewal_has_ended(): void
+    public function test_the_money_for_the_green_cards_of_several_outsource_renewals_is_asked_for_together(): void
     {
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
         $jaya = $this->contractor('Jaya Teknik Sdn. Bhd.');
-        $processed = ['outcome' => 'renewed', 'gc_processed_at' => today()->subDay(), 'gc_processed_by' => 'Nurul Nadia'];
-        $going = $this->renewal([$karim = $this->worker($mega, 'Abdul Karim', 10), $jamal = $this->worker($jaya, 'Jamal Hossain', 10)], 'gc_processed', workerAttributes: $processed);
-        $ended = $this->renewal([$rahim = $this->worker($mega, 'Rahim Uddin', 10)], 'completed', ['completed_at' => today()], $processed);
+        $received = ['outcome' => 'renewed', 'epass_received_at' => today()->subDay(), 'epass_received_by' => 'Nurul Nadia'];
+        $first = $this->renewal([$this->worker($mega, 'Abdul Karim', 10), $this->worker($jaya, 'Jamal Hossain', 10)], 'epass_received', workerAttributes: $received);
+        $second = $this->renewal([$rahim = $this->worker($mega, 'Rahim Uddin', 10)], 'epass_received', workerAttributes: $received);
         $staff = $this->staff();
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $second])->assertSee('Next: Request green card payment')->assertSee('Paid by the employer');
 
-        $page = $this->paymentPage($ended, 'green_card', $staff)->assertSee($going->workorder_no)->assertSee('Jamal Hossain');
-        $this->assertSame([(string) $this->line($ended, $rahim)->id], $page->instance()->picked());
-        $page->set('ticks', array_map(fn (array $claim) => $claim['workers']->map(fn ($line) => (string) $line->id)->all(), $page->instance()->groups))
-            ->set('invoiceNo', 'PFHQP26120001234')->call('submit')->assertHasNoErrors();
+        $page = $this->paymentPage($second, 'green_card', $staff)->assertSee($first->workorder_no)->assertSee('Jamal Hossain');
+        $this->assertSame([(string) $this->line($second, $rahim)->id], $page->instance()->picked());
+        $page->set('ticks', array_map(fn (array $group) => $group['workers']->map(fn ($line) => (string) $line->id)->all(), $page->instance()->groups))
+            ->call('submit')->assertHasNoErrors();
 
         $request = PaymentRequest::sole();
-        $this->assertSame([null, null, '105.00', "outsource renewals {$going->workorder_no} and {$ended->workorder_no}"],
+        $this->assertSame([null, null, '105.00', "outsource renewals {$first->workorder_no} and {$second->workorder_no}"],
             [$request->outsource_renewal_id, $request->contractor_id, $request->total_amount, $request->forLabel()]);
-        // Listed on both renewals
-        foreach ([$going, $ended] as $renewal) {
-            Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->set('tab', 'payments')->assertSee($request->reference_no);
+        // Listed on both renewals, which wait for the money, and with its workorders where it is approved
+        foreach ([$first, $second] as $renewal) {
+            Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->assertDontSee('Next: Request green card payment')
+                ->set('tab', 'payments')->assertSee($request->reference_no);
         }
-        $this->requestPage($request, $staff)->assertSee('Pay back to')->assertSee($staff->name)->assertSee('PFHQP26120001234')
-            ->call('startCancel')->set('cancelReason', 'Wrong invoice no.')->call('cancel')->assertHasNoErrors();
-        $this->assertSame(3, OutsourceRenewalWorker::greenCardsToClaim()->count());
+        $this->assertStringContainsString($second->workorder_no, implode(' ', $request->approvalRequest->brief()));
+
+        $request->update(['status' => 'paid', 'paid_at' => today()]);
+        $this->requestPage($request, $staff)->assertSee('Transfer to')->call('startProof')->set('proformaInvoice', 'PFHQP26120001234')->call('saveProof')->assertHasNoErrors();
+        $this->assertSame(['gc_processed', 'gc_processed'], [$first->fresh()->status, $second->fresh()->status]);
+        $this->assertSame(['PFHQP26120001234'], OutsourceRenewalWorker::pluck('proforma_invoice')->unique()->values()->all());
+        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $second->fresh()])->assertSee('Next: Record CIDB temporary pass');
     }
 
     public function test_uploading_to_eclab_asks_the_contractors_of_the_workers_ticked_about_their_runaway_workers(): void
@@ -1218,7 +1224,7 @@ class OutsourceRenewalTest extends TestCase
         Livewire::actingAs($finance)->test(PaymentRequestIndex::class)
             ->assertSee('1 request to pay')->assertSee('PR-2612-00001. Pay it, then mark it as paid.')
             ->assertSee('1 request waiting for your decision')->assertSee($asked->reference_no)
-            ->call('showToPay')->assertSee('PR-2612-00001')->assertSet('status', 'approved');
+            ->call('showOnly', 'approved')->assertSee('PR-2612-00001')->assertSet('status', 'approved');
         Livewire::actingAs($finance)->test(Index::class)->assertSee('1 request waiting for your decision')->assertSee("{$mine->workorder_no}. You decide it");
 
         Livewire::actingAs($this->staff())->test(Index::class)

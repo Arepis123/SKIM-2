@@ -27,6 +27,7 @@
         @php
             $toPay = $this->toPay;
             $toDecide = $this->waitingForDecision;
+            $receiptToCome = $this->receiptToCome;
             $names = fn ($references): string => $references->take(3)->join(', ').($references->count() > 3 ? ' and '.($references->count() - 3).' more' : '');
         @endphp
         {{-- Approved, for those who pay them --}}
@@ -36,7 +37,20 @@
                     <flux:callout.heading>{{ $toPay->count() }} {{ str('request')->plural($toPay->count()) }} to pay</flux:callout.heading>
                     <flux:callout.text>{{ $names($toPay) }}. Pay {{ $toPay->count() === 1 ? 'it' : 'them' }}, then mark {{ $toPay->count() === 1 ? 'it' : 'them' }} as paid.</flux:callout.text>
                     <x-slot name="actions">
-                        <flux:button size="sm" wire:click="showToPay">Show them</flux:button>
+                        <flux:button size="sm" wire:click="showOnly('approved')">Show them</flux:button>
+                    </x-slot>
+                </flux:callout>
+            </div>
+        @endif
+
+        {{-- The money for green cards was transferred to you: the invoice and the receipt come from you --}}
+        @if ($receiptToCome->isNotEmpty() && ! in_array($status, ['receipt_to_come', 'receipt_from_me'], true))
+            <div class="approval-callout">
+                <flux:callout color="amber" icon="receipt-text" inline>
+                    <flux:callout.heading>{{ $receiptToCome->count() }} green card {{ str('receipt')->plural($receiptToCome->count()) }} to come from you</flux:callout.heading>
+                    <flux:callout.text>{{ $names($receiptToCome) }}. Pay CIDB in CIMS, then add the proforma invoice and the receipt.</flux:callout.text>
+                    <x-slot name="actions">
+                        <flux:button size="sm" wire:click="showOnly('receipt_from_me')">Show them</flux:button>
                     </x-slot>
                 </flux:callout>
             </div>
@@ -77,6 +91,8 @@
                 @foreach (\App\Models\PaymentRequest::STAGES as $key => $meta)
                     <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                 @endforeach
+                <flux:select.option value="receipt_to_come">{{ \App\Models\PaymentRequest::RECEIPT_TO_COME }}</flux:select.option>
+                <flux:select.option value="receipt_from_me">Receipt to come from me</flux:select.option>
             </flux:select>
 
             <flux:select wire:model.live="contractorId" variant="combobox" :filter="false" placeholder="All contractors" class="list-status">
@@ -146,7 +162,10 @@
                                         <flux:menu.item icon="user-check" :href="route('notifications', ['request' => $request->approvalRequest->id])" wire:navigate>Open the request</flux:menu.item>
                                     @endif
                                     @if ($marksPaid && $request->status === 'approved')
-                                        <flux:menu.item icon="circle-check" :href="route('payment-requests.show', [$request, 'action' => 'paid'])" wire:navigate>Mark as paid</flux:menu.item>
+                                        <flux:menu.item icon="circle-check" :href="route('payment-requests.show', [$request, 'action' => 'paid'])" wire:navigate>{{ $request->isAdvance() ? 'Mark as transferred' : 'Mark as paid' }}</flux:menu.item>
+                                    @endif
+                                    @if ($request->isReceiptToCome() && $edits)
+                                        <flux:menu.item icon="receipt-text" :href="route('payment-requests.show', [$request, 'action' => 'proof'])" wire:navigate>Add invoice or receipt</flux:menu.item>
                                     @endif
                                     @if ($edits && $request->isOpen() && $request->goesOn())
                                         <flux:menu.separator />

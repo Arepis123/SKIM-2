@@ -74,15 +74,39 @@ class PaymentAdviceTest extends TestCase
         PaymentAdvice::factory()->create(['number' => 38154]);
 
         Livewire::actingAs($this->staff())->test(Form::class)->set('paymentType', 'cancel_permit')->set('workersCount', '1')->set('country', 'Myanmar')
-            ->set('issuedTo', 'Encik Azman')->set('lines.jim_cancel_permit.amount', '99')->call('submit')->assertHasNoErrors();
+            ->set('contractorId', (string) $this->contractor()->id)->set('lines.jim_cancel_permit.amount', '99')->call('submit')->assertHasNoErrors();
 
         $this->assertTrue(PaymentAdvice::where('advice_no', 'P/CP/038155')->exists());
     }
 
-    public function test_an_advice_without_a_payer_or_fees_or_with_a_wrong_phone_is_not_issued(): void
+    /** Finance, 30 Dec 2026. */
+    public function test_the_name_on_an_advice_is_the_contractors_unless_another_is_keyed_in(): void
+    {
+        foreach (['' => 'Bina Jaya Sdn. Bhd.', 'Bina Jaya (Johor)' => 'Bina Jaya (Johor)'] as $keyedIn => $printed) {
+            $contractor ??= $this->contractor();
+            $this->renewalAdvice($this->staff(), $contractor)->set('issuedTo', $keyedIn)->call('submit')->assertHasNoErrors();
+            $this->assertSame([$contractor->id, $printed], array_values(PaymentAdvice::latest('id')->first()->only(['contractor_id', 'issued_to'])));
+        }
+
+        // Its receipt is in the contractor's own name all the same
+        $this->receiptFrom($this->staff(), PaymentAdvice::latest('id')->first())->call('submit')->assertHasNoErrors();
+        $this->assertSame('Bina Jaya Sdn. Bhd.', Receipt::sole()->received_from);
+    }
+
+    public function test_an_older_advice_to_someone_who_is_no_contractor_can_still_be_corrected(): void
+    {
+        $advice = PaymentAdvice::factory()->asking(['transportation' => [200, 16]])->create(['payment_type' => 'others', 'issued_to' => 'Encik Azman']);
+        $form = fn (): Testable => Livewire::actingAs($this->staff())->test(Form::class, ['advice' => $advice]);
+
+        $form()->set('issuedTo', '')->call('submit')->assertHasErrors(['issuedTo' => 'required']);
+        $form()->set('remarks', 'Checked')->call('submit')->assertHasNoErrors();
+        $this->assertSame([null, 'Encik Azman', 'Checked'], array_values($advice->fresh()->only(['contractor_id', 'issued_to', 'remarks'])));
+    }
+
+    public function test_an_advice_without_a_contractor_or_fees_or_with_a_wrong_phone_is_not_issued(): void
     {
         Livewire::actingAs($this->staff())->test(Form::class)->set('paymentType', 'others')->set('phone', '12')->call('submit')
-            ->assertHasErrors(['issuedTo' => 'required', 'phone' => 'regex'])->assertSee('Key in the amount of at least one fee.');
+            ->assertHasErrors(['contractorId' => 'required', 'phone' => 'regex'])->assertHasNoErrors('issuedTo')->assertSee('Choose the contractor.')->assertSee('Key in the amount of at least one fee.');
 
         $this->assertSame(0, PaymentAdvice::count());
     }
@@ -143,7 +167,7 @@ class PaymentAdviceTest extends TestCase
         Livewire::actingAs($staff)->test(ReceiptForm::class, ['receipt' => $receipt])->set('remarks', 'Paid by CIMB')->call('submit')->assertHasNoErrors();
         $this->assertSame($advice->id, $receipt->fresh()->payment_advice_id);
 
-        Livewire::actingAs($staff)->test(ReceiptShow::class, ['receipt' => $receipt->fresh()])->assertSee('will wait for payment again')
+        Livewire::actingAs($this->staff(['rank' => 'manager']))->test(ReceiptShow::class, ['receipt' => $receipt->fresh()])->assertSee('will wait for payment again')
             ->set('cancelReason', 'Wrong amount')->call('cancel')->assertHasNoErrors();
         $this->assertSame('waiting', $advice->fresh()->status());
     }
@@ -153,10 +177,9 @@ class PaymentAdviceTest extends TestCase
         $staff = $this->staff();
         $paid = PaymentAdvice::factory()->asking(['transit_fees' => [100, 8]])->create(['payment_type' => 'others']);
         $withdrawn = PaymentAdvice::factory()->asking(['transit_fees' => [100, 8]])->create(['payment_type' => 'others']);
-        // To someone who is no contractor: their name comes from the advice, their TIN and ROC are keyed in
-        $numbers = ['payerTin' => 'C2088005', 'payerRoc' => '202001012345'];
-        $open = $this->receiptFrom($staff, $paid)->assertSet('payerIs', 'other')->assertSet('receivedFrom', $paid->issued_to)->set($numbers);
-        $openToo = $this->receiptFrom($staff, $withdrawn)->set($numbers);
+        // To someone who is no contractor: their name comes from the advice
+        $open = $this->receiptFrom($staff, $paid)->assertSet('payerIs', 'other')->assertSet('receivedFrom', $paid->issued_to);
+        $openToo = $this->receiptFrom($staff, $withdrawn);
         $page = Livewire::actingAs($staff)->test(Show::class, ['advice' => $paid]);
 
         $receipt = Receipt::factory()->create(['payment_advice_id' => $paid->id]);
@@ -241,14 +264,14 @@ class PaymentAdviceTest extends TestCase
     public function test_the_list_filters_by_status_and_adds_up_what_waits_and_what_was_paid(): void
     {
         $this->travelTo('2026-12-24 10:00');
-        $late = PaymentAdvice::factory()->create(['number' => 1, 'issued_on' => '2026-11-23', 'total' => 1000]);
+        $late = PaymentAdvice::factory()->create(['number' => 1, 'issued_on' => '2026-11-23', 'total' => 1000, 'created_by_name' => 'Imran Rosli']);
         $waiting = PaymentAdvice::factory()->create(['number' => 2, 'issued_on' => '2026-11-24', 'total' => 250.50]);
         $paid = PaymentAdvice::factory()->create(['number' => 3, 'issued_on' => '2026-12-01', 'issued_to' => 'Encik Azman', 'total' => 400]);
         $receipt = Receipt::factory()->create(['payment_advice_id' => $paid->id, 'received_on' => '2026-12-02', 'total' => 400]);
         Receipt::factory()->create(['received_on' => '2026-12-02', 'total' => 77]);
         $withdrawn = PaymentAdvice::factory()->withdrawn()->create(['number' => 4, 'issued_on' => '2026-12-03', 'total' => 999]);
 
-        $page = Livewire::actingAs($this->staff())->test(Index::class)->assertSeeInOrder([$withdrawn->advice_no, $paid->advice_no, $receipt->receipt_no, $waiting->advice_no, $late->advice_no]);
+        $page = Livewire::actingAs($this->staff())->test(Index::class)->assertSeeInOrder([$withdrawn->advice_no, $paid->advice_no, $receipt->receipt_no, $waiting->advice_no, $late->advice_no, 'Imran Rosli']);
 
         $this->assertSame([
             'waiting' => ['count' => 2, 'total' => 1250.5], 'late' => ['count' => 1, 'total' => 1000.0], 'issued' => ['count' => 1, 'total' => 400.0], 'paid' => ['count' => 1, 'total' => 400.0],

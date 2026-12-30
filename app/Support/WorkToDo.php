@@ -15,7 +15,8 @@ use Illuminate\Support\Carbon;
 /**
  * The applications on the sidebar's Home, one by one, each with how long it has waited, longest first:
  *  - waitingFor(): what only the user can move on. Requests to approve, applications returned to them for correction,
- *    statuses they tick (StatusLists), approved payments to pay, and rejected ones to close off.
+ *    statuses they tick (StatusLists), approved payments to pay, green card receipts they are to give, and rejected ones
+ *    to close off.
  *  - sentBy(): what they sent for approval, and where each waits now.
  * MenuAlerts counts the same work for Home with the box menu, by the same scopes.
  *
@@ -28,20 +29,20 @@ class WorkToDo
         'vdr_batch' => ['draft' => 'To receive', 'received' => 'To process'],
         'permit_renewal' => ['draft' => 'To process'],
         'outsource_renewal' => ['fomema' => 'To process'],
-        'payment_request' => ['approved' => 'To pay'],
+        'payment_request' => ['approved' => 'To pay', 'paid' => PaymentRequest::RECEIPT_TO_COME],
     ];
 
     private const TO_CLOSE_OFF = 'approval_rejected';
 
     /**
      * Since when one waits for its tick: a draft since the contractor handed it over (or it was sent back), an outsource
-     * renewal since its FOMEMA started, a payment since it was approved.
+     * renewal since its FOMEMA started, a payment since it was approved, a green card receipt since the money was transferred.
      */
     private const SINCE = [
         'vdr_batch' => "case when vdr_batches.status = 'received' then vdr_batches.received_at else coalesce(vdr_batches.sent_back_at, vdr_batches.submitted_at, vdr_batches.created_at) end",
         'permit_renewal' => 'coalesce(permit_renewals.submitted_at, permit_renewals.created_at)',
         'outsource_renewal' => 'coalesce((select min(w.fomema_registered_at) from outsource_renewal_workers w where w.outsource_renewal_id = outsource_renewals.id), outsource_renewals.created_at)',
-        'payment_request' => "coalesce((select max(r.decided_at) from approval_requests r where r.subject_type = 'payment_request' and r.subject_id = payment_requests.id), payment_requests.updated_at)",
+        'payment_request' => "case when payment_requests.status = 'paid' then payment_requests.paid_at else coalesce((select max(r.decided_at) from approval_requests r where r.subject_type = 'payment_request' and r.subject_id = payment_requests.id), payment_requests.updated_at) end",
     ];
 
     /**
@@ -68,6 +69,7 @@ class WorkToDo
                 $parts[] = self::toTick('permit_renewal', $notReturned(PermitRenewal::waitingFor($user), 'permit_renewal'), $limit);
                 $parts[] = self::toTick('outsource_renewal', $notReturned(OutsourceRenewal::waitingFor($user), 'outsource_renewal'), $limit);
                 $parts[] = self::toTick('payment_request', PaymentRequest::toPayBy($user), $limit);
+                $parts[] = self::toTick('payment_request', PaymentRequest::receiptToComeFrom($user), $limit);
             }
         }
 

@@ -15,6 +15,9 @@ use App\Models\PermitRenewalWorker;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\Worker;
+use App\Notifications\PaymentRequestNotice;
+use App\Support\MenuAlerts;
+use App\Support\WorkToDo;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -327,153 +330,226 @@ class PaymentRequestTest extends TestCase
         $page()->assertSet('workerAmounts', [$karim => '2155.00', $rafiqul => '6305.00', $selim => '2055.00']);
     }
 
-    // ----- Green cards: staff pay CIDB, then claim it back -----
+    // ----- Green cards: Finance transfer the money, then staff pay CIDB -----
 
-    /** A renewal of one worker with their green card processed and paid by staff, at $stage. */
-    private function processed(Contractor $contractor, string $name, ?string $invoice = null, string $stage = 'gc_processed'): PermitRenewal
+    /** A renewal of one worker with their permit back from JIM, renewed: their green card is next. */
+    private function received(Contractor $contractor, string $name, array $workerColumns = []): PermitRenewal
     {
-        return $this->renewal($contractor, [$this->worker($contractor, $name)], $stage,
-            ['proforma_invoice' => $invoice, 'gc_processed_at' => today()->subDay(), 'gc_processed_by' => 'Nurul Nadia', 'outcome' => 'renewed']);
+        return $this->renewal($contractor, [$this->worker($contractor, $name)], 'jim_received',
+            $workerColumns + ['outcome' => 'renewed', 'jim_received_at' => today()->subDays(3), 'jim_received_by' => 'Faizal Rahim']);
     }
 
-    /** @param  array<int, string>  $invoices  by renewal worker ID */
-    private function claim(User $by, array $invoices, array $files = []): PaymentRequest
+    private function askForGreenCards(User $by, PermitRenewal ...$renewals): PaymentRequest
     {
-        return PaymentRequest::claimGreenCards($by, 'plks', $invoices, $files)->sole();
+        return PaymentRequest::askForGreenCards($by, 'plks', array_map(fn (PermitRenewal $renewal) => $this->workerId($renewal), $renewals))->sole();
+    }
+
+    /** One approved and its money transferred, today. */
+    private function transferred(User $by, User $finance, PermitRenewal ...$renewals): PaymentRequest
+    {
+        $request = $this->askForGreenCards($by, ...$renewals);
+        $this->approveAndPay($request, $finance);
+
+        return $request->fresh();
     }
 
     private function workerId(PermitRenewal $renewal): int
     {
-        return $renewal->workers->sole()->id;
+        return $renewal->workers()->sole()->id;
     }
 
-    public function test_staff_claim_back_the_green_cards_of_several_applications_and_only_finance_approve_it(): void
+    private function requestPage(User $user, PaymentRequest $request): Testable
+    {
+        return Livewire::actingAs($user)->test(Show::class, ['paymentRequest' => $request->fresh()]);
+    }
+
+    public function test_finance_transfer_the_money_for_several_applications_then_staff_pay_cidb_and_give_the_invoice_and_receipt(): void
     {
         Storage::fake();
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
         $seri = $this->contractor('Seri Padu Bhd.');
-        $going = $this->processed($mega, 'Aung Min', 'PFHQP26120000001');
-        $ended = $this->processed($seri, 'Kyaw Zin', stage: 'completed');
-        // Nothing to claim: the employer paid, or it came before SKIM kept green cards
-        $this->renewal($mega, [$this->worker($mega, 'Thura Oo')], 'gc_processed', ['gc_by_employer' => true, 'gc_processed_at' => today()]);
-        $this->renewal($mega, [$this->worker($mega, 'Zaw Lin')], 'jim_received', ['without_gc' => true]);
+        [$aung, $kyaw] = [$this->received($mega, 'Aung Min'), $this->received($seri, 'Kyaw Zin')];
+        // Nothing to ask for: they came before SKIM kept green cards, or are not back from JIM
+        $this->received($mega, 'Zaw Lin', ['without_gc' => true]);
+        $this->renewal($mega, [$this->worker($mega, 'Thura Oo')], 'paid');
         $staff = $this->staff();
         $finance = $this->finance();
 
-        $page = $this->newRequest($staff, ['type' => 'plks', 'for' => 'green_card'])->assertSee('RM 35.00 a worker')
-            ->assertSee('Aung Min')->assertSee('Kyaw Zin')->assertDontSee('Thura Oo')->assertDontSee('Zaw Lin')
+        $page = $this->newRequest($staff, ['type' => 'plks', 'for' => 'green_card'])->assertSee('RM 35.00 a worker, transferred to you once approved.')
+            ->assertSee('Aung Min')->assertSee('Kyaw Zin')->assertDontSee('Zaw Lin')->assertDontSee('Thura Oo')
             ->call('submit')->assertHasErrors('ticks');
-        $ticks = array_map(fn (array $claim) => [(string) $claim['workers']->sole()->id], $page->instance()->groups);
-        $page->set('ticks', $ticks)
-            // The second has no invoice of its own
-            ->call('submit')->assertHasErrors(['invoiceNo' => 'Key in the proforma invoice no., here or on each application ticked.'])
-            ->set('invoiceNo', ' PFHQP26120000002 ')
-            ->set('incoming', [UploadedFile::fake()->create('macro.exe', 10)])->assertHasErrors('incoming.*')
-            ->set('incoming', [UploadedFile::fake()->create('CIDB receipt.pdf', 120, 'application/pdf')])->assertSee('CIDB receipt.pdf')
+        $page->set('ticks', array_map(fn (array $group) => [(string) $group['workers']->sole()->id], $page->instance()->groups))
             ->call('submit')->assertHasNoErrors();
 
         $request = PaymentRequest::sole();
         $this->assertSame(['70.00', '35.00', null, 'Nurul Nadia'], [$request->total_amount, $request->amount_per_worker, $request->contractor_id, $request->requested_by]);
-        $this->assertSame(['Aung Min' => 'PFHQP26120000001', 'Kyaw Zin' => 'PFHQP26120000002'], $request->lines->pluck('proforma_invoice', 'name')->all());
-        $this->assertSame(['CIDB receipt.pdf'], $request->files->pluck('file_name')->all());
-        Storage::assertExists($request->files->sole()->path);
         $this->assertSame(['Chong Mei Ling'], $request->approvalRequest->steps->map(fn ($step) => $step->approver()?->name)->all());
+        $this->assertSame(['jim_received', 'jim_received'], [$aung->workers()->sole()->nextStep(), $kyaw->workers()->sole()->nextStep()]);
 
         $this->approveAndPay($request, $finance);
-        $this->assertSame('paid', $request->fresh()->status);
-        foreach ([$going, $ended] as $renewal) {
-            $this->assertSame("Payment request {$request->reference_no}: Paid back to Nurul Nadia.", $renewal->logs()->value('remarks'));
-        }
-        // The renewals go their own way: the temporary pass is next, and the one that ended stays so
-        $this->assertSame(['gc_processed', 'completed'], [$going->fresh()->status, $ended->fresh()->status]);
-        $this->newRequest($staff, ['type' => 'plks', 'for' => 'green_card'])->assertSee('No green card to claim back.');
+        $this->assertSame('Receipt to come', $request->fresh()->stageLabel());
+        $this->assertSame("Payment request {$request->reference_no}: Money transferred to Nurul Nadia.", $aung->logs()->value('remarks'));
+        $this->assertSame(['gc_transferred', 'gc_transferred'], [$aung->workers()->sole()->nextStep(), $kyaw->workers()->sole()->nextStep()]);
+        $told = $staff->unreadNotifications()->where('type', PaymentRequestNotice::class)->sole();
+        $this->assertSame('RM 70.00 transferred to you', $told->data['title']);
 
-        // A new fee is for new requests: this one keeps its own
-        Setting::put(Setting::GREEN_CARD_FEE, 60);
-        $this->newRequest($staff, ['type' => 'plks', 'for' => 'green_card'])->assertSee('RM 60.00 a worker');
-        $this->assertSame('70.00', $request->fresh()->total_amount);
+        // One application's invoice first: it goes on, and the other one is still to come
+        $page = $this->requestPage($staff, $request)->call('startProof');
+        $this->assertCount(2, $keys = $page->get('proofFor'));
+        $page->call('saveProof')->assertHasErrors('proformaInvoice')
+            ->set('proofFor', [$keys[0]])->set('proformaInvoice', ' PFHQP26120000001 ')
+            ->set('processedOn', today()->subDay()->toDateString())->call('saveProof')->assertHasErrors('processedOn')
+            ->set('processedOn', today()->toDateString())->call('saveProof')->assertHasNoErrors()
+            ->assertSee('Still to come from Nurul Nadia: the proforma invoice of 1 worker and the receipt');
+        $this->assertSame(['gc_processed', 'PFHQP26120000001', false],
+            [$aung->fresh()->status, $aung->workers()->sole()->proforma_invoice, (bool) $aung->workers()->sole()->gc_by_employer]);
+        $this->assertSame('jim_received', $kyaw->fresh()->status);
+
+        // The other's, with the receipt: nothing is to come any more
+        $page->call('startProof')->assertCount('proofFor', 1)->set('proformaInvoice', 'PFHQP26120000002')
+            ->set('incoming', [UploadedFile::fake()->create('macro.exe', 10)])->assertHasErrors('incoming.*')
+            ->set('incoming', [UploadedFile::fake()->create('CIDB receipt.pdf', 120, 'application/pdf')])->assertSee('CIDB receipt.pdf')
+            ->call('saveProof')->assertHasNoErrors()->assertDontSee('Still to come from');
+        $request = $request->fresh();
+        $this->assertSame(['paid', 'Completed'], [$request->status, $request->stageLabel()]);
+        $this->assertSame(['Aung Min' => 'PFHQP26120000001', 'Kyaw Zin' => 'PFHQP26120000002'],
+            $request->lines->mapWithKeys(fn ($line) => [$line->name => $line->proformaInvoice()])->all());
+        Storage::assertExists($request->files->sole()->path);
+        $this->assertNotNull($told->fresh()->read_at);
+        $this->newRequest($staff, ['type' => 'plks', 'for' => 'green_card'])->assertSee('No worker waits for a green card payment.');
     }
 
-    public function test_a_green_card_is_on_one_claim_unless_that_one_was_dropped(): void
+    public function test_a_green_card_is_processed_once_the_money_is_transferred_or_when_the_employer_pays(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
-        $renewal = $this->processed($contractor, 'Aung Min', 'PFHQP26120000001');
+        $renewal = $this->received($contractor, 'Aung Min');
         $staff = $this->staff();
-        $id = $this->workerId($renewal);
-        $claim = $this->claim($staff, [$id => 'PFHQP26120000009']);
-        $toClaim = fn () => PermitRenewalWorker::greenCardsToClaim()->pluck('id')->all();
+        $finance = $this->finance();
+        $page = fn (PermitRenewal $of) => Livewire::actingAs($staff)->test(RenewalShow::class, ['renewal' => $of->fresh()]);
 
-        $this->assertSame([], $toClaim());
-        // The invoice it was claimed on is the one that counts
-        $this->assertStringStartsWith('PFHQP26120000009 · Processed ', $renewal->workers()->sole()->greenCardDetail());
+        $page($renewal)->assertSee('Next: Request green card payment')->assertSee('Paid by the employer');
+        $request = $this->askForGreenCards($staff, $renewal);
+        // Neither way, while it waits for Finance
+        $page($renewal)->assertDontSee('Paid by the employer')->call('startProgress', 'gc_transferred')->assertStatus(400);
         try {
-            $this->claim($staff, [$id => 'PFHQP26120000009']);
-            $this->fail('Claimed twice.');
+            $renewal->fresh()->processGreenCards($staff, today(), null, true, [$this->workerId($renewal)]);
+            $this->fail('Processed as paid by the employer, with a payment asked for.');
         } catch (HttpException $e) {
             $this->assertSame(400, $e->getStatusCode());
         }
 
-        $claim->cancel($staff, 'Wrong invoice.');
-        $this->assertSame([$id], $toClaim());
-        $this->assertStringStartsWith('PFHQP26120000001 · Processed ', $renewal->workers()->sole()->greenCardDetail());
+        $this->approveAndPay($request, $finance);
+        // The invoice can wait: the temporary pass is next without it
+        $page($renewal)->assertSee('Next: Process GC/TP')->call('startProgress', 'gc_transferred')
+            ->set('actionDate', today()->subDay()->toDateString())->call('processGreenCards')->assertHasErrors('actionDate')
+            ->set('actionDate', today()->toDateString())->call('processGreenCards')->assertHasNoErrors()->assertSee('Next: Record CIDB temporary pass');
+        $this->assertSame([null, false], [$renewal->workers()->sole()->proforma_invoice, (bool) $renewal->workers()->sole()->gc_by_employer]);
+        $this->assertTrue($request->fresh()->isReceiptToCome());
+
+        $byEmployer = $this->received($contractor, 'Kyaw Zin');
+        $page($byEmployer)->call('startProgress', 'jim_received')->set('proformaInvoice', 'PFHQP26120000003')->call('processGreenCards')->assertHasNoErrors();
+        $this->assertSame(['gc_processed', true], [$byEmployer->fresh()->status, (bool) $byEmployer->workers()->sole()->gc_by_employer]);
+        $this->assertSame(1, PaymentRequest::count());
+    }
+
+    public function test_a_green_card_is_on_one_request_unless_that_one_was_dropped(): void
+    {
+        $renewal = $this->received($this->contractor('Mega Bina Sdn. Bhd.'), 'Aung Min');
+        $staff = $this->staff();
+        $request = $this->askForGreenCards($staff, $renewal);
+        $waiting = fn () => PermitRenewalWorker::waitingForGreenCard()->pluck('id')->all();
+
+        $this->assertSame([], $waiting());
+        try {
+            $this->askForGreenCards($staff, $renewal);
+            $this->fail('Asked for twice.');
+        } catch (HttpException $e) {
+            $this->assertSame(400, $e->getStatusCode());
+        }
+
+        $request->cancel($staff, 'The employer pays.');
+        $this->assertSame([$this->workerId($renewal)], $waiting());
+
+        // A renewal that ended has nobody to ask for
+        $renewal->update(['status' => 'closed']);
+        $this->assertSame([], $waiting());
     }
 
     public function test_the_form_ticks_the_application_it_was_opened_from_and_a_search_keeps_those_ticked(): void
     {
         $mega = $this->contractor('Mega Bina Sdn. Bhd.');
         $seri = $this->contractor('Seri Padu Bhd.');
-        $this->processed($mega, 'Aung Min');
-        $this->processed($mega, 'Thura Oo');
-        $ended = $this->processed($seri, 'Kyaw Zin', stage: 'completed');
-        $shown = fn (Testable $page) => collect($page->instance()->shownClaims())->map(fn (array $claim) => $claim['workers']->sole()->name)->sort()->values()->all();
+        $this->received($mega, 'Aung Min');
+        $this->received($mega, 'Thura Oo');
+        $from = $this->received($seri, 'Kyaw Zin');
+        $shown = fn (Testable $page) => collect($page->instance()->shownApplications())->map(fn (array $group) => $group['workers']->sole()->name)->sort()->values()->all();
 
-        $page = $this->newRequest($this->staff(), ['type' => 'plks', 'for' => 'green_card', 'renewal' => (string) $ended->id]);
-        $this->assertSame([(string) $this->workerId($ended)], $page->instance()->picked());
+        $page = $this->newRequest($this->staff(), ['type' => 'plks', 'for' => 'green_card', 'renewal' => (string) $from->id]);
+        $this->assertSame([(string) $this->workerId($from)], $page->instance()->picked());
         $this->assertSame(['Aung Min', 'Kyaw Zin', 'Thura Oo'], $shown($page));
         $this->assertSame(['Kyaw Zin', 'Thura Oo'], $shown($page->set('search', 'thura')));
-        // The Lanjutan is only for renewals still open
-        $page->set('purpose', 'lanjutan')->assertSet('renewalId', '');
     }
 
-    public function test_receipts_are_added_until_the_claim_is_paid_and_deleted_by_who_uploaded_them_while_it_is_returned(): void
+    public function test_receipts_are_added_once_the_money_is_transferred_and_deleted_by_who_uploaded_them(): void
     {
         Storage::fake();
-        $renewal = $this->processed($this->contractor('Mega Bina Sdn. Bhd.'), 'Aung Min', 'PFHQP26120000001');
+        $renewal = $this->received($this->contractor('Mega Bina Sdn. Bhd.'), 'Aung Min');
         $staff = $this->staff();
         $finance = $this->finance();
-        $request = $this->claim($staff, [$this->workerId($renewal) => 'PFHQP26120000001']);
-        $page = fn (User $user) => Livewire::actingAs($user)->test(Show::class, ['paymentRequest' => $request->fresh()]);
+        $request = $this->askForGreenCards($staff, $renewal);
+        $this->requestPage($staff, $request)->assertDontSee('Add invoice or receipt')->call('startProof')->assertForbidden();
+        $this->approveAndPay($request, $finance);
 
-        $page($staff)->assertSee('None uploaded.')->call('uploadFiles')->assertHasErrors('files')
-            ->set('incoming', [UploadedFile::fake()->image('receipt.jpg')])->call('uploadFiles')->assertHasNoErrors()->assertSee('receipt.jpg');
+        // Only a receipt, before the invoice
+        $this->requestPage($staff, $request)->call('startProof')->set('proofFor', [])->call('saveProof')->assertHasErrors('files')
+            ->set('incoming', [UploadedFile::fake()->image('receipt.jpg')])->call('saveProof')->assertHasNoErrors()->assertSee('receipt.jpg');
         $file = $request->files()->sole();
+        $this->assertSame('gc_transferred', $renewal->workers()->sole()->nextStep());
 
-        // The approver sees it with the request; staff who don't see the request can't open it
+        // Finance see it with the request; staff who don't see the request can't open it
         $approval = $request->fresh()->approvalRequest;
         Livewire::actingAs($finance)->test(Notifications::class)->call('showRequest', $approval->id)->assertSee('receipt.jpg')
             ->call('downloadReceipt', $approval->id, $file->id)->assertFileDownloaded('receipt.jpg');
         $outsider = User::factory()->create(['role' => User::ROLE_STAFF, 'modules' => ['labour']]);
         Livewire::actingAs($outsider)->test(Notifications::class)->call('downloadReceipt', $approval->id, $file->id)->assertForbidden();
         $viewer = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
-        $page($viewer)->call('downloadFile', $file->id)->assertFileDownloaded('receipt.jpg');
-        $page($viewer)->call('uploadFiles')->assertForbidden();
+        $this->requestPage($viewer, $request)->call('downloadFile', $file->id)->assertFileDownloaded('receipt.jpg');
+        $this->requestPage($viewer, $request)->call('saveProof')->assertForbidden();
 
-        $page($staff)->call('confirmDeleteFile', $file->id)->assertForbidden();
-        $this->assertNull($approval->returnForCorrection($finance, 'The receipt is not readable.'));
-        $page($this->staff('Faizal Rahim'))->call('confirmDeleteFile', $file->id)->assertForbidden();
-        $page($staff)->call('confirmDeleteFile', $file->id)->call('deleteFile')->assertHasNoErrors()->assertSee('None uploaded.');
+        $this->requestPage($this->staff('Faizal Rahim'), $request)->call('confirmDeleteFile', $file->id)->assertForbidden();
+        $this->requestPage($staff, $request)->call('confirmDeleteFile', $file->id)->call('deleteFile')->assertHasNoErrors()->assertSee('None uploaded.');
         Storage::assertMissing($file->path);
-
-        $this->assertNull($request->fresh()->sendForApproval($staff));
-        $this->approveAndPay($request->fresh(), $finance);
-        $page($staff)->call('uploadFiles')->assertForbidden();
     }
 
-    public function test_workers_past_a_step_when_payments_were_brought_in_go_on_without_it(): void
+    public function test_who_asked_is_shown_the_receipts_still_to_come_from_them(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $finance = $this->finance();
+        $request = $this->transferred($staff, $finance, $renewal = $this->received($contractor, 'Aung Min'));
+        $todo = fn (User $user) => collect(WorkToDo::waitingFor($user)['items'])->pluck('todo')->all();
+        $alerts = fn (User $user) => array_column(MenuAlerts::summary($user), 'label');
+
+        $this->assertSame(['Receipt to come'], $todo($staff));
+        $this->assertContains('1 green card receipt to come from you', $alerts($staff));
+        Livewire::actingAs($staff)->test(Index::class)->assertSee('1 green card receipt to come from you')
+            ->call('showOnly', 'receipt_from_me')->assertSee($request->reference_no);
+        // Finance see that it is to come, but not as theirs to give
+        $this->assertSame([], $todo($finance));
+        Livewire::actingAs($finance)->test(Index::class)->assertDontSee('to come from you')
+            ->set('status', 'receipt_to_come')->assertSee($request->reference_no)->set('status', 'receipt_from_me')->assertDontSee($request->reference_no);
+
+        $request->addProof($staff, 'PFHQP26120000001', today(), [$this->workerId($renewal)], [UploadedFile::fake()->image('receipt.jpg')]);
+        $this->assertSame([], $todo($staff));
+        $this->assertSame([], PaymentRequest::receiptToCome()->pluck('id')->all());
+    }
+
+    public function test_workers_past_a_step_when_payments_were_brought_in_go_on_without_it_but_those_at_it_are_asked_for(): void
     {
         $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
         $withJim = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min')], 'submitted');
-        $back = $this->renewal($contractor, [$this->worker($contractor, 'Kyaw Zin')], 'jim_received');
+        $back = $this->received($contractor, 'Kyaw Zin');
+        $withTp = $this->renewal($contractor, [$this->worker($contractor, 'Zaw Lin')], 'tp_received', ['outcome' => 'renewed']);
         $approved = $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo')], 'approved');
 
         // That migration, and those since that change the same tables
@@ -482,6 +558,7 @@ class PaymentRequestTest extends TestCase
             '2026_12_30_123138_claim_green_card_payments_back',
             '2026_12_30_125351_keep_the_contractors_receipt_on_each_worker_of_a_payment_request',
             '2026_12_30_141550_drop_the_clab_receipt_from_payment_request_workers',
+            '2026_12_30_173223_give_green_card_money_in_advance',
         ]);
         foreach (array_reverse($migrations) as $migration) {
             $migration->down();
@@ -491,11 +568,12 @@ class PaymentRequestTest extends TestCase
         }
 
         $worker = fn (PermitRenewal $renewal) => $renewal->workers()->sole();
-        $this->assertSame([[true, false], [true, true], [false, false]],
-            array_map(fn (PermitRenewal $renewal) => [(bool) $worker($renewal)->without_lanjutan, (bool) $worker($renewal)->without_gc], [$withJim, $back, $approved]));
+        $this->assertSame([[false, false], [true, false], [true, true], [false, false]],
+            array_map(fn (PermitRenewal $renewal) => [(bool) $worker($renewal)->without_lanjutan, (bool) $worker($renewal)->without_gc], [$withJim, $back, $withTp, $approved]));
         $staff = $this->staff();
-        Livewire::actingAs($staff)->test(RenewalShow::class, ['renewal' => $withJim->fresh()])->assertSee('Next: Record JIM result');
-        Livewire::actingAs($staff)->test(RenewalShow::class, ['renewal' => $back->fresh()])->assertSee('Next: Record CIDB temporary pass');
+        Livewire::actingAs($staff)->test(RenewalShow::class, ['renewal' => $withJim->fresh()])->assertSee('Next: Request Lanjutan payment')->assertDontSee('Record JIM result');
+        Livewire::actingAs($staff)->test(RenewalShow::class, ['renewal' => $back->fresh()])->assertSee('Next: Request green card payment');
+        $this->assertSame([$this->workerId($back)], PermitRenewalWorker::waitingForGreenCard()->pluck('id')->all());
     }
 
     // ----- The list -----
@@ -506,8 +584,9 @@ class PaymentRequestTest extends TestCase
         $seri = $this->contractor('Seri Padu Bhd.');
         $by = $this->finance();
         $fomema = PaymentRequest::askForFomema($by, 'fomema', [$this->asked($mega, 'OR-L-123456-1234', $this->worker($mega, 'Aung Min'))])->sole();
-        $renewal = $this->renewal($seri, [$this->worker($seri, 'Kyaw Zin')], 'gc_processed', ['proforma_invoice' => 'PFHQP26120000001', 'gc_processed_at' => today()]);
-        $greenCard = $this->claim($by, [$this->workerId($renewal) => 'PFHQP26120000001']);
+        $renewal = $this->received($seri, 'Kyaw Zin');
+        $greenCard = $this->askForGreenCards($by, $renewal);
+        $renewal->workers()->update(['proforma_invoice' => 'PFHQP26120000001']);
         $this->assertNull($greenCard->approvalRequest->approve($by));
         $shown = fn (array $filters) => Livewire::actingAs($by)->withQueryParams($filters)->test(Index::class)->instance()->requests->pluck('id')->all();
 
@@ -523,7 +602,7 @@ class PaymentRequestTest extends TestCase
 
         // What waits for this user: one to pay, one to decide
         Livewire::actingAs($by)->test(Index::class)->assertSee('1 request to pay')->assertSee('1 request waiting for your decision')
-            ->call('showToPay')->assertSet('status', 'approved');
+            ->call('showOnly', 'approved')->assertSet('status', 'approved');
         Livewire::actingAs($this->staff())->test(Index::class)->assertDontSee('request to pay')->assertDontSee('waiting for your decision');
     }
 

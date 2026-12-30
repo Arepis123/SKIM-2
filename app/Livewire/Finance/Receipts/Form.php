@@ -22,8 +22,8 @@ use Livewire\Component;
  * already issued is asked about first. ?contractor= starts with that contractor, and ?advice= with a payment advice that
  * was paid: its payer, workers and fees. For a contractor with advices waiting for payment, they are offered.
  *
- * The payer is a contractor, always chosen, with another name only if someone else paid; or a company that isn't one, so
- * without a record in SKIM: staff key in its name, TIN and ROC (the user, 28 Dec 2026).
+ * The payer is a contractor, always chosen, and the receipt is in its name; or a company that isn't one, so without a
+ * record in SKIM: staff key in its name, and its TIN and ROC if they have them (Finance, 30 Dec 2026).
  */
 #[Layout('layouts.app')]
 class Form extends Component
@@ -45,9 +45,10 @@ class Form extends Component
     /** A PAYERS key. */
     public string $payerIs = 'contractor';
 
-    /** Empty for a contractor: its own name, and address unless one is keyed in. For another payer, the company's name. */
+    /** The company's name, for a payer who isn't a contractor. */
     public string $receivedFrom = '';
 
+    /** Empty for the contractor's own. */
     public string $address = '';
 
     public string $payerTin = '';
@@ -187,16 +188,28 @@ class Form extends Component
     /** @return array{received_from: string, address: ?string, payer_tin: ?string, payer_roc: ?string} who the receipt is printed as received from */
     public function payer(): array
     {
-        $name = trim($this->receivedFrom);
         $address = trim($this->address);
         $number = fn (string $keyedIn): ?string => $this->payerIs === 'other' ? (mb_strtoupper(trim($keyedIn)) ?: null) : null;
 
         return [
-            'received_from' => $name !== '' ? $name : (string) $this->contractor?->name,
-            'address' => $address !== '' ? $address : ($name === '' ? $this->contractorAddress() : null),
+            'received_from' => $this->payerIs === 'other' ? trim($this->receivedFrom) : ($this->keptName() ?? (string) $this->contractor?->name),
+            'address' => $address !== '' ? $address : ($this->payerIs === 'other' || $this->keptName() !== null ? null : $this->contractorAddress()),
             'payer_tin' => $number($this->payerTin),
             'payer_roc' => $number($this->payerRoc),
         ];
+    }
+
+    /**
+     * The name on a receipt being corrected, when it isn't its contractor's: someone else paid, on one from before 30 Dec
+     * 2026, or the contractor has a new name since. It stays, unless another contractor is chosen.
+     */
+    public function keptName(): ?string
+    {
+        $receipt = $this->editing;
+
+        return $receipt?->contractor_id && (string) $receipt->contractor_id === (string) $this->contractorId && $receipt->received_from !== $this->contractor?->name
+            ? $receipt->received_from
+            : null;
     }
 
     private function contractorAddress(): ?string
@@ -204,15 +217,14 @@ class Form extends Component
         return implode("\n", $this->contractor?->hqAddressLines() ?? []) ?: null;
     }
 
-    /** From an advice or receipt: only what differs from the contractor's own. */
+    /** From an advice or receipt: a contractor's address only when it differs from its own. */
     private function fillPayer(string $name, ?string $address): void
     {
         unset($this->contractor);
         $this->payerIs = $this->contractorId ? 'contractor' : 'other';
-        $own = $name === $this->contractor?->name && (string) $address === (string) $this->contractorAddress();
 
-        $this->receivedFrom = $own ? '' : $name;
-        $this->address = $own ? '' : (string) $address;
+        $this->receivedFrom = $this->payerIs === 'other' ? $name : '';
+        $this->address = $this->payerIs === 'contractor' && (string) $address === (string) $this->contractorAddress() ? '' : (string) $address;
     }
 
     // ----- Shown -----
@@ -281,8 +293,6 @@ class Form extends Component
         if (! $isContractor) {
             $this->contractorId = null;
         }
-        // One from before there were TIN and ROC, such as legacy's, can be corrected without them
-        $needsNumbers = ! $isContractor && ! ($this->editing && $this->editing->contractor_id === null && $this->editing->payer_tin === null);
         [$rules, $messages, $names] = $this->feeRules();
         $reference = Receipt::METHODS[$this->paidBy]['ref'] ?? null;
         $total = ReceiptFees::rm(ReceiptFees::sen($this->totals()['total']) + ReceiptFees::sen($this->discount));
@@ -291,8 +301,8 @@ class Form extends Component
             'receivedOn' => ['required', 'date', 'before_or_equal:today'],
             'contractorId' => [Rule::requiredIf($isContractor), 'nullable', Rule::exists('contractors', 'id')],
             'receivedFrom' => [Rule::requiredIf(! $isContractor), 'nullable', 'string', 'max:255'],
-            'payerTin' => [Rule::requiredIf($needsNumbers), 'nullable', 'string', 'max:30'],
-            'payerRoc' => [Rule::requiredIf($needsNumbers), 'nullable', 'string', 'max:30'],
+            'payerTin' => ['nullable', 'string', 'max:30'],
+            'payerRoc' => ['nullable', 'string', 'max:30'],
             'address' => ['nullable', 'string', 'max:1000'],
             'paidBy' => ['required', Rule::in(array_keys(Receipt::METHODS))],
             'paymentRef' => [Rule::requiredIf($reference !== null), 'nullable', 'string', 'max:255'],
@@ -307,7 +317,7 @@ class Form extends Component
             'discount.max' => 'The discount can\'t be more than the fees.',
             'discountReason.required' => 'Say why there is a discount.',
         ] + $messages, [
-            'receivedOn' => 'receipt date', 'receivedFrom' => $isContractor ? 'received from' : 'company name', 'payerTin' => 'TIN number', 'payerRoc' => 'ROC number', 'paidBy' => 'paid by', 'paidOn' => 'payment date',
+            'receivedOn' => 'receipt date', 'receivedFrom' => 'company name', 'payerTin' => 'TIN number', 'payerRoc' => 'ROC number', 'paidBy' => 'paid by', 'paidOn' => 'payment date',
             'paymentRef' => $reference ? mb_strtolower($reference) : 'payment reference', 'discountReason' => 'reason',
         ] + $names);
     }

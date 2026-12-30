@@ -32,11 +32,23 @@
             <div class="form-grid card-form">
                 <flux:input wire:model="name" label="Full name" maxlength="100" />
                 <flux:input wire:model="email" type="email" label="Email" maxlength="255" description:trailing="They sign in with it, and the link is sent to it." />
-                <flux:select wire:model="rank" variant="listbox" label="Position" placeholder="Choose a position" clearable description:trailing="Their position in CLAB. The CEO, one only, decides approval requests, and only a General Manager can stand in for them; otherwise it doesn't change what they can do.">
-                    @foreach (\App\Models\User::RANKS as $key => $label)
-                        <flux:select.option :value="$key">{{ $label }}</flux:select.option>
-                    @endforeach
-                </flux:select>
+                <flux:field>
+                    <flux:label>Position</flux:label>
+                    <flux:select wire:model="rank" variant="listbox" placeholder="Choose a position" clearable>
+                        @foreach (\App\Models\User::RANKS as $key => $label)
+                            <flux:select.option :value="$key">{{ $label }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:description>
+                        Their position in CLAB.
+                        <x-info about="what a position lets them do">
+                            <p>The CEO, one only, decides approval requests, and only a General Manager can stand in for them.</p>
+                            <p>A Manager who may change Finance can cancel receipts.</p>
+                            <p>Otherwise it doesn't change what they can do.</p>
+                        </x-info>
+                    </flux:description>
+                    <flux:error name="rank" />
+                </flux:field>
             </div>
         </flux:card>
 

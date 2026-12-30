@@ -6,7 +6,8 @@ use App\Models\PaymentRequest;
 use Illuminate\Notifications\Notification;
 
 /**
- * To those who mark payment requests paid (kind "task"): one is approved, to pay. Read once it is paid or cancelled.
+ * About a payment request (kind "task"): to those who mark them paid, one is approved, to pay, read once it is paid or
+ * cancelled; to who asked for green cards, the money is transferred, read once the proforma invoice and the receipt are in.
  */
 class PaymentRequestNotice extends Notification
 {

@@ -6,20 +6,23 @@ use App\Livewire\Concerns\TakesReceiptFiles;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\ApprovalRequest;
 use App\Models\PaymentRequest;
-use App\Models\PaymentRequestFile;
+use App\Models\PaymentRequestWorker;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
  * Payment request details: its workers with their amounts, the renewals they are in, the contractor's e-CLAB payment (a
- * PLKS FOMEMA one) or the receipts staff uploaded (a green card claim), and its approval. Approved, those on the Mark as
- * paid list mark it paid here; one returned for correction is sent again, and one no longer wanted cancelled.
- * ?action=paid or cancel opens that straight away, from the list's row menu.
+ * PLKS FOMEMA one) or the proforma invoices and receipts (one for green cards), and its approval. Approved, those on the
+ * Mark as paid list mark it paid here, for green cards the money transferred; staff then pay CIDB, and add the invoice
+ * and the receipt (saveProof()). One returned for correction is sent again, and one no longer wanted cancelled.
+ * ?action=paid, proof or cancel opens that straight away, from the list's row menu.
  */
 #[Layout('layouts.app')]
 #[Title('Payment Request Details')]
@@ -35,6 +38,16 @@ class Show extends Component implements ViewOnlyInModule
     public string $paymentRef = '';
 
     public string $cancelReason = '';
+
+    // ----- Green cards: what is given once CIDB is paid -----
+
+    /** @var list<string> the applications the invoice is for, by their key in proofApplications() */
+    public array $proofFor = [];
+
+    public string $proformaInvoice = '';
+
+    /** When the green cards were processed and paid in CIMS, for those not marked so yet. */
+    public ?string $processedOn = null;
 
     /** Receipt waiting for "Delete" to be confirmed. */
     public ?int $deletingFileId = null;
@@ -64,6 +77,7 @@ class Show extends Component implements ViewOnlyInModule
 
         match (request()->query('action')) {
             'paid' => $this->canMarkPaid() ? $this->startPaid() : null,
+            'proof' => $paymentRequest->canAddProof(auth()->user()) ? $this->startProof() : null,
             'cancel' => $paymentRequest->canCancel(auth()->user()) ? $this->startCancel() : null,
             default => null,
         };
@@ -105,35 +119,94 @@ class Show extends Component implements ViewOnlyInModule
         $this->validate([
             'paidOn' => ['required', 'date', 'before_or_equal:today', ...($approvedAt ? ['after_or_equal:'.$approvedAt->toDateString()] : [])],
             'paymentRef' => ['nullable', 'string', 'max:100'],
-        ], [], ['paidOn' => 'payment date', 'paymentRef' => 'payment ref. no.']);
+        ], [], ['paidOn' => $this->paymentRequest->isAdvance() ? 'transfer date' : 'payment date', 'paymentRef' => 'payment ref. no.']);
 
         $this->paymentRequest->markPaid(auth()->user(), Carbon::parse($this->paidOn), $this->paymentRef);
 
         Flux::modal('payment-paid')->close();
-        Flux::toast(variant: 'success', text: "Payment request {$this->paymentRequest->reference_no} paid".match (true) {
-            $this->paymentRequest->purpose === 'lanjutan' => '. Its workers wait for Immigration\'s result.',
-            $this->paymentRequest->isClaim() => " back to {$this->paymentRequest->requested_by}.",
-            default => '.',
+        Flux::toast(variant: 'success', text: "Payment request {$this->paymentRequest->reference_no} ".match (true) {
+            $this->paymentRequest->purpose === 'lanjutan' => 'paid. Its workers wait for Immigration\'s result.',
+            $this->paymentRequest->isAdvance() => "transferred to {$this->paymentRequest->requested_by}. Next: they pay CIDB in CIMS.",
+            default => 'paid.',
         });
     }
 
-    // ----- A green card claim's receipts -----
+    // ----- Green cards: the proforma invoices and the receipts -----
 
-    public function uploadFiles(): void
+    /**
+     * The applications on the request, one for each proforma invoice if an application has more, with how many of its
+     * workers are still to be marked Processed GC/TP.
+     *
+     * @return Collection<string, array{name: string, workorder: string, invoice: ?string, ids: list<int>, toProcess: int}>
+     */
+    private function proofApplications(): Collection
+    {
+        return $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->renewalWorker() !== null)
+            ->groupBy(fn (PaymentRequestWorker $line) => "r{$line->renewal()->id}-".substr(md5((string) $line->proformaInvoice()), 0, 8))
+            ->map(fn (Collection $lines) => [
+                'name' => $this->paymentRequest->isPlks() ? $lines->first()->contractorName() : $lines->first()->renewal()->batchLabel(),
+                'workorder' => $lines->first()->renewal()->workorder_no,
+                'invoice' => $lines->first()->proformaInvoice(),
+                'ids' => $lines->map(fn (PaymentRequestWorker $line) => $line->renewalWorker()->id)->values()->all(),
+                'toProcess' => $lines->filter(fn (PaymentRequestWorker $line) => $line->isGreenCardToProcess())->count(),
+            ])->sortBy(fn (array $application) => ($application['invoice'] !== null ? '1' : '0').$application['workorder']);
+    }
+
+    /** CIDB is paid in CIMS: the proforma invoice, for every application still without one to start with, and the receipts. */
+    public function startProof(): void
+    {
+        abort_unless($this->paymentRequest->canAddProof(auth()->user()), 403);
+        $this->resetFiles();
+        $this->reset('proformaInvoice');
+        $this->resetValidation();
+        $this->proofFor = $this->proofApplications()->filter(fn (array $application) => $application['invoice'] === null)->keys()->all();
+        $this->processedOn = today()->toDateString();
+        Flux::modal('payment-proof')->show();
+    }
+
+    /** One without the other can be saved too: the rest is added later. */
+    public function saveProof(): void
     {
         $this->paymentRequest->refresh();
-        abort_unless($this->paymentRequest->canAddFiles(auth()->user()), 403);
-        $this->validate(['files' => ['required', 'array', 'max:'.self::MAX_FILES], 'files.*' => self::receiptRules()],
-            ['files.required' => 'Choose at least one file.'], ['files.*' => 'file']);
+        abort_unless($this->paymentRequest->canAddProof(auth()->user()), 403);
+        $applications = $this->proofApplications();
+        $ticked = $applications->only($this->proofFor);
+        $this->proformaInvoice = trim($this->proformaInvoice);
 
-        $count = count($this->files);
-        foreach ($this->files as $file) {
-            PaymentRequestFile::store($this->paymentRequest, $file, auth()->user());
-        }
+        $this->validate([
+            'proofFor' => ['array', Rule::requiredIf($this->proformaInvoice !== '')],
+            'proofFor.*' => [Rule::in($applications->keys())],
+            'proformaInvoice' => [Rule::requiredIf($ticked->isNotEmpty()), 'string', 'max:255'],
+            'processedOn' => $ticked->sum('toProcess') > 0
+                ? ['required', 'date', 'before_or_equal:today', 'after_or_equal:'.$this->paymentRequest->paid_at->toDateString()] : ['nullable'],
+            'files' => ['array', Rule::requiredIf($this->proofFor === []), 'max:'.self::MAX_FILES],
+            'files.*' => self::receiptRules(),
+        ], [
+            'proofFor.required' => 'Tick the applications on this invoice.',
+            'proofFor.*.in' => 'The invoice of an application ticked was changed since. Close this and try again.',
+            'proformaInvoice.required' => 'Key in the proforma invoice no., or untick the applications to add a receipt only.',
+            'files.required' => 'Choose a receipt, or tick the applications on an invoice.',
+        ], ['proformaInvoice' => 'proforma invoice no.', 'processedOn' => 'date processed', 'files.*' => 'file']);
+
+        $this->paymentRequest->addProof(auth()->user(), $this->proformaInvoice, $ticked->sum('toProcess') > 0 ? Carbon::parse($this->processedOn) : null,
+            $ticked->pluck('ids')->flatten()->all(), $this->files);
 
         $this->resetFiles();
-        Flux::modal('payment-receipts')->close();
-        Flux::toast(variant: 'success', text: $count.' '.str('receipt')->plural($count).' uploaded.');
+        Flux::modal('payment-proof')->close();
+        Flux::toast(variant: 'success', text: $this->paymentRequest->isReceiptToCome()
+            ? "Saved. Still to come: {$this->stillToCome()}."
+            : "Payment request {$this->paymentRequest->reference_no} is completed.");
+    }
+
+    /** "the receipt", "the proforma invoice of 3 workers", or both: what a request whose money is transferred waits for. */
+    private function stillToCome(): string
+    {
+        $without = $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->proformaInvoice() === null)->count();
+
+        return collect([
+            $without === 0 ? null : 'the proforma invoice'.($without < $this->paymentRequest->workers_count ? " of {$without} ".str('worker')->plural($without) : ''),
+            $this->paymentRequest->files->isEmpty() ? 'the receipt' : null,
+        ])->filter()->join(' and ');
     }
 
     public function downloadFile(int $id)
@@ -193,7 +266,9 @@ class Show extends Component implements ViewOnlyInModule
             'canMarkPaid' => $this->canMarkPaid(),
             'canSendAgain' => $this->canSendAgain(),
             'canCancel' => $this->paymentRequest->canCancel(auth()->user()),
-            'canAddFiles' => $this->paymentRequest->canAddFiles(auth()->user()),
+            'canAddProof' => $this->paymentRequest->canAddProof(auth()->user()),
+            'proofApplications' => $this->paymentRequest->canAddProof(auth()->user()) ? $this->proofApplications() : collect(),
+            'stillToCome' => $this->paymentRequest->isReceiptToCome() ? $this->stillToCome() : null,
         ]);
     }
 }

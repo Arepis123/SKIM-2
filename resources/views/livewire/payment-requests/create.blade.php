@@ -1,11 +1,11 @@
 {{-- Renewal > Payment Requests > New: PLKS or outsource and what for, then the workers to tick (of the renewals; for a PLKS
-     FOMEMA request, the Normal workers of each contractor added, with its e-CLAB payment; green cards, application by application,
-     with the proforma invoice no. and the receipts), then the requests SKIM will make --}}
+     FOMEMA request, the Normal workers of each contractor added, with its e-CLAB payment; green cards, application by application),
+     then the requests SKIM will make --}}
 <div class="list-page">
     @php
         $payments = \App\Models\PaymentRequest::PURPOSES;
         $plksFomema = $this->isPlksFomema();
-        $claim = $this->isClaim();
+        $greenCards = $this->isForGreenCards();
         $varies = $this->amountsVary();
         $setAmount = \App\Models\PaymentRequest::setAmount($purpose);
         $requestFee = \App\Models\PaymentRequest::requestFee($purpose);
@@ -60,7 +60,7 @@
                         <flux:error name="contractorIds" />
                         <flux:error name="ticks" :deep="false" />
                     </flux:field>
-                @elseif (! $claim)
+                @elseif (! $greenCards)
                     <flux:field class="span-2" wire:key="renewal-{{ $kind }}">
                         <flux:label :badge="$kind === 'plks' ? 'Optional' : null">{{ \App\Models\PaymentRequest::KINDS[$kind] }} renewal</flux:label>
                         <flux:select wire:model.live="renewalId" variant="combobox" :filter="false"
@@ -80,7 +80,7 @@
                 @if ($setAmount !== null)
                     <flux:field class="span-2">
                         <flux:label>Amount</flux:label>
-                        <flux:text>{{ $rm($setAmount) }} a worker{{ $requestFee > 0 ? ', with a '.$rm($requestFee).' convenience fee on each request' : '' }}{{ $claim ? ', paid back to you once approved' : '' }}.</flux:text>
+                        <flux:text>{{ $rm($setAmount) }} a worker{{ $requestFee > 0 ? ', with a '.$rm($requestFee).' convenience fee on each request' : '' }}{{ $greenCards ? ', transferred to you once approved' : '' }}.</flux:text>
                     </flux:field>
                 @elseif ($varies)
                     <flux:field class="span-2">
@@ -108,8 +108,8 @@
         @elseif ($this->groups === [])
             <flux:card size="sm">
                 <flux:text>{{ match (true) {
-                    $kind === 'outsource' && ! $renewal && ! $claim => 'Choose the renewal to see its workers.',
-                    $claim => 'No green card to claim back. A worker shows here once Processed GC/TP is recorded on their renewal, unless the employer paid.',
+                    $kind === 'outsource' && ! $renewal && ! $greenCards => 'Choose the renewal to see its workers.',
+                    $greenCards => 'No worker waits for a green card payment. One shows here once their permit is renewed ('.($kind === 'plks' ? 'Received from JIM' : 'ePass received').').',
                     $purpose === 'lanjutan' => 'No worker submitted to FWCMS/JIM waits for a Lanjutan request.',
                     $purpose === 'fomema_appeal' => 'No worker FOMEMA found unfit is waiting for an appeal request.',
                     // A checkup is paid for once FOMEMA started: only the workers registered on FOMEMA
@@ -117,19 +117,8 @@
                     default => 'Every worker registered on FOMEMA is on a checkup request already.',
                 } }}</flux:text>
             </flux:card>
-        @elseif ($claim)
-            <flux:card size="sm">
-                <flux:heading>Proforma invoice and receipts</flux:heading>
-                <flux:text class="card-header-text">What you paid CIDB on. An application on another invoice takes its own number below.</flux:text>
-                <div class="form-grid card-form">
-                    <flux:input wire:model="invoiceNo" label="Proforma invoice no." placeholder="e.g. PFHQP26120001234" />
-                    <flux:field class="span-2">
-                        <flux:label badge="Optional">Receipts</flux:label>
-                        @include('livewire.payment-requests.partials.receipt-files')
-                    </flux:field>
-                </div>
-            </flux:card>
-            @include('livewire.payment-requests.partials.claim-applications', ['claims' => $this->shownClaims()])
+        @elseif ($greenCards)
+            @include('livewire.payment-requests.partials.green-card-applications', ['applications' => $this->shownApplications()])
         @else
             @include('livewire.outsource-renewals.partials.contractor-tables', ['groups' => $this->groups, 'scope' => "{$kind}-{$purpose}-{$renewalId}", 'live' => true,
                 'table' => 'livewire.payment-requests.partials.worker-table'])

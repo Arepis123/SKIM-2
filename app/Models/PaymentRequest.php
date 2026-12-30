@@ -29,11 +29,13 @@ use Illuminate\Support\Facades\Notification;
  *   first, in the e-CLAB portal, whether it then renews at the counter or in e-CLAB (the user, 30 Dec 2026). So such a
  *   request needs the ref. no. of that payment, kept with each worker on it (eclab_payment_ref).
  * - Lanjutan, the permit extension, for workers submitted to FWCMS/JIM.
- * - Green card, a claim (isClaim()): staff pay CIDB with their own money as they process it (Processed GC/TP), then claim
- *   it back from Finance for the workers of several applications at once, each with the proforma invoice they were paid on,
- *   and with the receipts if they upload them (the user, 30 Dec 2026). No renewal waits for it (claimGreenCards()).
+ * - Green card, money in advance (isAdvance(); the user, 30 Dec 2026): staff ask for it once the permits are renewed, for the
+ *   workers of several applications at once (askForGreenCards()). Finance transfer it to them, they pay CIDB in CIMS
+ *   (Processed GC/TP), then give the proforma invoice and the receipt (addProof()). Paid here means
+ *   transferred: until both are in, the receipt is to come (isReceiptToCome()), but the TP doesn't wait for it.
  *
- * An outsource request is for the workers of one renewal, but a claim; a PLKS one, and any claim, can be for those of several.
+ * An outsource request is for the workers of one renewal, but for green cards; a PLKS one, or one for green cards, can be
+ * for those of several.
  * A checkup and a green card are a set amount a worker, kept in Configuration > Renewal, a checkup with a convenience fee
  * a request; an appeal is each worker's own amount, by the tests FOMEMA ask for, and so is a PLKS Lanjutan, by their
  * nationality and year (lanjutanAmount()); an outsource Lanjutan is one amount a worker, keyed in. Each worker's amount is
@@ -43,8 +45,8 @@ use Illuminate\Support\Facades\Notification;
  * purpose's approval steps (GoesForApproval; Configuration > Approval Steps has a kind of payment for each). At first
  * FOMEMA and green cards are approved by Finance, Lanjutan by Operation, Finance, HOU Operation (the form's General
  * Manager) and the CEO. One returned for correction is sent again as it is, or cancelled for another; one rejected ends
- * like one cancelled. Once approved, Finance pay it, a claim to who made it, and those on the Mark as paid list mark it
- * paid (StatusLists), which moves the workers of a Lanjutan one on (PaysForWorkers).
+ * like one cancelled. Once approved, Finance pay it, and those on the Mark as paid list mark it paid
+ * (StatusLists), which moves the workers of a Lanjutan one on (PaysForWorkers).
  */
 class PaymentRequest extends Model
 {
@@ -69,7 +71,7 @@ class PaymentRequest extends Model
         'fomema' => ['label' => 'FOMEMA checkup', 'choice' => 'Checkup', 'description' => 'The FOMEMA medical checkup, paid to FOMEMA', 'amount' => 'set'],
         'fomema_appeal' => ['label' => 'FOMEMA appeal', 'choice' => 'Appeal', 'description' => 'An appeal checkup for workers FOMEMA found unfit', 'amount' => 'each'],
         'lanjutan' => ['label' => 'Lanjutan', 'description' => 'The permit extension, paid to Immigration by FPX on FWCMS', 'amount' => 'same'],
-        'green_card' => ['label' => 'Green card', 'description' => 'The green card renewal, paid to CIDB by staff and claimed back from Finance', 'amount' => 'set'],
+        'green_card' => ['label' => 'Green card', 'description' => 'The green card renewal: the money is transferred to you, to pay CIDB in CIMS', 'amount' => 'set'],
     ];
 
     /** The setting holding the amount a worker, in RM, of a purpose whose amount is set (Configuration > Renewal > FOMEMA Fees, Green Card Fee). */
@@ -84,8 +86,8 @@ class PaymentRequest extends Model
     /** The purposes paid to FOMEMA: their workers are often one contractor's at a time, and for a PLKS renewal the contractor pays first. */
     public const FOMEMA_PURPOSES = ['fomema', 'fomema_appeal'];
 
-    /** What a worker whose green card is claimed back is shown and kept with: their renewal and contractor. */
-    public const CLAIMED_WITH = [
+    /** What a worker waiting for their green card payment is shown and kept with: their renewal and contractor. */
+    public const GREEN_CARD_WITH = [
         PermitRenewalWorker::class => ['renewal.contractor'],
         OutsourceRenewalWorker::class => ['renewal', 'contractor', 'labourWorker.contractor'],
     ];
@@ -102,6 +104,9 @@ class PaymentRequest extends Model
         'cancelled' => ['label' => 'Cancelled', 'color' => 'zinc'],
     ];
 
+    /** What a green card request is at once its money is transferred, until the proforma invoices and the receipt are in; then it is completed. */
+    public const RECEIPT_TO_COME = 'Receipt to come';
+
     /** A request in these is still open: its workers can't be on another for the purpose. */
     public const OPEN_STAGES = ['draft', 'in_approval', 'approved'];
 
@@ -113,7 +118,7 @@ class PaymentRequest extends Model
         return ['amount_per_worker' => 'decimal:2', 'fee' => 'decimal:2', 'total_amount' => 'decimal:2', 'paid_at' => 'date', 'cancelled_at' => 'date'];
     }
 
-    /** The outsource renewal it is for; a PLKS one, or a claim, is for those of its workers (renewals()). */
+    /** The outsource renewal it is for; a PLKS one, or one for green cards, is for those of its workers (renewals()). */
     public function renewal(): BelongsTo
     {
         return $this->belongsTo(OutsourceRenewal::class, 'outsource_renewal_id');
@@ -143,7 +148,13 @@ class PaymentRequest extends Model
         return $this->hasMany(PaymentRequestWorker::class)->orderBy('name')->orderBy('id')->chaperone('paymentRequest');
     }
 
-    /** The receipts uploaded to a claim, in the order they were. */
+    /** Who asked for it: the money for green cards goes to them. */
+    public function requester(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'requested_user_id');
+    }
+
+    /** CIDB's receipts for the green cards paid with it, in the order they were uploaded. */
     public function files(): HasMany
     {
         return $this->hasMany(PaymentRequestFile::class)->orderBy('id')->chaperone('paymentRequest');
@@ -184,8 +195,8 @@ class PaymentRequest extends Model
         return in_array($this->purpose, self::FOMEMA_PURPOSES, true);
     }
 
-    /** Money staff paid themselves, to be paid back to who asks: a green card, always. */
-    public function isClaim(): bool
+    /** Money transferred to who asks, for them to pay with: green cards, always. */
+    public function isAdvance(): bool
     {
         return $this->purpose === 'green_card';
     }
@@ -197,7 +208,7 @@ class PaymentRequest extends Model
      */
     public static function forList(): array
     {
-        return ['contractor', 'renewal', 'lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal',
+        return ['contractor', 'renewal', 'files', 'lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal',
             ...array_map(fn (string $relation) => "approvalRequest.{$relation}", ApprovalRequest::WITH_APPROVERS)];
     }
 
@@ -215,6 +226,21 @@ class PaymentRequest extends Model
     public function scopeToPayBy(Builder $query, User $user): Builder
     {
         return StatusLists::allows('payment.mark_paid', $user) ? $query->where('payment_requests.status', 'approved') : $query->whereRaw('1 = 0');
+    }
+
+    /** Green card requests whose money was transferred, still without a receipt, or the proforma invoice of every worker (isReceiptToCome()). */
+    public function scopeReceiptToCome(Builder $query): Builder
+    {
+        return $query->where('payment_requests.purpose', 'green_card')->where('payment_requests.status', 'paid')
+            ->where(fn (Builder $q) => $q->whereDoesntHave('files')
+                ->orWhereHas('lines.permitRenewalWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice'))
+                ->orWhereHas('lines.outsourceRenewalWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice')));
+    }
+
+    /** Those of them $user asked for, so gives the invoice and the receipt for. */
+    public function scopeReceiptToComeFrom(Builder $query, User $user): Builder
+    {
+        return $user->canEdit(self::MODULE) ? $query->receiptToCome()->where('payment_requests.requested_user_id', $user->id) : $query->whereRaw('1 = 0');
     }
 
     /** Requests in approval that wait for $user's decision, as an approver or their stand-in. */
@@ -315,23 +341,19 @@ class PaymentRequest extends Model
      * @param  array<int|string, float|string|null>  $amounts  each worker's amount by ID, whatever it says where the amount is set
      * @param  Closure(list<int>): Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|Worker>  $workers  given the IDs
      * @param  array<string, mixed>  $details  more of the request's columns
-     * @param  array<int, array<string, mixed>>  $lines  more columns of each worker on it (PaymentRequestWorker), by ID: for a
-     *                                                   claim, and only a claim (claimGreenCards()), the proforma_invoice they were paid on
-     * @param  list<UploadedFile>  $files  a claim's receipts
+     * @param  array<int, array<string, mixed>>  $lines  more columns of each worker on it (PaymentRequestWorker), by ID
      * @return Collection<int, PaymentRequest>
      */
-    public static function ask(User $by, string $kind, string $purpose, array $amounts, Closure $workers, array $details = [], array $lines = [], array $files = []): Collection
+    public static function ask(User $by, string $kind, string $purpose, array $amounts, Closure $workers, array $details = [], array $lines = []): Collection
     {
         abort_unless(isset(self::KINDS[$kind], self::PURPOSES[$purpose]) && $amounts !== [], 400);
-        $invoiced = array_filter($lines, fn (array $line) => ($line['proforma_invoice'] ?? '') !== '');
-        abort_unless($purpose === 'green_card' ? array_diff_key($amounts, $invoiced) === [] : $invoiced === [] && $files === [], 400);
         $set = self::setAmount($purpose);
         $fee = self::requestFee($purpose);
         $amounts = collect($amounts)->mapWithKeys(fn ($amount, $id) => [(int) $id => round((float) ($set ?? $amount), 2)]);
         $varies = self::amountsVary($purpose, $kind);
         abort_unless($amounts->every(fn (float $amount) => $amount > 0 && $amount + $fee <= self::LIMIT) && ($varies || $amounts->unique()->count() === 1), 400);
 
-        $requests = DB::transaction(function () use ($by, $kind, $purpose, $amounts, $workers, $details, $lines, $files, $fee, $varies, $set) {
+        $requests = DB::transaction(function () use ($by, $kind, $purpose, $amounts, $workers, $details, $lines, $fee, $varies, $set) {
             $found = $workers($amounts->keys()->all())->keyBy('id');
             abort_unless($found->count() === $amounts->count(), 400);
             if (! $varies && $set === null) {
@@ -342,7 +364,7 @@ class PaymentRequest extends Model
 
             return collect(self::split($amounts, $fee))
                 ->map(fn (array $ids) => self::open($by, $found->only($ids)->values(), array_intersect_key($amounts, array_flip($ids)),
-                    ['kind' => $kind, 'purpose' => $purpose, 'fee' => $fee] + $details, $lines, $files))->values();
+                    ['kind' => $kind, 'purpose' => $purpose, 'fee' => $fee] + $details, $lines))->values();
         });
 
         $requests->each(fn (self $request) => $request->sendForApproval($by));
@@ -351,15 +373,14 @@ class PaymentRequest extends Model
     }
 
     /**
-     * One request, for these workers at these amounts, by worker ID, with more columns of each, and these receipts.
+     * One request, for these workers at these amounts, by worker ID, with more columns of each.
      *
      * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|Worker>  $workers
      * @param  array<int, float>  $amounts
      * @param  array<string, mixed>  $details
      * @param  array<int, array<string, mixed>>  $lines
-     * @param  list<UploadedFile>  $files
      */
-    private static function open(User $by, Collection $workers, array $amounts, array $details, array $lines, array $files): self
+    private static function open(User $by, Collection $workers, array $amounts, array $details, array $lines): self
     {
         $contractors = $workers->map(fn (Model $worker) => $worker instanceof Worker ? $worker->contractor_id : $worker->currentContractor()?->id)->unique();
 
@@ -379,9 +400,6 @@ class PaymentRequest extends Model
             $worker instanceof PermitRenewalWorker => ['permit_renewal_worker_id' => $worker->id, 'worker_id' => $worker->worker_id],
             default => ['worker_id' => $worker->id],
         } + ['name' => $worker->name, 'passport_no' => $worker->passport_no, 'amount' => $amounts[$worker->id]] + ($lines[$worker->id] ?? []))->all());
-        foreach ($files as $file) {
-            PaymentRequestFile::store($request, $file, $by);
-        }
         $request->logRequested($by);
 
         return $request;
@@ -403,22 +421,21 @@ class PaymentRequest extends Model
     }
 
     /**
-     * Claim back the green cards $by paid CIDB for with their own money, for workers of any renewals of one kind, ended or
-     * not (IsPaidForInRenewal::greenCardsToClaim()). Finance pay it back to them.
+     * Ask for the money to pay CIDB for the green cards of the workers in $ids, of any renewals of one kind still going on
+     * (IsPaidForInRenewal::waitingForGreenCard()). Finance transfer it to $by.
      *
-     * @param  array<int|string, string>  $invoices  renewal worker ID => the proforma invoice they were paid on
-     * @param  list<UploadedFile>  $files  the CIDB receipts, if there are any: more can be uploaded until it is paid
+     * @param  list<int|string>  $ids  renewal worker IDs
      * @return Collection<int, PaymentRequest>
      */
-    public static function claimGreenCards(User $by, string $kind, array $invoices, array $files = []): Collection
+    public static function askForGreenCards(User $by, string $kind, array $ids): Collection
     {
         $worker = $kind === 'plks' ? PermitRenewalWorker::class : OutsourceRenewalWorker::class;
 
-        return self::ask($by, $kind, 'green_card', array_fill_keys(array_keys($invoices), null), function (array $ids) use ($worker) {
+        return self::ask($by, $kind, 'green_card', array_fill_keys($ids, null), function (array $ids) use ($worker) {
             $worker::whereKey($ids)->lockForUpdate()->pluck('id');
 
-            return $worker::greenCardsToClaim()->whereKey($ids)->with(self::CLAIMED_WITH[$worker])->orderBy('name')->orderBy('id')->get();
-        }, lines: array_map(fn (string $invoice) => ['proforma_invoice' => trim($invoice)], $invoices), files: $files);
+            return $worker::waitingForGreenCard()->whereKey($ids)->with(self::GREEN_CARD_WITH[$worker])->orderBy('name')->orderBy('id')->get();
+        });
     }
 
     /**
@@ -504,17 +521,21 @@ class PaymentRequest extends Model
         return $each.((float) $this->fee > 0 ? ' + RM '.number_format((float) $this->fee, 2).' fee' : '');
     }
 
-    /** In approval, by the step it waits at: "Pending Finance". */
+    /** In approval, by the step it waits at: "Pending Finance". For green cards, paid is "Receipt to come", then "Completed". */
     public function stageLabel(): string
     {
         $step = $this->isInApproval() ? $this->approvalRequest?->currentStep() : null;
 
-        return $step?->waitingLabel() ?? self::STAGES[$this->status]['label'] ?? ucfirst($this->status);
+        return $step?->waitingLabel() ?? match (true) {
+            $this->isAdvance() && $this->status === 'approved' => 'Approved, to transfer',
+            $this->isAdvance() && $this->status === 'paid' => $this->isReceiptToCome() ? self::RECEIPT_TO_COME : 'Completed',
+            default => self::STAGES[$this->status]['label'] ?? ucfirst($this->status),
+        };
     }
 
     public function stageColor(): string
     {
-        return self::STAGES[$this->status]['color'] ?? 'zinc';
+        return $this->isReceiptToCome() ? 'amber' : self::STAGES[$this->status]['color'] ?? 'zinc';
     }
 
     /** Returned for correction: to send again, or cancel. */
@@ -545,19 +566,68 @@ class PaymentRequest extends Model
         return $this->status === 'approved' && StatusLists::allows('payment.mark_paid', $user);
     }
 
-    /** Whether it can still be sent, paid or cancelled: an outsource renewal's stops with it (paymentsGoOn()), but a claim, as the money is spent. */
+    /** Whether it can still be sent, paid or cancelled: an outsource renewal's stops with it (paymentsGoOn()). */
     public function goesOn(): bool
     {
         return $this->renewal?->paymentsGoOn() ?? true;
     }
 
-    /** Whether $user can upload more receipts to it: a claim not paid yet. */
-    public function canAddFiles(User $user): bool
+    /** Money for green cards transferred to who asked: the receipt, or some worker's proforma invoice, is still to come from them. */
+    public function isReceiptToCome(): bool
     {
-        return $this->isClaim() && $this->isOpen() && $user->canEdit(self::MODULE);
+        return $this->isAdvance() && $this->status === 'paid'
+            && ($this->files->isEmpty() || $this->lines->contains(fn (PaymentRequestWorker $line) => $line->proformaInvoice() === null));
     }
 
-    /** Paid on $on ($paymentRef: the FPX or bank ref., if any). A Lanjutan payment moves its workers on (PaysForWorkers). */
+    /** Whether $user can add the proforma invoices and the receipts, or put them right: once the money is transferred. */
+    public function canAddProof(User $user): bool
+    {
+        return $this->isAdvance() && $this->status === 'paid' && $user->canEdit(self::MODULE);
+    }
+
+    /**
+     * What $by gives once CIDB is paid in CIMS: the $proformaInvoice of the workers in $ids, of any renewals on this
+     * request, and CIDB's receipts. Those of them not processed yet are now, on $on (Processed GC/TP).
+     *
+     * @param  list<int>  $ids  renewal worker IDs
+     * @param  list<UploadedFile>  $receipts
+     */
+    public function addProof(User $by, string $proformaInvoice, ?CarbonInterface $on, array $ids, array $receipts): void
+    {
+        abort_unless($this->canAddProof($by) && array_diff($ids, $this->renewalWorkerIds()) === [], 403);
+
+        DB::transaction(function () use ($by, $proformaInvoice, $on, $ids, $receipts) {
+            foreach ($ids === [] ? [] : $this->renewals() as $renewal) {
+                $workers = $renewal->load('workers.paymentRequests')->workers->whereIn('id', $ids);
+                $toProcess = $renewal->workersAtStep('gc_transferred')->whereIn('id', $ids);
+                $processed = $workers->whereNotIn('id', $toProcess->pluck('id'));
+                if ($processed->isNotEmpty()) {
+                    $processed->each->update(['proforma_invoice' => $proformaInvoice]);
+                    $this->logOn($renewal, "Proforma invoice {$proformaInvoice}".$renewal->forWhom($processed).'.', $by->name);
+                }
+                if ($toProcess->isNotEmpty()) {
+                    $renewal->processGreenCards($by, $on, $proformaInvoice, false, $toProcess->pluck('id')->all());
+                }
+            }
+            foreach ($receipts as $receipt) {
+                PaymentRequestFile::store($this, $receipt, $by);
+            }
+        });
+        $this->proofAdded();
+    }
+
+    /** An invoice or a receipt was added, here or on a renewal: once all are in, the notice to who asked is done with. */
+    public function proofAdded(): void
+    {
+        if (! $this->unsetRelations()->isReceiptToCome()) {
+            $this->closeNotices();
+        }
+    }
+
+    /**
+     * Paid on $on ($paymentRef: the FPX or bank ref., if any). A Lanjutan payment moves its workers on (PaysForWorkers); the
+     * money for green cards is with who asked for it now, who is told.
+     */
     public function markPaid(User $by, CarbonInterface $on, ?string $paymentRef): void
     {
         abort_unless($this->canMarkPaid($by) && $this->goesOn(), 403);
@@ -565,11 +635,15 @@ class PaymentRequest extends Model
 
         DB::transaction(function () use ($by, $on, $paymentRef) {
             $this->update(['status' => 'paid', 'paid_at' => $on, 'paid_by' => $by->name, 'payment_ref' => $paymentRef]);
-            $this->logEvent('Paid'.($this->isClaim() ? " back to {$this->requested_by}" : '').($paymentRef ? " (ref. {$paymentRef})" : '').'.', $by->name);
+            $this->logEvent(($this->isAdvance() ? "Money transferred to {$this->requested_by}" : 'Paid').($paymentRef ? " (ref. {$paymentRef})" : '').'.', $by->name);
             if ($this->purpose === 'lanjutan') {
                 $this->renewals()->each(fn (OutsourceRenewal|PermitRenewal $renewal) => $renewal->lanjutanPaid($this, $by, $on));
             }
             $this->closeNotices();
+            if ($this->isAdvance() && $this->requester?->isNot($by)) {
+                $this->requester->notify(new PaymentRequestNotice($this, "{$this->amountLabel()} transferred to you",
+                    "{$this->summaryLine()} Pay CIDB in CIMS, then add the proforma invoice and the receipt to the request.", 'green'));
+            }
         });
     }
 
@@ -659,15 +733,15 @@ class PaymentRequest extends Model
     {
         $this->update(['status' => 'approved']);
         Notification::send(StatusLists::members('payment.mark_paid'), new PaymentRequestNotice($this, "{$this->approvalName()} approved, to pay",
-            "{$this->summaryLine()} Next: ".lcfirst($this->howToPay()).', then mark it paid.', 'green'));
+            "{$this->summaryLine()} Next: ".lcfirst($this->howToPay()).', then mark it '.($this->isAdvance() ? 'transferred' : 'paid').'.', 'green'));
     }
 
-    /** "Pay it by FPX on FWCMS", "Pay Aida Kamaruddin back": how Finance pay it once approved. */
+    /** "Pay it by FPX on FWCMS", "Transfer it to Aida Kamaruddin": how Finance pay it once approved. */
     public function howToPay(): string
     {
         return match ($this->purpose) {
             'lanjutan' => 'Pay it by FPX on FWCMS',
-            'green_card' => "Pay {$this->requested_by} back",
+            'green_card' => "Transfer it to {$this->requested_by}",
             default => 'Pay it',
         };
     }

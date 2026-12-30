@@ -399,7 +399,7 @@ class ApprovalRequest extends Model
             // Its reference is the workorder number, already in the Reference column
             'permit_renewal' => [$s->contractor->name, [$s->workers->count().' '.str('permit')->plural($s->workers->count()), $s->isSpecialPass() ? 'Special Pass' : null]],
             'outsource_renewal' => ['Outsource · '.$s->nationality, [$s->workers->whereNull('outcome')->count().' '.str('permit')->plural($s->workers->whereNull('outcome')->count()), $s->batchLabel()]],
-            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, $s->isPlks() ? 'normal' : 'outsource'), $s->isPlks() ? $s->forLabel() : "WO {$s->renewal->workorder_no}"]],
+            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, $s->isPlks() ? 'normal' : 'outsource'), $s->renewal ? "WO {$s->renewal->workorder_no}" : $s->forLabel()]],
             default => ['', []],
         };
 

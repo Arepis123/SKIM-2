@@ -367,7 +367,7 @@ class Show extends Component implements ViewOnlyInModule
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
+        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -508,7 +508,7 @@ class Show extends Component implements ViewOnlyInModule
     private function workersAt(string $step): Collection
     {
         abort_unless($this->renewal->isAfterApproval(), 400);
-        $workers = $this->renewal->load('workers')->workersAtStep($step);
+        $workers = $this->renewal->load('workers.paymentRequests')->workersAtStep($step);
         abort_if($workers->isEmpty(), 400);
 
         return $workers;
@@ -520,7 +520,7 @@ class Show extends Component implements ViewOnlyInModule
         $approvedOn = $this->renewal->approvalRequest?->decided_at;
 
         return match ($worker->stage) {
-            'jim_received' => $worker->jim_received_at,
+            'jim_received' => $worker->greenCardTransferredOn() ?? $worker->jim_received_at,
             'gc_processed' => $worker->gc_processed_at,
             'tp_received' => $worker->tp_received_at ?? $worker->jim_received_at ?? $approvedOn,
             'contractor_told' => $worker->contractor_told_at,
@@ -568,7 +568,7 @@ class Show extends Component implements ViewOnlyInModule
     {
         Flux::modal($modal)->close();
         Flux::toast(variant: 'success', text: $toast);
-        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType', 'progressStage', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice', 'paidByEmployer');
+        $this->reset('actionDate', 'actionNote', 'actionReason', 'toldVia', 'handoverType', 'progressStage', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice');
         $this->forgetRunaways();
         $this->renewal->refresh();
     }

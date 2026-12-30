@@ -13,10 +13,10 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A renewal (PLKS or outsource) whose workers CLAB pays for on the way: Lanjutan, which they wait for, then the green card,
- * which staff pay CIDB for and claim back (IsPaidForInRenewal). The payment requests are asked for, approved and marked
- * paid in Renewal > Payment Requests; this is what happens to the workers here. The model has NEXT_ACTIONS, workersAt(),
- * forWhom() and syncStage(), and AFTER_LANJUTAN, what its workers wait for once Lanjutan is paid.
+ * A renewal (PLKS or outsource) whose workers CLAB pays for on the way: Lanjutan, then the green card, which staff pay CIDB
+ * for with the money Finance transfer to them (IsPaidForInRenewal). The payment requests are asked for, approved and
+ * marked paid in Renewal > Payment Requests; this is what happens to the workers here. The model has NEXT_ACTIONS,
+ * workersAt(), forWhom() and syncStage(), and AFTER_LANJUTAN, what its workers wait for once Lanjutan is paid.
  */
 trait PaysForWorkers
 {
@@ -47,17 +47,14 @@ trait PaysForWorkers
         return $this->workers->filter(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->nextStep() === $step)->values();
     }
 
-    /** The payment to ask for next, a PaymentRequest::PURPOSES key: Lanjutan some of its workers wait for, or a green card to claim back; or null. */
+    /** The payment to ask for next, a PaymentRequest::PURPOSES key: Lanjutan or a green card some of its workers wait for, or null. */
     public function nextPayment(): ?string
     {
-        return match (true) {
-            $this->workersAtStep('submitted')->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->isReadyFor('submitted')) => 'lanjutan',
-            $this->workers->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->hasGreenCardToClaim()) => 'green_card',
-            default => null,
-        };
+        return collect(['submitted' => 'lanjutan', $this->workers()->getRelated()::RESULT_STAGE => 'green_card'])
+            ->first(fn (string $purpose, string $step) => $this->workersAtStep($step)->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->isReadyFor($step)));
     }
 
-    /** A new payment request for $purpose (PaymentRequest::PURPOSES), with this renewal chosen, or its green cards ticked. */
+    /** A new payment request for $purpose (PaymentRequest::PURPOSES), with this renewal chosen, or its workers ticked for their green cards. */
     public function paymentPage(string $purpose): string
     {
         return route('payment-requests.create', ['type' => $this instanceof PermitRenewal ? 'plks' : 'outsource', 'for' => $purpose, 'renewal' => $this->id]);
@@ -76,14 +73,17 @@ trait PaysForWorkers
     }
 
     /**
-     * The green card renewal of the workers in $ids was processed with CIDB, on $proformaInvoice if keyed in, and paid: by
-     * staff, who claim it back (PaymentRequest::claimGreenCards()), or by the employer ($byEmployer). The TP comes next.
+     * The green card renewal of the workers in $ids was processed with CIDB and paid in CIMS, on $proformaInvoice if keyed
+     * in: by staff, once Finance transferred the money to them, or by the employer ($byEmployer), for workers on no payment
+     * request. The TP comes next.
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      */
     public function processGreenCards(User $by, CarbonInterface $on, ?string $proformaInvoice, bool $byEmployer, array $ids): void
     {
-        $workers = $this->workersAt($this->workers()->getRelated()::RESULT_STAGE, $ids);
+        $step = $byEmployer ? $this->workers()->getRelated()::RESULT_STAGE : 'gc_transferred';
+        $workers = $this->workersAt($step, $ids);
+        abort_unless($workers->every(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->isReadyFor($step)), 400);
         $proformaInvoice = trim((string) $proformaInvoice) ?: null;
 
         DB::transaction(function () use ($by, $on, $proformaInvoice, $byEmployer, $workers) {
@@ -91,6 +91,7 @@ trait PaysForWorkers
                 'proforma_invoice' => $proformaInvoice, 'gc_by_employer' => $byEmployer]);
             $this->syncStage($by, $on, 'Processed GC/TP'.$this->forWhom($workers)
                 .($proformaInvoice ? ", proforma invoice {$proformaInvoice}" : '').($byEmployer ? '. Paid by the employer.' : '.'));
+            $workers->load('paymentRequests')->map->paymentFor('green_card')->filter()->unique('id')->each->proofAdded();
         });
     }
 }

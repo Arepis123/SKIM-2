@@ -102,8 +102,7 @@ class OutsourceRenewal extends Model
     private const AFTER_LANJUTAN = 'Waiting for the ePass.';
 
     /**
-     * After the approval: what staff record next, by step (IsPaidForInRenewal::nextStep()), in a modal
-     * on the renewal page, on a page of its own ('page'), or as a payment request ('pay': its purpose), made in Renewal >
+     * After the approval: what staff record next, by step (IsPaidForInRenewal::nextStep()), in a modal on the renewal page, on a page of its own ('page'), or as a payment request ('pay': its purpose), made in Renewal >
      * Payment Requests. 'text' is the one line shown; 'info' the points behind it, in an Info tooltip.
      */
     public const NEXT_ACTIONS = [
@@ -116,7 +115,8 @@ class OutsourceRenewal extends Model
         'paid' => ['action' => 'Record ePass result', 'icon' => 'stamp', 'page' => 'outsource-renewals.epass',
             'text' => "Record each worker's result as the ePass comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
-        'epass_received' => ['action' => 'Process GC/TP', 'icon' => 'id-card-lanyard', 'modal' => 'renewal-green-card'] + PermitRenewal::PROCESS_GREEN_CARD,
+        'epass_received' => PermitRenewal::REQUEST_GREEN_CARD,
+        'gc_transferred' => PermitRenewal::PROCESS_GREEN_CARD,
         'gc_processed' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'outsource-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.'],
         'tp_received' => ['action' => 'Upload to e-CLAB', 'icon' => 'upload', 'modal' => 'outsource-eclab',
@@ -158,7 +158,7 @@ class OutsourceRenewal extends Model
         'fwcms' => 'To submit to FWCMS/JIM',
         'lanjutan' => 'Submitted, Lanjutan to pay',
         'epass' => 'Paid, waiting for the ePass',
-        'green_card' => 'Renewed, green card to process',
+        'green_card' => 'Renewed, green card to pay and process',
         'tp' => 'Green card processed, TP CIDB to get',
         'eclab' => 'TP in, to upload to e-CLAB',
         'contract' => 'Renewed, new contract to make',
@@ -198,7 +198,7 @@ class OutsourceRenewal extends Model
     }
 
     /**
-     * Every payment request its workers are on, newest first: its own, and those claiming back their green cards.
+     * Every payment request its workers are on, newest first: its own, and those for their green cards.
      *
      * @return Builder<PaymentRequest>
      */
@@ -716,8 +716,8 @@ class OutsourceRenewal extends Model
     /**
      * Ask for a payment for the workers in $amounts (PaymentRequest::ask): a FOMEMA checkup for any worker still to go to
      * FWCMS registered on FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted to FWCMS/JIM. None
-     * may be in another request for it that isn't rejected or cancelled. A green card is claimed back instead
-     * (PaymentRequest::claimGreenCards). A checkup is at its set amount a worker, whatever $amounts says; an appeal is at
+     * may be in another request for it that isn't rejected or cancelled. Green cards are asked for with
+     * PaymentRequest::askForGreenCards(). A checkup is at its set amount a worker, whatever $amounts says; an appeal is at
      * each worker's own amount; Lanjutan is one amount for all, remembered for the next request (PaymentRequest::PURPOSES).
      *
      * @param  array<int|string, float|string|null>  $amounts  renewal worker ID => their amount
@@ -863,7 +863,7 @@ class OutsourceRenewal extends Model
      */
     private function workersAt(string $step, array $ids): Collection
     {
-        $this->load('workers');
+        $this->load('workers.paymentRequests');
         $workers = $this->workersAtStep($step)->whereIn('id', array_map('intval', $ids))->values();
         abort_unless($ids !== [] && $workers->count() === count(array_unique($ids)), 400);
 

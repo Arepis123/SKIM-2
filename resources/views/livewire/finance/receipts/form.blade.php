@@ -83,17 +83,15 @@
                         <flux:input wire:model="receivedFrom" />
                         <flux:error name="receivedFrom" />
                     </flux:field>
-                    <flux:input wire:model="payerTin" label="TIN number" placeholder="e.g. C20880050010" wire:key="payer-tin" />
-                    <flux:input wire:model="payerRoc" label="ROC number" placeholder="e.g. 202001012345" wire:key="payer-roc" />
+                    @foreach (['payerTin' => ['TIN number', 'e.g. C20880050010'], 'payerRoc' => ['ROC number', 'e.g. 202001012345']] as $field => [$label, $example])
+                        <flux:field wire:key="{{ $field }}">
+                            <flux:label badge="Optional">{{ $label }}</flux:label>
+                            <flux:input wire:model="{{ $field }}" :placeholder="$example" />
+                            <flux:error :name="$field" />
+                        </flux:field>
+                    @endforeach
                 @else
-                    @include('livewire.finance.partials.contractor', ['required' => true])
-
-                    <flux:field wire:key="received-from">
-                        <flux:label badge="Optional">Received from</flux:label>
-                        <flux:input wire:model.live.blur="receivedFrom" :placeholder="$payer['received_from']" />
-                        <flux:description>Only if someone else paid for the contractor. If it is empty, the receipt has the contractor's name.</flux:description>
-                        <flux:error name="receivedFrom" />
-                    </flux:field>
+                    @include('livewire.finance.partials.contractor', ['note' => $this->keptName() ? 'This receipt keeps the name it was issued to: '.$this->keptName().'.' : null])
                 @endif
 
                 <flux:field @class(['span-2' => $payerIs !== 'other'])>
@@ -143,7 +141,7 @@
 
                 <flux:field class="span-2">
                     <flux:label badge="Optional">Remarks</flux:label>
-                    <flux:textarea wire:model="remarks" rows="2" placeholder="e.g. PLKS renewal for 3 workers" />
+                    <flux:textarea wire:model="remarks" rows="2" :placeholder="$this->hasOtherFees() ? 'What this payment is for' : 'e.g. PLKS renewal for 3 workers'" />
                     <flux:error name="remarks" />
                 </flux:field>
             </div>

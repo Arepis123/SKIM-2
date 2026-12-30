@@ -80,5 +80,8 @@ class AppServiceProvider extends ServiceProvider
 
         // Adding, changing or deleting in a module: not for those Super Admin set to view only there.
         Gate::define('edit-module', fn (User $user, string $module) => $user->canEdit($module));
+
+        // The Finance Manager: Finance > Receipts
+        Gate::define('cancel-receipts', fn (User $user) => $user->canCancelReceipts());
     }
 }

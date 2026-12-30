@@ -56,7 +56,7 @@ class PaymentAdviceList extends ListDefinition
         'created_by' => 'Issued by',
     ];
 
-    public const DEFAULT_COLUMNS = ['issued_on', 'issued_to', 'payment_type', 'workers_count', 'total', 'status', 'receipt_no'];
+    public const DEFAULT_COLUMNS = ['issued_on', 'issued_to', 'payment_type', 'workers_count', 'total', 'status', 'receipt_no', 'created_by'];
 
     public const NOTES = [
         'issued_on' => 'The advice\'s date',

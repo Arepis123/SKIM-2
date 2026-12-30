@@ -251,6 +251,12 @@ trait KeysInFees
             && in_array((string) $line['amount'], ['', '0', '0.00'], true) && trim((string) $line['description']) === '';
     }
 
+    /** Whether it has a fee whose label doesn't say what it is for: staff say so in the remarks. */
+    public function hasOtherFees(): bool
+    {
+        return isset($this->lines['other_fees']) || isset($this->lines['other_charges']);
+    }
+
     // ----- Saving -----
 
     /** From the browser: only SKIM's own fees, each with its parts. */
@@ -289,9 +295,8 @@ trait KeysInFees
             $label = '“'.ReceiptFees::label($fee).'”';
             $rules["lines.{$fee}.amount"] = ['required', ...$money, 'gt:0'];
             $rules["lines.{$fee}.sst"] = ['nullable', ...$money, 'min:0'];
-            $rules["lines.{$fee}.description"] = [Rule::requiredIf(ReceiptFees::find($fee)['describe'] ?? false), 'nullable', 'string', 'max:255'];
+            $rules["lines.{$fee}.description"] = ['nullable', 'string', 'max:255'];
             $messages["lines.{$fee}.amount.required"] = 'Key in the amount, or remove this fee.';
-            $messages["lines.{$fee}.description.required"] = 'Say what it is for.';
             $names += ["lines.{$fee}.amount" => "{$label} amount", "lines.{$fee}.sst" => "{$label} SST", "lines.{$fee}.description" => "{$label} description"];
         }
 

@@ -28,9 +28,7 @@
         $fomemaToCome = $workers->filter(fn ($w) => $w->isBeforeFwcms() && ! in_array($w->fomema_status, ['suitable', 'unfit'], true));
         $unfit = $workers->filter->canBeSentHome();
         $canRequestPayment = $editsRenewals && $renewal->isOpen();
-        // Its green cards can be claimed back once it has ended too
-        $nextPayment = $editsRenewals ? $renewal->nextPayment() : null;
-        $requestFor = $canRequestPayment ? $nextPayment ?? 'fomema' : ($nextPayment === 'green_card' ? $nextPayment : null);
+        $requestFor = $canRequestPayment ? $renewal->nextPayment() ?? 'fomema' : null;
         $permitsEnd = $going->min('permit_expires_at');
         $hasActions = $editsRenewals && $renewal->isOpen();
     @endphp
@@ -297,7 +295,7 @@
         {{-- Its payment requests, only listed: they are made, paid and cancelled in Renewal > Payment Requests --}}
         <flux:tab.panel name="payments" class="tab-panel">
             @include('livewire.payment-requests.partials.renewal-list', ['requestFor' => $requestFor,
-                'none' => 'Request the FOMEMA payment once the workers are registered on FOMEMA, and the Lanjutan once they are submitted to FWCMS/JIM. Green cards are claimed back once processed.'])
+                'none' => 'Request the FOMEMA payment once the workers are registered on FOMEMA, and the Lanjutan once they are submitted to FWCMS/JIM. The green card payment is requested once their permits are renewed.'])
         </flux:tab.panel>
 
         {{-- The documents uploaded to the renewal, each for it only or for some of its workers too --}}

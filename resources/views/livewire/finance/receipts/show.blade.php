@@ -7,8 +7,9 @@
     ]" />
 
     @php
-        // View only in Finance (Super Admin > Users): no correcting or cancelling
+        // View only in Finance (Super Admin > Users): no correcting. Only the Finance Manager cancels
         $canChange = ! $receipt->isCancelled() && auth()->user()->can('edit-module', 'finance');
+        $canCancel = ! $receipt->isCancelled() && auth()->user()->can('cancel-receipts');
         $rm = fn (string $amount) => number_format((float) $amount, 2);
         [$comesOff, $stays] = collect($usedOn)->partition('comes_off')->map(fn ($uses) => $uses->pluck('label')->join(', ', ' and '))->all();
     @endphp
@@ -25,8 +26,10 @@
         </div>
 
         <div class="detail-actions">
-            @if ($canChange)
+            @if ($canCancel)
                 <flux:button wire:click="startCancel">Cancel receipt</flux:button>
+            @endif
+            @if ($canChange)
                 <flux:button :href="route('finance.receipts.edit', $receipt)" wire:navigate>Edit</flux:button>
             @endif
             <flux:button variant="primary" :href="route('finance.receipts.print', $receipt)" target="_blank">Print receipt</flux:button>
@@ -73,10 +76,13 @@
                         <flux:text>Contractor</flux:text>
                         <flux:heading>{{ $receipt->contractor->isClab() ? 'CLAB' : $receipt->contractor->name.' · '.$receipt->contractor->clab_id }}</flux:heading>
                     </div>
-                    <div>
-                        <flux:text>Received from</flux:text>
-                        <flux:heading>{{ $receipt->received_from }}</flux:heading>
-                    </div>
+                    {{-- Someone else paid, on an older receipt --}}
+                    @if ($receipt->received_from !== $receipt->contractor->name)
+                        <div>
+                            <flux:text>Received from</flux:text>
+                            <flux:heading>{{ $receipt->received_from }}</flux:heading>
+                        </div>
+                    @endif
                 @else
                     @foreach (['Company name (not a CLAB contractor)' => $receipt->received_from, 'TIN number' => $receipt->payer_tin, 'ROC number' => $receipt->payer_roc] as $label => $value)
                         <div>
@@ -148,7 +154,7 @@
     </div>
 
     <flux:modal name="receipt-cancel" class="save-view-modal">
-        @if ($canChange)
+        @if ($canCancel)
             <form wire:submit="cancel" class="modal-form">
                 <div>
                     <flux:heading size="lg">Cancel receipt {{ $receipt->receipt_no }}?</flux:heading>

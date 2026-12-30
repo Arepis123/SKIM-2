@@ -1,5 +1,5 @@
-{{-- Renewal > Payment Requests > details: how much, for whom and why, its workers with their amounts, a green card
-     claim's receipts, and its approval; marked paid, sent again and cancelled here --}}
+{{-- Renewal > Payment Requests > details: how much, for whom and why, its workers with their amounts, the
+     proforma invoices and receipts of one for green cards, and its approval; marked paid, sent again and cancelled here --}}
 <div class="list-page">
     @php
         $request = $paymentRequest;
@@ -37,7 +37,9 @@
             @elseif ($toDecide)
                 <flux:button variant="primary" :href="route('notifications', ['request' => $request->approvalRequest->id])" wire:navigate>Open the request</flux:button>
             @elseif ($canMarkPaid)
-                <flux:button variant="primary" wire:click="startPaid">Mark as paid</flux:button>
+                <flux:button variant="primary" wire:click="startPaid">{{ $request->isAdvance() ? 'Mark as transferred' : 'Mark as paid' }}</flux:button>
+            @elseif ($canAddProof)
+                <flux:button :variant="$stillToCome ? 'primary' : null" wire:click="startProof">Add invoice or receipt</flux:button>
             @endif
         </div>
     </div>
@@ -55,11 +57,11 @@
             By {{ $request->requested_by }}
         </x-stat>
 
-        <x-stat label="Paid" icon="circle-check" color="violet" :value="$request->paid_at?->format('d M Y') ?? 'Not yet'">
+        <x-stat :label="$request->isAdvance() ? 'Transferred' : 'Paid'" icon="circle-check" color="violet" :value="$request->paid_at?->format('d M Y') ?? 'Not yet'">
             {{ match (true) {
                 $request->status === 'paid' => $request->payment_ref ? "Ref. {$request->payment_ref}, marked by {$request->paid_by}" : "Marked by {$request->paid_by}",
                 $request->status === 'approved' => $request->howToPay(),
-                $request->isDropped() => 'Not to be paid',
+                $request->isDropped() => $request->isAdvance() ? 'Not to be transferred' : 'Not to be paid',
                 default => 'Once approved',
             } }}
         </x-stat>
@@ -73,6 +75,11 @@
                 </div>
             @elseif ($request->status !== 'paid')
                 <x-approval-callout :request="$request->approvalRequest" :link="false" />
+            @elseif ($stillToCome)
+                <div class="approval-callout">
+                    <flux:callout icon="receipt-text" color="amber" :heading="'Still to come from '.$request->requested_by.': '.$stillToCome"
+                        text="Pay CIDB in CIMS first. The TP doesn't wait for this." />
+                </div>
             @endif
         </x-callout-stack>
 
@@ -94,9 +101,9 @@
                         <flux:heading>{{ $eclabPayments->join(', ', ' and ') }}</flux:heading>
                     </div>
                 @endif
-                @if ($request->isClaim())
+                @if ($request->isAdvance())
                     <div>
-                        <flux:text>Pay back to</flux:text>
+                        <flux:text>Transfer to</flux:text>
                         <flux:heading>{{ $request->requested_by }}</flux:heading>
                     </div>
                 @endif
@@ -128,7 +135,7 @@
                     @if ($renewals->count() > 1)
                         <flux:table.column>Renewal</flux:table.column>
                     @endif
-                    @if ($request->isClaim())
+                    @if ($request->isAdvance())
                         <flux:table.column>Proforma invoice</flux:table.column>
                     @endif
                     <flux:table.column align="end">Amount (RM)</flux:table.column>
@@ -154,8 +161,8 @@
                             @if ($renewals->count() > 1)
                                 <flux:table.cell>{{ $line->renewal()?->workorder_no ?? '—' }}</flux:table.cell>
                             @endif
-                            @if ($request->isClaim())
-                                <flux:table.cell>{{ $line->proforma_invoice ?? '—' }}</flux:table.cell>
+                            @if ($request->isAdvance())
+                                <flux:table.cell>{{ $line->proformaInvoice() ?? '—' }}</flux:table.cell>
                             @endif
                             <flux:table.cell align="end" class="tabular">{{ number_format((float) $line->amount, 2) }}</flux:table.cell>
                         </flux:table.row>
@@ -164,16 +171,9 @@
             </flux:table>
         </flux:card>
 
-        @if ($request->isClaim())
+        @if ($request->isAdvance() && $request->status === 'paid')
             <flux:card size="sm">
-                <div class="card-header">
-                    <flux:heading>Receipts</flux:heading>
-                    @if ($canAddFiles)
-                        <flux:modal.trigger name="payment-receipts">
-                            <flux:button size="sm">Upload</flux:button>
-                        </flux:modal.trigger>
-                    @endif
-                </div>
+                <flux:heading>Receipts</flux:heading>
                 @if ($request->files->isEmpty())
                     <flux:text class="card-header-text">None uploaded.</flux:text>
                 @else
@@ -208,36 +208,73 @@
         @if ($canMarkPaid)
             <form wire:submit="markPaid" class="modal-form">
                 <div>
-                    <flux:heading size="lg">{{ $request->reference_no }} paid?</flux:heading>
+                    <flux:heading size="lg">{{ $request->reference_no }} {{ $request->isAdvance() ? 'transferred to '.$request->requested_by : 'paid' }}?</flux:heading>
                     <flux:text class="card-header-text">{{ $request->summaryLine() }}</flux:text>
                 </div>
 
-                <flux:date-picker wire:model="paidOn" label="Payment date" :max="today()->toDateString()" />
-                <flux:input wire:model="paymentRef" label="Payment ref. no." badge="Optional" placeholder="e.g. the FPX ref." />
+                <flux:date-picker wire:model="paidOn" :label="$request->isAdvance() ? 'Transfer date' : 'Payment date'" :max="today()->toDateString()" />
+                <flux:input wire:model="paymentRef" label="Payment ref. no." badge="Optional" :placeholder="$request->isAdvance() ? 'e.g. the bank ref.' : 'e.g. the FPX ref.'" />
 
                 <div class="modal-actions">
                     <flux:modal.close>
                         <flux:button variant="filled">Cancel</flux:button>
                     </flux:modal.close>
-                    <flux:button type="submit" variant="primary">Mark as paid</flux:button>
+                    <flux:button type="submit" variant="primary">{{ $request->isAdvance() ? 'Mark as transferred' : 'Mark as paid' }}</flux:button>
                 </div>
             </form>
         @endif
     </flux:modal>
 
-    @if ($request->isClaim())
-        <flux:modal name="payment-receipts" class="save-view-modal" wire:close="resetFiles">
-            @if ($canAddFiles)
-                <form wire:submit="uploadFiles" class="modal-form">
-                    <flux:heading size="lg">Upload receipts</flux:heading>
+    @if ($request->isAdvance())
+        <flux:modal name="payment-proof" class="save-view-modal" wire:close="resetFiles">
+            @if ($canAddProof)
+                <form wire:submit="saveProof" class="modal-form">
+                    <div>
+                        <flux:heading size="lg">Add invoice or receipt</flux:heading>
+                        <div class="card-header-text">
+                            <flux:text inline>Tick the applications on one proforma invoice.</flux:text>
+                            <x-info about="the invoice and the receipt">
+                                <p>Paid on more than one invoice? Save them one at a time.</p>
+                                <p>Workers not processed yet are marked Processed GC/TP on the date below.</p>
+                                <p>The receipt can be added later: untick every application to add a receipt only.</p>
+                            </x-info>
+                        </div>
+                    </div>
 
-                    @include('livewire.payment-requests.partials.receipt-files')
+                    <flux:field>
+                        <flux:checkbox.group wire:model="proofFor" label="Applications">
+                            @if ($proofApplications->count() > 1)
+                                <div class="progress-workers-all">
+                                    <flux:checkbox.all :label="'All '.$proofApplications->count().' applications'" />
+                                </div>
+                            @endif
+                            <div class="item-list progress-workers">
+                                @foreach ($proofApplications as $key => $application)
+                                    <div class="item-row" wire:key="proof-{{ $key }}">
+                                        <flux:checkbox :value="$key" :label="$application['workorder'].' · '.$application['name']"
+                                            :description="count($application['ids']).' '.str('worker')->plural(count($application['ids'])).' · '.($application['invoice'] ?? 'No invoice yet').($application['toProcess'] > 0 ? ' · Not processed yet' : '')" />
+                                    </div>
+                                @endforeach
+                            </div>
+                        </flux:checkbox.group>
+                        <flux:error name="proofFor" />
+                        <flux:error name="proofFor.*" />
+                    </flux:field>
+
+                    <flux:input wire:model="proformaInvoice" label="Proforma invoice no." placeholder="e.g. PFHQP26120001234" />
+                    @if ($proofApplications->sum('toProcess') > 0)
+                        <flux:date-picker wire:model="processedOn" label="Date processed" :min="$request->paid_at->toDateString()" :max="today()->toDateString()" />
+                    @endif
+                    <flux:field>
+                        <flux:label badge="Optional">Receipt</flux:label>
+                        @include('livewire.payment-requests.partials.receipt-files')
+                    </flux:field>
 
                     <div class="modal-actions">
                         <flux:modal.close>
                             <flux:button variant="filled">Cancel</flux:button>
                         </flux:modal.close>
-                        <flux:button type="submit" variant="primary" :disabled="! $files">Upload</flux:button>
+                        <flux:button type="submit" variant="primary">Save</flux:button>
                     </div>
                 </form>
             @endif

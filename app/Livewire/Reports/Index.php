@@ -98,9 +98,11 @@ class Index extends Component
         return response()->streamDownload(function () use ($report) {
             $out = fopen('php://output', 'w');
             fwrite($out, "\xEF\xBB\xBF"); // so Excel opens it as UTF-8
-            fputcsv($out, array_column($report->columns(), 'label'), escape: '');
+            $no = fn (string|int $value): array => $report::EXPORTS_NUMBERED ? [$value] : [];
+            fputcsv($out, [...$no('No.'), ...array_column($report->columns(), 'label')], escape: '');
+            $number = 0;
             foreach ($report->everyRow() as $row) {
-                fputcsv($out, array_map(fn (mixed $cell) => Report::exported($cell), $report->cells($row)), escape: '');
+                fputcsv($out, [...$no(++$number), ...array_map(fn (mixed $cell) => Report::exported($cell), $report->cells($row))], escape: '');
             }
             fclose($out);
         }, 'skim-'.$report::KEY.'-'.today()->format('Y-m-d').'.csv', ['Content-Type' => 'text/csv']);
