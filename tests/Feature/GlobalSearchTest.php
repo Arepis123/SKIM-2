@@ -183,6 +183,7 @@ class GlobalSearchTest extends TestCase
         $staff = $this->search($this->staff(), 'leave');
         $this->assertSame(['Leave Application'], $titles($staff, 'menus'));
         $this->assertSame(['New leave application'], $titles($staff, 'actions'));
+        $this->assertSame(['New PLKS renewal'], $titles($this->search($this->staff(), 'new plks renewal'), 'actions'));
         $this->assertSame(['Change Status', 'Change Status'], $titles($this->search($this->staff(), 'change status'), 'menus'));
 
         $management = $this->search($this->management(), 'a');

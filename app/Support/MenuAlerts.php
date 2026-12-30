@@ -7,18 +7,23 @@ use App\Models\Contractor;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
 use App\Models\OutsourceRenewal;
+use App\Models\PaymentAdvice;
 use App\Models\PaymentRequest;
 use App\Models\PermitRenewal;
 use App\Models\User;
 use App\Models\VdrBatch;
+use App\Models\VdrQuota;
 use App\Models\Worker;
 
 /**
- * What needs attention, on Home with the box menu (Settings > Menu: Boxes), counted live from the same rules as the
- * daily alerts (skim:alerts), from the modules the user opens (Super Admin > Users). Each part links to the list, already filtered.
+ * What needs attention, on Home, counted live from the same rules as the daily alerts (skim:alerts), from the modules
+ * the user opens (Super Admin > Users). Each part links to the list, already filtered.
+ * With the sidebar:
+ *  - figures(): In your modules, beside the work waiting for the user itself (WorkToDo).
+ * With the box menu (Settings > Menu: Boxes):
  *  - for(): badges on a group's boxes, e.g. Labour > All labours.
  *  - summary(): one line under the greeting above the top-level boxes, which have no badges (the user found them busy there)
- *    but for topLevel().
+ *    but for topLevel(): what waits for the user, then figures().
  *  - topLevel(): the CEO's Approval requests box, with the requests waiting for their decision (the CEO have no header bell).
  */
 class MenuAlerts
@@ -72,20 +77,14 @@ class MenuAlerts
     }
 
     /**
-     * Everything needing attention, most urgent first, including what has no box of its own: outsource workers due
-     * back to CLAB, and the approval requests waiting for the user's decision. Empty: all clear.
+     * Everything needing attention, what waits for the user first, then their modules' figures, most urgent first,
+     * including what has no box of its own: applications returned to them, outsource workers due back to CLAB, and the
+     * approval requests waiting for the user's decision. Empty: all clear.
      *
      * @return list<array{label: string, title: string, color: string, url: string}>
      */
     public static function summary(User $user): array
     {
-        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts($user);
-
-        $dueBack = $user->canOpen('local-transfer') ? LocalTransfer::dueBackToClab()->pluck('contract_ends_at') : collect();
-        $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
-        $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->withDueBack()->pluck('due_back_at') : collect();
-        $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
-
         $requests = ApprovalRequest::waitingForDecisionBy($user)->count();
 
         $vdrTicks = $user->canOpen('vdr') ? VdrBatch::waitingFor($user)->count() : 0;
@@ -118,6 +117,44 @@ class MenuAlerts
                 'color' => 'amber',
                 'url' => route('payment-requests.index', ['status' => 'approved']),
             ] : null,
+            // Each by itself, to its own page: no list shows only these
+            ...ApprovalRequest::returnedTo($user)->map(fn (ApprovalRequest $request): array => [
+                'label' => "{$request->title()} returned to you",
+                'title' => (string) $request->endedLine(),
+                'color' => 'amber',
+                'url' => (string) $request->recordUrl(),
+            ]),
+            ...self::figures($user),
+            $requests ? [
+                'label' => self::count($requests, 'request').' to approve',
+                'title' => 'Waiting for your decision',
+                'color' => 'blue',
+                'url' => route('notifications', ['tab' => 'approvals']),
+            ] : null,
+        ]));
+    }
+
+    /**
+     * What needs attention in the modules the user opens, whoever sees to it, most urgent first.
+     *
+     * @return list<array{label: string, title: string, color: string, url: string}>
+     */
+    public static function figures(User $user): array
+    {
+        ['contractors' => $contractors, 'workers' => $workers, 'notBack' => $notBack] = self::counts($user);
+
+        $dueBack = $user->canOpen('local-transfer') ? LocalTransfer::dueBackToClab()->pluck('contract_ends_at') : collect();
+        $dueBackOverdue = $dueBack->filter(fn ($end) => $end->isPast())->count();
+        $vdrDueBack = $user->canOpen('vdr') ? VdrBatch::dueBackToClab()->withDueBack()->pluck('due_back_at') : collect();
+        $vdrDueBackOverdue = $vdrDueBack->filter(fn ($end) => $end->isPast())->count();
+
+        $atLimit = fn (string $tone): int => $user->canOpen('labour') ? Worker::where('workers.status', 'active')->workLimit($tone)->count() : 0;
+        [$pastLimit, $nearLimit] = [$atLimit('over'), $atLimit('soon')];
+
+        $quotas = $user->canOpen('vdr') ? array_intersect_key(VdrQuota::KINDS, $expiring = VdrQuota::openByKind('expiring')) : []; // in the Quota page's tab order
+        $advices = $user->canOpen('finance') ? PaymentAdvice::withStatus('waiting')->count() : 0;
+
+        $figures = array_filter([
             $notBack ? [
                 'label' => self::count($notBack, 'worker').' not back from leave',
                 'title' => 'Past their return date and not yet marked back',
@@ -136,6 +173,12 @@ class MenuAlerts
                 'color' => $vdrDueBackOverdue ? 'red' : 'amber',
                 'url' => route('vdr.workorders.index', ['due_back' => 1]),
             ] : null,
+            $pastLimit || $nearLimit ? [
+                'label' => self::workLimitLabel($pastLimit, $nearLimit),
+                'title' => 'Foreign workers may work in Malaysia for 13 years from their entry date',
+                'color' => $pastLimit ? 'red' : 'amber',
+                'url' => route('labour.workers', ['status' => 'active', 'limit' => $pastLimit ? 'over' : 'soon']),
+            ] : null,
             $contractors ? [
                 'label' => self::count($contractors, 'contractor').' expiring',
                 'title' => 'Membership or CIDB expires within 60 days',
@@ -148,13 +191,35 @@ class MenuAlerts
                 'color' => 'amber',
                 'url' => self::workersUrl(),
             ] : null,
-            $requests ? [
-                'label' => self::count($requests, 'request').' to approve',
-                'title' => 'Waiting for your decision',
-                'color' => 'blue',
-                'url' => route('notifications', ['tab' => 'approvals']),
+            $quotas ? [
+                'label' => self::count(array_sum(array_column($expiring, 'quotas')), 'VDR quota').' expiring, '.self::count(array_sum(array_column($expiring, 'places')), 'place').' left',
+                'title' => 'Within '.VdrQuota::EXPIRING_WITHIN.' days, with places not applied for yet',
+                'color' => 'amber',
+                'url' => route('vdr.quotas.index', ['kind' => array_key_first($quotas), 'state' => 'expiring']),
             ] : null,
-        ]));
+            $advices ? [
+                'label' => self::count($advices, 'payment advice').' awaiting payment',
+                'title' => 'Issued, with no receipt yet',
+                'color' => 'amber',
+                'url' => route('finance.advices.index', ['status' => 'waiting']),
+            ] : null,
+        ]);
+
+        // Red first; otherwise in the order above
+        return collect($figures)->sortBy(fn (array $figure): int => $figure['color'] === 'red' ? 0 : 1)->values()->all();
+    }
+
+    /** "2 workers past the 13-year limit, 5 reach it within 12 months": of $past and $near, at least one more than 0. */
+    public static function workLimitLabel(int $past, int $near): string
+    {
+        $reach = $near === 1 ? 'reaches' : 'reach';
+        $within = 'within '.Worker::WORK_LIMIT_WARNING_MONTHS.' months';
+
+        return match (true) {
+            $past && $near => self::count($past, 'worker')." past the 13-year limit, {$near} {$reach} it {$within}",
+            $past > 0 => self::count($past, 'worker').' past the 13-year limit',
+            default => self::count($near, 'worker')." {$reach} the 13-year limit {$within}",
+        };
     }
 
     /** @return array{contractors: int, workers: int, notBack: int} what needs attention in the modules the user opens; 0 for the rest */

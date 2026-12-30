@@ -12,6 +12,7 @@ use App\Models\VdrBatch;
 use App\Models\VdrQuota;
 use App\Models\Worker;
 use App\Notifications\SystemAlert;
+use App\Support\MenuAlerts;
 use Illuminate\Console\Command;
 
 /**
@@ -45,8 +46,6 @@ class SendSystemAlerts extends Command
         $quotaPlaces = array_sum(array_column($quotas, 'places'));
         $pastLimit = Worker::where('workers.status', 'active')->workLimit('over')->count();
         $nearLimit = Worker::where('workers.status', 'active')->workLimit('soon')->count();
-        $reach = $nearLimit === 1 ? 'reaches' : 'reach';
-        $within = 'within '.Worker::WORK_LIMIT_WARNING_MONTHS.' months';
 
         $alerts = array_filter([
             $overdue ? ['labour', new SystemAlert(
@@ -91,11 +90,7 @@ class SendSystemAlerts extends Command
             )] : null,
             ($pastLimit || $nearLimit) ? ['labour', new SystemAlert(
                 key: 'work-limit:'.$from,
-                title: match (true) {
-                    $pastLimit && $nearLimit => $count($pastLimit, 'worker')." past the 13-year limit, {$nearLimit} {$reach} it {$within}",
-                    $pastLimit > 0 => $count($pastLimit, 'worker').' past the 13-year limit',
-                    default => $count($nearLimit, 'worker')." {$reach} the 13-year limit {$within}",
-                },
+                title: MenuAlerts::workLimitLabel($pastLimit, $nearLimit),
                 text: 'Foreign workers may work in Malaysia for 13 years from their entry date. No contract can run past it, and after it a worker can only be returned to CLAB.',
                 url: route('labour.workers', ['status' => 'active', 'limit' => $pastLimit ? 'over' : 'soon']),
                 action: 'View workers',

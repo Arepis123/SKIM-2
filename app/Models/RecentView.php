@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 
-/** A contractor or labour a user opened: the search shows the latest few when nothing is typed. */
+/** A contractor or labour a user opened: Home shows the latest few, and the search when nothing is typed. */
 class RecentView extends Model
 {
     public $timestamps = false;
@@ -15,6 +15,9 @@ class RecentView extends Model
     public const KEEP = 20;
 
     public const TYPES = ['contractor' => Contractor::class, 'worker' => Worker::class];
+
+    /** The module each type opens with (User::MODULES). */
+    private const MODULES = ['contractor' => 'contractor', 'worker' => 'labour'];
 
     protected function casts(): array
     {
@@ -32,13 +35,14 @@ class RecentView extends Model
     }
 
     /**
-     * The user's latest views, newest first, as the records themselves (deleted ones left out).
+     * The user's latest views in the modules they open, newest first, as the records themselves (deleted ones left out).
      *
      * @return Collection<int, Contractor|Worker>
      */
     public static function latestFor(User $user, int $limit = 5): Collection
     {
-        $views = static::where('user_id', $user->id)->latest('viewed_at')->latest('id')->limit($limit)->get();
+        $types = array_keys(array_filter(self::MODULES, fn (string $module) => $user->canOpen($module)));
+        $views = static::where('user_id', $user->id)->whereIn('type', $types)->latest('viewed_at')->latest('id')->limit($limit)->get();
         $records = $views->groupBy('type')->map(fn ($group, $type) => self::TYPES[$type]::query()
             ->when($type === 'worker', fn ($q) => $q->with('contractor:id,name'))
             ->findMany($group->pluck('record_id'))->keyBy('id'));

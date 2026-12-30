@@ -114,7 +114,7 @@ class RoleAccessTest extends TestCase
     {
         $this->actingAs($this->staff())->get('/home')
             ->assertOk()
-            ->assertSee('Quick access')
+            ->assertSee('Waiting for you')
             ->assertDontSee('Super Admin')
             ->assertDontSee('Activity Logs')
             ->assertDontSee('Configuration')

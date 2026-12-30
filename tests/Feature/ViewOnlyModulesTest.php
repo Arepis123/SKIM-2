@@ -86,7 +86,7 @@ class ViewOnlyModulesTest extends TestCase
         $this->get(route('labour.workers'))->assertOk()->assertDontSee('Apply for leave');
         $this->get(route('labour.workers.show', $worker))->assertOk()->assertDontSee('Apply for leave')->assertDontSee('Edit worker');
         $this->get(route('labour.leave'))->assertOk()->assertDontSee('New application');
-        $this->get(route('labour.change-status'))->assertOk()->assertDontSee('Select Workers');
+        $this->get(route('labour.change-status'))->assertOk()->assertSee('Status history')->assertDontSee('New Change')->assertDontSee('Select from list');
         $this->get(route('labour.leave.create'))->assertForbidden();
         $this->get(route('labour.workers.edit', $worker))->assertForbidden();
         $this->get(route('labour.workers.upload-documents', $worker))->assertForbidden();
@@ -112,7 +112,8 @@ class ViewOnlyModulesTest extends TestCase
         // Changing is not, even when called directly
         Livewire::actingAs($user)->test(WorkerDetails::class, ['worker' => $worker])->call('confirmDelete', 1)->assertForbidden();
         Livewire::actingAs($user)->test(LeaveApplications::class)->call('act', 1, 'cancel')->assertForbidden();
-        Livewire::actingAs($user)->test(ChangeStatus::class)->set('mode', 'select')->assertForbidden();
+        Livewire::actingAs($user)->test(ChangeStatus::class)->set('tab', 'change')->assertForbidden();
+        Livewire::actingAs($user)->test(ChangeStatus::class)->set('mode', 'import')->assertForbidden();
         Livewire::actingAs($user)->test(ChangeStatus::class)->call('applyChanges')->assertForbidden();
     }
 
@@ -133,11 +134,11 @@ class ViewOnlyModulesTest extends TestCase
         $worker = $this->worker($this->contractor());
 
         Livewire::actingAs($this->staff(['labour']))->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
-            ->assertSet('mode', 'history')->assertSet('selected', [])->assertDontSee('Import File')
+            ->assertSet('tab', 'history')->assertSet('selected', [])->assertSee('Status history')->assertDontSee('Import a file')
             ->set('historySearch', 'Ram')->assertOk()->call('sortHistory', 'date')->assertOk();
 
         Livewire::actingAs($this->staff())->withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)
-            ->assertSet('mode', 'select')->assertSet('selected', [$worker->id]);
+            ->assertSet('tab', 'change')->assertSet('mode', 'select')->assertSet('selected', [$worker->id]);
     }
 
     public function test_a_named_approver_with_the_module_view_only_decides_its_step_in_notifications(): void

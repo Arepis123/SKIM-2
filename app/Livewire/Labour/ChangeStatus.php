@@ -26,8 +26,9 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Labour > Change Status: change many workers' substatus at once (status follows the substatus). It opens on
- * History, every worker's status changes, whoever made them, newest first, as Contractor > Change Status does.
+ * Labour > Change Status: change many workers' substatus at once (status follows the substatus). It opens on New
+ * Change; its other tab, History, has every worker's status changes, whoever made them, newest first, and is all
+ * view-only users see, as in Contractor > Change Status.
  * Same two steps as Contractor > Change Status: pick the changes (tick workers or import a file),
  * then review every row; only rows without a problem are applied.
  *
@@ -55,7 +56,9 @@ class ChangeStatus extends Component implements ViewOnlyInModule
         'reportFile' => 'police report', 'reportNo' => 'report no.', 'reportDate' => 'report date', 'reportStation' => 'police station',
     ];
 
-    private const MODES = ['history', 'select', 'import'];
+    private const TABS = ['change', 'history'];
+
+    private const MODES = ['select', 'import'];
 
     /** History's sortable columns => what each sorts by. */
     private const HISTORY_SORTS = [
@@ -68,11 +71,15 @@ class ChangeStatus extends Component implements ViewOnlyInModule
         'changed_by' => 'worker_status_changes.changed_by',
     ];
 
-    /** The tab: history, select or import. */
-    #[Url(except: 'history')]
-    public string $mode = 'history';
+    /** The tab: "New Change" or "History". */
+    #[Url(except: 'change')]
+    public string $tab = 'change';
 
-    /** "Select Workers" */
+    /** New Change, how the workers are chosen: "Select from list" or "Import a file". */
+    #[Url(except: 'select')]
+    public string $mode = 'select';
+
+    /** "Select from list" */
     public string $search = '';
 
     public string $statusFilter = '';
@@ -90,7 +97,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public string $reason = '';
 
-    /** "Import File" */
+    /** "Import a file" */
     public $file;
 
     /** Ticked when the change to Runaway comes from a police report: the report is then needed. */
@@ -140,15 +147,19 @@ class ChangeStatus extends Component implements ViewOnlyInModule
     /** "Change status" from All labours arrives with ?worker=ID ticked. */
     public function mount(): void
     {
+        $this->tab = in_array($this->tab, self::TABS, true) ? $this->tab : 'change';
+        $this->mode = in_array($this->mode, self::MODES, true) ? $this->mode : 'select';
+
         // View only: History alone
-        if (! in_array($this->mode, self::MODES, true) || ! auth()->user()->canEdit($this->viewOnlyModule())) {
-            $this->mode = 'history';
+        if (! auth()->user()->canEdit($this->viewOnlyModule())) {
+            $this->tab = 'history';
 
             return;
         }
 
         if ($id = (int) request()->query('worker')) {
             if ($worker = Worker::find($id)) {
+                $this->tab = 'change';
                 $this->mode = 'select';
                 $this->selected = [$worker->id];
                 $this->search = $worker->passport_no;

@@ -1,9 +1,9 @@
 {{-- Change Status: CLAB's police report for workers it can't trace. Kept once, and linked in the documents of each
-     worker set to Runaway. $hint says when it is needed. --}}
+     worker set to Runaway. --}}
 <div class="flex flex-col gap-4">
     <div>
         <flux:heading>Police report</flux:heading>
-        <flux:text class="card-header-text">{{ $hint }}</flux:text>
+        <flux:text class="card-header-text">Added to the documents of each worker set to Runaway.</flux:text>
     </div>
 
     <flux:file-upload wire:model="reportFile" accept=".pdf,.jpg,.jpeg,.png">

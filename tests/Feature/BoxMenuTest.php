@@ -8,6 +8,7 @@ use App\Models\Contractor;
 use App\Models\HomeBox;
 use App\Models\LeaveApplication;
 use App\Models\LocalTransfer;
+use App\Models\PaymentAdvice;
 use App\Models\User;
 use App\Models\Worker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -245,6 +246,28 @@ class BoxMenuTest extends TestCase
             ->assertSee('href="'.e(route('notifications', ['tab' => 'approvals'])).'"', false);
         ApprovalRequest::query()->update(['status' => 'approved']);
         $this->actingAs($ceo)->get('/home')->assertDontSee('to approve');
+    }
+
+    public function test_the_summary_has_applications_returned_to_the_user_and_the_finance_figures(): void
+    {
+        $ceo = $this->user(User::ROLE_SUPER_ADMIN);
+        $this->nameApprover('leave', $ceo);
+        $staff = $this->user();
+        $contractor = $this->contractor();
+        $leave = LeaveApplication::create([
+            'reference_no' => 'LV-2612-00001', 'worker_id' => $this->worker($contractor)->id, 'contractor_id' => $contractor->id, 'reason' => 'Wedding', 'destination' => 'Dhaka',
+            'leave_from' => today()->addDays(5), 'return_by' => today()->addDays(30), 'status' => 'pending', 'applied_by' => 'Aida', 'applied_at' => now(),
+        ]);
+        ApprovalRequest::send($leave, $staff)->returnForCorrection($ceo, 'No ticket attached.');
+        PaymentAdvice::factory()->create();
+
+        $this->actingAs($staff)->get('/home')->assertOk()
+            ->assertSee('2 things need attention')
+            ->assertSeeInOrder(['Leave application LV-2612-00001 returned to you', '1 payment advice awaiting payment'])
+            ->assertSee('href="'.e(route('labour.leave', ['view' => $leave->id])).'"', false);
+
+        $staff->update(['modules' => ['finance']]);
+        $this->actingAs($staff->fresh())->get('/home')->assertSee('1 thing needs attention')->assertDontSee('All clear');
     }
 
     public function test_the_ceo_is_asked_to_approve_their_own_requests_too(): void

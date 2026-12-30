@@ -23,9 +23,9 @@ use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Contractor > Change Status: change the status of many contractors at once. It opens on History, every
- * contractor's status changes, whoever made them, newest first.
- * Step 1 picks the changes (tick contractors, or import a CSV/Excel file).
+ * Contractor > Change Status: change the status of many contractors at once. It opens on New Change; its other tab,
+ * History, has every contractor's status changes, whoever made them, newest first, and is all view-only users see.
+ * Step 1 picks the changes, one of two ways (tick contractors, or import a CSV/Excel file).
  * Step 2 reviews every row, and only rows without a problem are applied.
  */
 #[Layout('layouts.app')]
@@ -36,7 +36,9 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public const MAX_ROWS = 500;
 
-    private const MODES = ['history', 'select', 'import'];
+    private const TABS = ['change', 'history'];
+
+    private const MODES = ['select', 'import'];
 
     /** History's sortable columns => what each sorts by. */
     private const HISTORY_SORTS = [
@@ -49,11 +51,15 @@ class ChangeStatus extends Component implements ViewOnlyInModule
         'changed_by' => 'contractor_status_changes.changed_by',
     ];
 
-    /** The tab: history, select or import. */
-    #[Url(except: 'history')]
-    public string $mode = 'history';
+    /** The tab: "New Change" or "History". */
+    #[Url(except: 'change')]
+    public string $tab = 'change';
 
-    /** "Select Contractors" */
+    /** New Change, how the contractors are chosen: "Select from list" or "Import a file". */
+    #[Url(except: 'select')]
+    public string $mode = 'select';
+
+    /** "Select from list" */
     public string $search = '';
 
     public string $statusFilter = '';
@@ -65,7 +71,7 @@ class ChangeStatus extends Component implements ViewOnlyInModule
 
     public string $reason = '';
 
-    /** "Import File" */
+    /** "Import a file" */
     public $file;
 
     /**
@@ -105,14 +111,18 @@ class ChangeStatus extends Component implements ViewOnlyInModule
     /** "Change status" on Contractor details > Status arrives with ?contractor=ID ticked. */
     public function mount(): void
     {
+        $this->tab = in_array($this->tab, self::TABS, true) ? $this->tab : 'change';
+        $this->mode = in_array($this->mode, self::MODES, true) ? $this->mode : 'select';
+
         // View only: History alone
-        if (! in_array($this->mode, self::MODES, true) || ! auth()->user()->canEdit($this->viewOnlyModule())) {
-            $this->mode = 'history';
+        if (! auth()->user()->canEdit($this->viewOnlyModule())) {
+            $this->tab = 'history';
 
             return;
         }
 
         if (($id = (int) request()->query('contractor')) && ($contractor = Contractor::find($id))) {
+            $this->tab = 'change';
             $this->mode = 'select';
             $this->selected = [$contractor->id];
             $this->search = $contractor->clab_id;

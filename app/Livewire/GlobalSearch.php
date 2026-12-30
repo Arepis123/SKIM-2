@@ -12,6 +12,7 @@ use App\Models\RecentView;
 use App\Models\SpecialPassApplication;
 use App\Models\Worker;
 use App\Models\WorkerPastPassport;
+use App\Support\Menu;
 use Livewire\Component;
 
 /**
@@ -221,7 +222,6 @@ class GlobalSearch extends Component
     private function recent(): ?array
     {
         $items = RecentView::latestFor(auth()->user())
-            ->filter(fn ($record) => $this->opens($record instanceof Worker ? 'labour' : 'contractor'))
             ->map(fn ($record) => $record instanceof Worker ? $this->workerItem($record) : $this->contractorItem($record))
             ->map(fn ($item) => ['key' => 'recent-'.$item['key']] + $item)
             ->values()
@@ -310,14 +310,7 @@ class GlobalSearch extends Component
 
     private function actions(string $q): array
     {
-        return $this->matching(array_filter([
-            $this->edits('labour') ? ['key' => 'new-leave', 'icon' => 'calendar', 'title' => 'New leave application', 'words' => 'apply leave cuti', 'url' => route('labour.leave.create')] : null,
-            $this->edits('local-transfer') ? ['key' => 'new-transfer', 'icon' => 'handshake', 'title' => 'New local transfer', 'words' => 'move workers pindah', 'url' => route('local-transfers.create')] : null,
-            $this->edits('vdr') ? ['key' => 'new-workorder', 'icon' => 'id-card-lanyard', 'title' => 'New VDR workorder', 'words' => 'new workers quota visa', 'url' => route('vdr.workorders.create')] : null,
-            $this->edits('renewal') ? ['key' => 'new-payment-request', 'icon' => 'banknote', 'title' => 'New payment request', 'words' => 'renewal fomema lanjutan green card kad hijau bayaran', 'url' => route('payment-requests.create')] : null,
-            $this->edits('finance') ? ['key' => 'new-payment-advice', 'icon' => 'send', 'title' => 'New payment advice', 'words' => 'finance quotation fees to pay bayaran', 'url' => route('finance.advices.create')] : null,
-            $this->edits('finance') ? ['key' => 'new-receipt', 'icon' => 'receipt-text', 'title' => 'New receipt', 'words' => 'finance payment official resit bayaran', 'url' => route('finance.receipts.create')] : null,
-        ]), $q);
+        return $this->matching(array_map(fn (array $action): array => ['title' => "New {$action['label']}"] + $action, Menu::actions(auth()->user())), $q);
     }
 
     private function menus(string $q): array

@@ -308,16 +308,23 @@ html[data-text-size="large"] { font-size: 112.5%; } /* 18px base */
 .sidebar-heading > div:first-child { font-size: 0.6875rem; text-transform: uppercase; letter-spacing: 0.06em; padding-top: 1rem; }
 .sidebar-heading:first-child > div:first-child { padding-top: 0.25rem; }
 
-/* Home page (staff) */
-.home-page { max-width: 64rem; }
-.home-section { padding-top: 2rem; }
-.home-section > * + * { margin-top: 1rem; }
-.module-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
-.module-link { display: block; border-radius: 0.75rem; }
-.module-card { display: flex; align-items: flex-start; gap: 0.875rem; height: 100%; transition: border-color 0.15s, background-color 0.15s; }
-.module-link:hover .module-card { border-color: color-mix(in oklab, var(--color-accent) 45%, transparent); }
-.module-icon { width: 1.25rem; height: 1.25rem; flex: none; margin-top: 0.125rem; color: var(--color-accent-content); }
-.module-card > div > * + * { margin-top: 0.125rem; }
+/* Home with the sidebar: the user's work on the left, their modules' figures and recent records on the right (under it on narrow screens) */
+.home-page { max-width: 72rem; }
+.home-columns { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.5rem; }
+.home-column { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+@media (width >= 1024px) {
+    .home-columns:has(> .home-column + .home-column) { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) 21rem; }
+}
+.home-list { margin-top: 0.75rem; }
+.due-row.home-item, .due-row.home-figure { justify-content: flex-start; }
+.home-item .due-row-text, .home-figure .due-row-text { flex: 1; }
+.home-item-end { display: flex; align-items: center; justify-content: flex-end; flex: none; gap: 0.75rem; }
+.home-item-end > [data-flux-text] { min-width: 3.25rem; text-align: end; }
+/* Phones: how long it has waited goes under what is to be done */
+@media (width < 640px) { .home-item-end { flex-direction: column; align-items: flex-end; gap: 0.125rem; } }
+.due-row.home-figure { align-items: flex-start; }
+.home-figure .summary-chip-dot { margin-top: 0.375rem; }
+.home-more { margin-top: 0.75rem; }
 
 /* Box menu (Settings > Menu: Boxes): Home shows a large box per module instead of the sidebar */
 .menu-page { max-width: 72rem; margin-inline: auto; padding-top: 0.5rem; }

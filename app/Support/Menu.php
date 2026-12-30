@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\HomeBox;
 use App\Models\User;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 
 /**
@@ -86,6 +87,33 @@ class Menu
             ],
         ],
     ];
+
+    /**
+     * What staff start from anywhere: the New menu on the sidebar's Home, and the search's actions ("New" and the label).
+     * "module": who may change it (not view only there); "words": what else the search finds it by.
+     */
+    private const ACTIONS = [
+        ['key' => 'new-leave', 'label' => 'leave application', 'icon' => 'calendar', 'words' => 'apply leave cuti', 'module' => 'labour', 'route' => 'labour.leave.create'],
+        ['key' => 'new-transfer', 'label' => 'local transfer', 'icon' => 'handshake', 'words' => 'move workers pindah', 'module' => 'local-transfer', 'route' => 'local-transfers.create'],
+        ['key' => 'new-workorder', 'label' => 'VDR workorder', 'icon' => 'id-card-lanyard', 'words' => 'new workers quota visa', 'module' => 'vdr', 'route' => 'vdr.workorders.create'],
+        ['key' => 'new-plks-renewal', 'label' => 'PLKS renewal', 'icon' => 'repeat-2', 'words' => 'renew work permit pembaharuan', 'module' => 'renewal', 'route' => 'renewals.create'],
+        ['key' => 'new-outsource-renewal', 'label' => 'outsource renewal', 'icon' => 'users', 'words' => 'renew work permit batch pembaharuan', 'module' => 'renewal', 'route' => 'outsource-renewals.create'],
+        ['key' => 'new-payment-request', 'label' => 'payment request', 'icon' => 'banknote', 'words' => 'renewal fomema lanjutan green card kad hijau bayaran', 'module' => 'renewal', 'route' => 'payment-requests.create'],
+        ['key' => 'new-payment-advice', 'label' => 'payment advice', 'icon' => 'send', 'words' => 'finance quotation fees to pay bayaran', 'module' => 'finance', 'route' => 'finance.advices.create'],
+        ['key' => 'new-receipt', 'label' => 'receipt', 'icon' => 'receipt-text', 'words' => 'finance payment official resit bayaran', 'module' => 'finance', 'route' => 'finance.receipts.create'],
+    ];
+
+    /**
+     * What $user may start, in the modules they may change (ACTIONS).
+     *
+     * @return list<array{key: string, label: string, icon: string, words: string, url: string}>
+     */
+    public static function actions(User $user): array
+    {
+        return collect(self::ACTIONS)->filter(fn (array $action): bool => $user->canEdit($action['module']))
+            ->map(fn (array $action): array => [...Arr::only($action, ['key', 'label', 'icon', 'words']), 'url' => route($action['route'])])
+            ->values()->all();
+    }
 
     /**
      * The sections and items this user may see, with URLs and the current item worked out.

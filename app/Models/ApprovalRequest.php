@@ -7,10 +7,12 @@ use App\Notifications\ApprovalRequested;
 use App\Notifications\StepDecidedForYou;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
 
@@ -67,6 +69,17 @@ class ApprovalRequest extends Model
     /** Its steps, with who may decide each now: its approver, and whoever stands in for them. */
     public const WITH_APPROVERS = ['steps.flowStep.flow', 'steps.flowStep.approver.awayNow.standIn'];
 
+    /** What each kind of application needs loaded for its summary and details. */
+    public const SUBJECT_DETAILS = [
+        LeaveApplication::class => ['worker', 'contractor'],
+        SpecialPassApplication::class => ['contractor', 'passes'],
+        LocalTransfer::class => ['fromContractor', 'toContractor', 'workers'],
+        VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
+        PermitRenewal::class => ['contractor', 'workers'],
+        OutsourceRenewal::class => ['workers.contractor'],
+        PaymentRequest::class => ['renewal', 'contractor', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
+    ];
+
     protected function casts(): array
     {
         return ['requested_at' => 'datetime', 'decided_at' => 'datetime'];
@@ -102,15 +115,7 @@ class ApprovalRequest extends Model
     /** The subject with what its summary and details need. */
     public static function withDetails(): array
     {
-        return ['requester', ...self::WITH_APPROVERS, 'subject' => fn (MorphTo $morph) => $morph->morphWith([
-            LeaveApplication::class => ['worker', 'contractor'],
-            SpecialPassApplication::class => ['contractor', 'passes'],
-            LocalTransfer::class => ['fromContractor', 'toContractor', 'workers'],
-            VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
-            PermitRenewal::class => ['contractor', 'workers'],
-            OutsourceRenewal::class => ['workers.contractor'],
-            PaymentRequest::class => ['renewal', 'contractor', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
-        ])];
+        return ['requester', ...self::WITH_APPROVERS, 'subject' => fn (MorphTo $morph) => $morph->morphWith(self::SUBJECT_DETAILS)];
     }
 
     /** Open requests waiting at a step (reached, not decided). */
@@ -180,6 +185,38 @@ class ApprovalRequest extends Model
                 ->where(fn (Builder $step) => $step->whereNotNull('reached_at')->whereHas('flowStep', fn (Builder $setup) => $setup->where('approver_id', $user->id)))
                 ->orWhere('decided_by_id', $user->id)
                 ->orWhere('on_behalf_of_id', $user->id)))));
+    }
+
+    /** Open requests by when they reached the step they wait at, longest waiting first. */
+    public function scopeLongestWaiting(Builder $query): Builder
+    {
+        return $query->orderBy(ApprovalRequestStep::select('reached_at')->whereColumn('approval_request_id', 'approval_requests.id')
+            ->whereNotNull('reached_at')->whereNull('outcome')->orderBy('sort')->limit(1))->orderBy('approval_requests.id');
+    }
+
+    /**
+     * Returned for correction to $user, who sent them: still drafts to put right and send again, in the modules they may
+     * change, longest ago first.
+     *
+     * @return Collection<int, self>
+     */
+    public static function returnedTo(User $user): Collection
+    {
+        $types = array_keys(array_filter(self::TYPES, fn (array $type) => $user->canEdit($type['module'])));
+
+        return static::query()->where('requested_by', $user->id)->where('status', 'returned')->whereIn('subject_type', $types)
+            ->whereNotExists(fn (QueryBuilder $later) => $later->from('approval_requests as later')
+                ->whereColumn('later.subject_type', 'approval_requests.subject_type')->whereColumn('later.subject_id', 'approval_requests.subject_id')
+                ->whereColumn('later.round', '>', 'approval_requests.round'))
+            ->with(self::withDetails())->orderBy('decided_at')->orderBy('id')->get()
+            // Not one cancelled since
+            ->filter(fn (self $request) => (bool) $request->subject?->isDraft())->values();
+    }
+
+    /** Not a request: what one for $subject (a TYPES kind) would call it, for one not sent for approval yet. */
+    public static function about(Model $subject): self
+    {
+        return (new self(['subject_type' => $subject->getMorphClass(), 'subject_id' => $subject->getKey()]))->setRelation('subject', $subject);
     }
 
     /** Who asked, by their name then; their present name only for a request kept before names were stored. */

@@ -186,10 +186,28 @@ class LabourTest extends TestCase
         $this->actingAs($this->staff())->get(route('labour.change-status', ['worker' => $worker->id]))
             ->assertOk()->assertSee('1 selected.');
 
-        Livewire::withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)->assertSet('mode', 'select');
+        Livewire::withQueryParams(['worker' => $worker->id])->test(ChangeStatus::class)->assertSet('tab', 'change')->assertSet('mode', 'select');
     }
 
-    public function test_change_status_opens_on_the_history_of_every_workers_changes_newest_first(): void
+    public function test_change_status_opens_on_new_change_with_two_ways_to_choose_the_workers(): void
+    {
+        $budi = $this->worker($this->contractor(), 'Budi Santoso');
+
+        // The ticks and the form are kept while looking at the other way
+        Livewire::actingAs($this->staff())->test(ChangeStatus::class)
+            ->assertSet('tab', 'change')->assertSet('mode', 'select')
+            ->assertSee('Same substatus and reason for every worker you tick.')->assertDontSee('Download template')
+            ->call('toggle', $budi->id)->set('reason', 'Absconded from site.')
+            ->set('mode', 'import')
+            ->assertSee('Each row of the file has its own substatus and reason.')->assertSee('Download template')->assertDontSee('Tick the workers to change.')
+            ->set('mode', 'select')
+            ->assertSee('1 selected.')->assertSet('reason', 'Absconded from site.');
+
+        Livewire::withQueryParams(['mode' => 'import'])->test(ChangeStatus::class)->assertSet('tab', 'change')->assertSee('Download template');
+        Livewire::withQueryParams(['tab' => 'nonsense', 'mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('tab', 'change')->assertSet('mode', 'select');
+    }
+
+    public function test_change_status_history_lists_every_workers_changes_newest_first(): void
     {
         $c = $this->contractor();
         $budi = $this->worker($c, 'Budi Santoso', ['passport_no' => 'B1000001']);
@@ -200,8 +218,8 @@ class LabourTest extends TestCase
         $agus->changeSubstatus('Cancel Permit', 'Police report lodged.', 'Aida');
 
         // The time today, the day this year, the full date before; the full date and time on hover
-        $history = Livewire::actingAs($this->staff())->test(ChangeStatus::class)
-            ->assertSet('mode', 'history')
+        $history = Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'history'])->test(ChangeStatus::class)
+            ->assertSet('tab', 'history')
             ->assertSeeInOrder(['Status history', '3:05 pm', 'A1000002', 'Agus Wijaya', 'Cancel Permit', 'Police report lodged.', '01 Dec', 'Budi Santoso', 'Found and back at work.', '20 Nov 2025', 'Absconded from site.'])
             ->assertSee('title="01 Dec 2026, 11:30 am"', false)
             ->assertSee(route('labour.workers.show', $agus), false);
@@ -219,8 +237,6 @@ class LabourTest extends TestCase
             ->call('sortHistory', 'to')->assertSeeInOrder(['Police report lodged.', 'Found and back at work.', 'Absconded from site.'])
             ->call('sortHistory', 'date')->assertSeeInOrder(['Absconded from site.', 'Found and back at work.', 'Police report lodged.'])
             ->call('sortHistory', 'nonsense')->assertSet('historySortBy', 'date');
-
-        Livewire::withQueryParams(['mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('mode', 'history');
     }
 
     public function test_leave_application_checks_the_worker_and_dates(): void

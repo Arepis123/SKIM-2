@@ -924,7 +924,7 @@ class ContractorListTest extends TestCase
         $c = $this->contractor(['name' => 'Charlie Bina', 'status' => 'suspended']);
 
         $this->actingAs($user)->get(route('contractors.change-status'))->assertOk()
-            ->assertSee('Change Status')->assertSee('Select Contractors')->assertSee('Import File');
+            ->assertSeeInOrder(['New Change', 'History', 'Select from list', 'Import a file']);
 
         Livewire::actingAs($user)->test(ChangeStatus::class)
             ->call('reviewSelection')
@@ -945,7 +945,25 @@ class ContractorListTest extends TestCase
         $this->assertSame(0, $c->statusChanges()->count());
     }
 
-    public function test_change_status_opens_on_the_history_of_every_contractors_changes_newest_first(): void
+    public function test_change_status_opens_on_new_change_with_two_ways_to_choose_the_contractors(): void
+    {
+        $alpha = $this->contractor(['name' => 'Alpha Bina', 'status' => 'active']);
+
+        // The ticks and the form are kept while looking at the other way
+        Livewire::actingAs(User::factory()->create())->test(ChangeStatus::class)
+            ->assertSet('tab', 'change')->assertSet('mode', 'select')
+            ->assertSee('Same status and reason for every contractor you tick.')->assertDontSee('Download template')
+            ->call('toggle', $alpha->id)->set('reason', 'Unpaid levy.')
+            ->set('mode', 'import')
+            ->assertSee('Each row of the file has its own status and reason.')->assertSee('Download template')->assertDontSee('Tick the contractors to change.')
+            ->set('mode', 'select')
+            ->assertSee('1 selected.')->assertSet('reason', 'Unpaid levy.');
+
+        Livewire::withQueryParams(['mode' => 'import'])->test(ChangeStatus::class)->assertSet('tab', 'change')->assertSee('Download template');
+        Livewire::withQueryParams(['tab' => 'nonsense', 'mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('tab', 'change')->assertSet('mode', 'select');
+    }
+
+    public function test_change_status_history_lists_every_contractors_changes_newest_first(): void
     {
         $alpha = $this->contractor(['name' => 'Alpha Bina', 'status' => 'active']);
         $bravo = $this->contractor(['name' => 'Bravo Bina', 'status' => 'active']);
@@ -955,8 +973,8 @@ class ContractorListTest extends TestCase
         $bravo->changeStatus('expired', 'Closed down.', 'Aida');
 
         // The time today, the day this year, the full date before; the full date and time on hover
-        $history = Livewire::actingAs(User::factory()->create())->test(ChangeStatus::class)
-            ->assertSet('mode', 'history')
+        $history = Livewire::actingAs(User::factory()->create())->withQueryParams(['tab' => 'history'])->test(ChangeStatus::class)
+            ->assertSet('tab', 'history')
             ->assertSeeInOrder(['Status history', '3:05 pm', 'Bravo Bina', 'Closed down.', '01 Dec', 'Alpha Bina', 'Levy paid.', '20 Nov 2025', 'Alpha Bina', 'Unpaid levy.'])
             ->assertSee('title="01 Dec 2026, 11:30 am"', false)
             ->assertSee(route('contractors.show', ['contractor' => $bravo, 'tab' => 'status']), false);
@@ -973,8 +991,6 @@ class ContractorListTest extends TestCase
             ->set('historyStatus', 'suspended')->assertSee('Unpaid levy.')->assertDontSee('Levy paid.')
             ->call('clearHistoryFilters')->assertSee('Closed down.')
             ->set('historySearch', 'Bravo')->assertSee('Closed down.')->assertDontSee('Unpaid levy.');
-
-        Livewire::withQueryParams(['mode' => 'nonsense'])->test(ChangeStatus::class)->assertSet('mode', 'history');
     }
 
     public function test_bulk_change_status_from_a_csv_checks_every_row(): void
@@ -1016,6 +1032,7 @@ class ContractorListTest extends TestCase
 
         $xlsx = $this->xlsx([['CLAB ID', 'Company Name', 'Status', 'Reason'], ['CLAB000001', 'Alpha Bina', 'Expired', 'Closed down']]);
         Livewire::actingAs(User::factory()->create())->test(ChangeStatus::class)
+            ->set('mode', 'import')
             ->set('file', UploadedFile::fake()->createWithContent('changes.xlsx', $xlsx))
             ->call('reviewImport')
             ->assertHasNoErrors()
@@ -1023,6 +1040,7 @@ class ContractorListTest extends TestCase
             ->assertSet('rows.0.reason', 'Closed down');
 
         Livewire::actingAs(User::factory()->create())->test(ChangeStatus::class)
+            ->set('mode', 'import')
             ->set('file', UploadedFile::fake()->createWithContent('changes.csv', "CLAB ID,Status\nCLAB000001,Expired\n"))
             ->call('reviewImport')
             ->assertHasErrors('file')
