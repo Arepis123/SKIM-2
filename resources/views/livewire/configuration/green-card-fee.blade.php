@@ -11,7 +11,7 @@
         <form wire:submit="save" class="modal-form">
             <div class="form-grid">
                 <flux:input wire:model="fee" label="Green card, a worker (RM)" type="number" min="0" step="0.01"
-                    description:trailing="Paid to CIDB on the proforma invoice, for each worker on the request." />
+                    description:trailing="What staff paid CIDB and claim back, for each worker on the request." />
             </div>
 
             <div class="modal-actions">

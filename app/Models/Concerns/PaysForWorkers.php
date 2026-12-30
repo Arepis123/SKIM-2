@@ -13,10 +13,10 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A renewal (PLKS or outsource) whose workers CLAB pays for on the way: Lanjutan, then the green card, once processed with
- * CIDB (IsPaidForInRenewal). The payment requests are asked for, approved and marked paid in Renewal > Payment Requests;
- * this is what happens to the workers here. The model has NEXT_ACTIONS, workersAt(), forWhom() and syncStage(), and
- * AFTER_LANJUTAN, what its workers wait for once Lanjutan is paid.
+ * A renewal (PLKS or outsource) whose workers CLAB pays for on the way: Lanjutan, which they wait for, then the green card,
+ * which staff pay CIDB for and claim back (IsPaidForInRenewal). The payment requests are asked for, approved and marked
+ * paid in Renewal > Payment Requests; this is what happens to the workers here. The model has NEXT_ACTIONS, workersAt(),
+ * forWhom() and syncStage(), and AFTER_LANJUTAN, what its workers wait for once Lanjutan is paid.
  */
 trait PaysForWorkers
 {
@@ -47,14 +47,17 @@ trait PaysForWorkers
         return $this->workers->filter(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->nextStep() === $step)->values();
     }
 
-    /** The payment to ask for next, a PaymentRequest::PURPOSES key: Lanjutan or a green card some of its workers wait for, or null. */
+    /** The payment to ask for next, a PaymentRequest::PURPOSES key: Lanjutan some of its workers wait for, or a green card to claim back; or null. */
     public function nextPayment(): ?string
     {
-        return collect(['submitted' => 'lanjutan', 'gc_processed' => 'green_card'])
-            ->first(fn (string $purpose, string $step) => $this->workersAtStep($step)->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->isReadyFor($step)));
+        return match (true) {
+            $this->workersAtStep('submitted')->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->isReadyFor('submitted')) => 'lanjutan',
+            $this->workers->contains(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->hasGreenCardToClaim()) => 'green_card',
+            default => null,
+        };
     }
 
-    /** A new payment request for $purpose (PaymentRequest::PURPOSES), with this renewal chosen. */
+    /** A new payment request for $purpose (PaymentRequest::PURPOSES), with this renewal chosen, or its green cards ticked. */
     public function paymentPage(string $purpose): string
     {
         return route('payment-requests.create', ['type' => $this instanceof PermitRenewal ? 'plks' : 'outsource', 'for' => $purpose, 'renewal' => $this->id]);
@@ -73,8 +76,8 @@ trait PaysForWorkers
     }
 
     /**
-     * The green card renewal of the workers in $ids was processed with CIDB, on $proformaInvoice if known: CLAB pays it on a
-     * payment request, unless the employer does ($byEmployer), and only then is the TP to come.
+     * The green card renewal of the workers in $ids was processed with CIDB, on $proformaInvoice if keyed in, and paid: by
+     * staff, who claim it back (PaymentRequest::claimGreenCards()), or by the employer ($byEmployer). The TP comes next.
      *
      * @param  list<int|string>  $ids  renewal worker IDs
      */
@@ -89,17 +92,5 @@ trait PaysForWorkers
             $this->syncStage($by, $on, 'Processed GC/TP'.$this->forWhom($workers)
                 .($proformaInvoice ? ", proforma invoice {$proformaInvoice}" : '').($byEmployer ? '. Paid by the employer.' : '.'));
         });
-    }
-
-    /** Finance paid a green card request (PaymentRequest::markPaid): the TP of its workers here can come. */
-    public function greenCardPaid(PaymentRequest $request, User $by, CarbonInterface $on): void
-    {
-        $workers = $this->workers()->whereIn('id', $request->renewalWorkerIds())->where('stage', 'gc_processed')->get();
-
-        if ($workers->isNotEmpty()) {
-            $workers->each->update(['gc_paid_at' => $on]);
-            $this->load('workers');
-            $this->syncStage($by, $on, "Green card paid ({$request->reference_no})".$this->forWhom($workers).'. Waiting for the TP CIDB.');
-        }
     }
 }

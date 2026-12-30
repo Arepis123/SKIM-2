@@ -26,9 +26,6 @@
             <flux:table.column>Date of birth</flux:table.column>
             <flux:table.column>FOMEMA</flux:table.column>
         @endif
-        @if ($purpose === 'green_card')
-            <flux:table.column>Proforma invoice</flux:table.column>
-        @endif
         @if ($varies)
             <flux:table.column>Amount (RM)</flux:table.column>
         @endif
@@ -60,9 +57,6 @@
                             <flux:text size="sm">{{ $detail }}</flux:text>
                         @endif
                     </flux:table.cell>
-                @endif
-                @if ($purpose === 'green_card')
-                    <flux:table.cell>{{ $worker->proforma_invoice ?? '—' }}</flux:table.cell>
                 @endif
                 @if ($varies)
                     <flux:table.cell class="appeal-amount-cell">

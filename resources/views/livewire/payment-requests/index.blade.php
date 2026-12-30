@@ -58,7 +58,7 @@
 
     <div class="filter-area">
         <div class="list-filters">
-            <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search reference, worker, passport, workorder, receipt or proforma no...." clearable class="list-search" />
+            <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search reference, worker, passport, workorder, e-CLAB ref. or proforma no...." clearable class="list-search" />
 
             <flux:select wire:model.live="kind" variant="listbox" placeholder="PLKS and outsource" class="list-status" clearable>
                 @foreach (\App\Models\PaymentRequest::KINDS as $key => $label)
@@ -124,7 +124,7 @@
                             {{ $request->purposeLabel() }}
                             <flux:text size="sm">{{ $request->kindLabel() }}</flux:text>
                         </flux:table.cell>
-                        <flux:table.cell class="cell-name">{{ $request->contractorName() ?? 'More than one' }}</flux:table.cell>
+                        <flux:table.cell class="cell-name">{{ $request->contractorName() ?? $request->contractorsLabel() ?? 'More than one' }}</flux:table.cell>
                         <flux:table.cell>
                             @include('livewire.payment-requests.partials.renewal-links', ['renewals' => $request->renewals()])
                         </flux:table.cell>

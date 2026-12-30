@@ -533,6 +533,15 @@ class Index extends Component
         return Storage::download($leave->attachment_path, $leave->attachment_name);
     }
 
+    /** A receipt uploaded to a green card claim, for whoever sees the request. */
+    public function downloadReceipt(int $requestId, int $fileId)
+    {
+        $request = ApprovalRequest::findOrFail($requestId);
+        abort_unless($request->isVisibleTo(auth()->user()) && $request->subject_type === 'payment_request', 403);
+
+        return $request->subject->files()->findOrFail($fileId)->download();
+    }
+
     private function closeRequest(string $message): void
     {
         Flux::modal('approval-request')->close();

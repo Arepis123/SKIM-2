@@ -28,9 +28,10 @@ use LogicException;
 /**
  * PLKS renewal sample data, all made up, for the sample Normal workers as they stand: the seeder changes no worker.
  * Every renewal goes through the app's own steps (Processed, each step of its approval setup by its approver in
- * Notifications, JIM with the Lanjutan payment, the green card with its payment, the CIDB temporary pass, then the upload
- * to e-CLAB, or telling the contractor and the handover) with the clock set back to when each happened, so the approval history, tracking log and notices are as the app
- * writes them. One from e-CLAB has only the payment's ref. no., as e-CLAB's API sends.
+ * Notifications, JIM with the Lanjutan payment, the green card, the CIDB temporary pass, then the upload to e-CLAB, or
+ * telling the contractor and the handover) with the clock set back to when each happened, so the approval history,
+ * tracking log and notices are as the app writes them. One from e-CLAB has only the payment's ref. no., as e-CLAB's API
+ * sends. The green cards staff paid CIDB for are claimed back a week's applications at a time.
  *
  * History: a worker whose permit ends within the next year had it renewed a year before, each renewal for a few workers
  * of one contractor whose permits ended about the same time. About ECLAB_SHARE percent came from e-CLAB through its API
@@ -82,7 +83,7 @@ class RenewalSeeder extends Seeder
         'Payment not made: the contractor will apply again once it is paid.',
     ];
 
-    /** Percent of the green cards the employer pays CIDB for, with no payment request (legacy: about 4%). */
+    /** Percent of the green cards the employer pays CIDB for, with nothing to claim back (legacy: about 4%). */
     private const GC_BY_EMPLOYER_SHARE = 4;
 
     private const NOT_RENEWED = [
@@ -209,6 +210,7 @@ class RenewalSeeder extends Seeder
             $this->replayAll($this->historyPlans($workers));
             // After the history, so they leave out its workers still in a renewal
             $this->replayAll($this->pipelinePlans($workers));
+            $this->claimGreenCards();
         } finally {
             Carbon::setTestNow();
         }
@@ -340,7 +342,7 @@ class RenewalSeeder extends Seeder
 
         // The latest of those back from JIM by now: one with the green card to process (with a worker not renewed, if one
         // can be); from e-CLAB, one to upload; from the counter, one with the contractor still to be told, one waiting for
-        // them to collect the passports, one sent back by courier, and one whose green card is still to be paid
+        // them to collect the passports, one sent back by courier, and one whose CIDB temporary pass has not come yet
         usort($plans, fn (array $a, array $b) => $b['at'] <=> $a['at']);
         $back = array_keys(array_filter($plans, fn (array $plan) => $plan['at']->lte($this->now->copy()->subDays(45))));
         $set = [];
@@ -706,7 +708,7 @@ class RenewalSeeder extends Seeder
         $times['submitted'] = $t;
 
         // Lanjutan is asked for and paid, then JIM's result comes
-        if ($plan['stop'] === 'submitted' || ! $paidOn = $this->pay($renewal, 'lanjutan', $plan, $this->later($t))) {
+        if ($plan['stop'] === 'submitted' || ! $paidOn = $this->payLanjutan($renewal, $plan, $this->later($t))) {
             return;
         }
         $t = $this->daysAfter($t, 14, 24)->max($this->later($paidOn))->copy();
@@ -724,14 +726,11 @@ class RenewalSeeder extends Seeder
         if ($ids = $this->at($renewal, 'jim_received')) {
             $renewal->processGreenCards($this->officer(), $t, sprintf('PFHQP%s%07d', $t->format('ym'), mt_rand(1, 9999999)), $this->chance(self::GC_BY_EMPLOYER_SHARE), $ids);
         }
-        if ($plan['stop'] === 'gc_processed' || ! $paidOn = $this->pay($renewal, 'green_card', $plan, $this->later($t))) {
+        $t = $this->daysAfter($t, 1, 4);
+        if ($plan['stop'] === 'gc_processed' || ! $this->reach($t, $natural)) {
             return;
         }
-        $t = $this->daysAfter($paidOn, 0, 3);
-        if (! $this->reach($t, $natural)) {
-            return;
-        }
-        if ($ids = $this->at($renewal, 'gc_paid')) {
+        if ($ids = $this->at($renewal, 'gc_processed')) {
             $renewal->recordTp($this->officer(), $t, $ids);
         }
         $times['tp_received'] = $t;
@@ -772,44 +771,75 @@ class RenewalSeeder extends Seeder
     }
 
     /**
-     * Ask for the payment of $purpose from $t on, for the renewal's workers waiting for it, have every step approve it and
-     * mark it paid. Returns when it was paid, or $t if no one waits for it; null when that has not come yet, or the plan
-     * stops at it.
+     * Ask for the Lanjutan payment from $t on, for the renewal's workers waiting for it. Returns when it was paid
+     * (settle()), or $t if no one waits for it; null when that has not come yet, or the plan stops at it.
      *
      * @param  array<string, mixed>  $plan
      */
-    private function pay(PermitRenewal $renewal, string $purpose, array $plan, Carbon $t): ?Carbon
+    private function payLanjutan(PermitRenewal $renewal, array $plan, Carbon $t): ?Carbon
     {
-        $waiting = $renewal->workers()->with('paymentRequests')->get()->filter(fn (PermitRenewalWorker $w) => $w->canBeInPaymentFor($purpose));
+        $waiting = $renewal->workers()->with('paymentRequests')->get()->filter(fn (PermitRenewalWorker $w) => $w->canBeInPaymentFor('lanjutan'));
         if ($waiting->isEmpty()) {
             return $t;
         }
         if (! $this->reach($t, $plan['natural'])) {
             return null;
         }
-        $requests = PermitRenewal::requestPayment($this->officer(), $purpose, $waiting->mapWithKeys(fn (PermitRenewalWorker $w) => [
+        $requests = PermitRenewal::requestPayment($this->officer(), 'lanjutan', $waiting->mapWithKeys(fn (PermitRenewalWorker $w) => [
             $w->id => PaymentRequest::lanjutanAmount($w->nationality, $w->renewal_year, $renewal->isSpecialPass()) ?? PaymentRequest::DEFAULT_AMOUNTS['lanjutan'],
         ])->all());
+        $paidOn = $this->settle($requests, $t, $plan['natural'], $plan['stop'] === 'lanjutan_asked');
+        $renewal->refresh();
+
+        return $paidOn;
+    }
+
+    /**
+     * Staff claim back the green cards they paid CIDB for, the applications of a week together the Friday after, each on
+     * its own proforma invoice. Those of the last days are still to claim.
+     */
+    private function claimGreenCards(): void
+    {
+        $weeks = PermitRenewalWorker::greenCardsToClaim()->orderBy('gc_processed_at')->orderBy('id')->get()
+            ->groupBy(fn (PermitRenewalWorker $w) => $w->gc_processed_at->format('o-W').$w->gc_processed_by);
+
+        foreach ($weeks as $workers) {
+            $t = $this->later($workers->last()->gc_processed_at->copy()->startOfWeek()->addDays(4)->setTime(8, 30));
+            if ($this->reach($t, true)) {
+                $by = collect($this->officers)->firstWhere('name', $workers->first()->gc_processed_by);
+                $this->settle(PaymentRequest::claimGreenCards($by, 'plks', $workers->pluck('proforma_invoice', 'id')->all()), $t, true);
+            }
+        }
+    }
+
+    /**
+     * Every step approves $requests from $t on, then they are marked paid: when they were, or null if that has not come
+     * yet ($natural), or they are to stay at the second step ($stays).
+     *
+     * @param  Collection<int, PaymentRequest>  $requests
+     */
+    private function settle(Collection $requests, Carbon $t, bool $natural, bool $stays = false): ?Carbon
+    {
+        $purpose = $requests->first()->purpose;
 
         foreach ($this->paymentSteps[$purpose] as $n => $step) {
             // Still at the second step: approved by the first only
-            if ($n === 1 && $plan['stop'] === "{$purpose}_asked") {
+            if ($n === 1 && $stays) {
                 return null;
             }
             $t = $this->later($t);
-            if (! $this->reach($t, $plan['natural'])) {
+            if (! $this->reach($t, $natural)) {
                 return null;
             }
             $requests->each(fn (PaymentRequest $request) => $this->decide($request, $step, null, returned: false));
         }
 
         $t = $this->later($t);
-        if (! $this->reach($t, $plan['natural'])) {
+        if (! $this->reach($t, $natural)) {
             return null;
         }
         $payer = StatusLists::members('payment.mark_paid')->first() ?? $this->superAdmin;
         $requests->each(fn (PaymentRequest $request) => $request->markPaid($payer, $t, $purpose === 'lanjutan' ? sprintf('FPX%08d', mt_rand(1, 99999999)) : null));
-        $renewal->refresh();
 
         return $t;
     }

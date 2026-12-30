@@ -4,18 +4,20 @@ namespace App\Livewire\PaymentRequests;
 
 use App\Livewire\Concerns\PicksWorkersByContractor;
 use App\Livewire\Concerns\SearchesContractors;
+use App\Livewire\Concerns\TakesReceiptFiles;
 use App\Models\Contractor;
 use App\Models\OutsourceRenewal;
 use App\Models\OutsourceRenewalWorker;
 use App\Models\PaymentRequest;
 use App\Models\PermitRenewal;
 use App\Models\PermitRenewalWorker;
-use App\Models\Receipt;
 use App\Models\Worker;
 use Closure;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
@@ -33,20 +35,25 @@ use Livewire\WithPagination;
  * the workers ticked. A page, not a modal, as a batch is often 20 workers or more (the user, 23 Dec 2026). Which workers
  * can be ticked follows from the renewal's kind and the purpose (PaymentRequest::KINDS, PURPOSES):
  *
- * - Outsource: those of the renewal chosen, for any purpose.
- * - PLKS, Lanjutan or a green card: those who wait for it in every PLKS renewal, or in the one chosen.
- * - PLKS, FOMEMA: the Normal workers of the contractor chosen, straight from Labour as there is no renewal yet, with what
- *   the contractor paid for them (paidThrough): 10 a page, those ticked staying so on other pages.
+ * - Green card, PLKS or outsource: a claim for what staff paid CIDB, for the workers of several applications at once, a
+ *   card an application (groups()). The proforma invoice no. keyed in is for each one ticked with none of its own, and
+ *   the receipts can be uploaded (the user, 30 Dec 2026).
+ * - Outsource otherwise: those of the renewal chosen.
+ * - PLKS, Lanjutan: those who wait for it in every PLKS renewal, or in the one chosen.
+ * - PLKS, FOMEMA: Normal workers of the contractors added, one or several (the user, 30 Dec 2026), straight from Labour as
+ *   there is no renewal yet: a card a contractor (contractors()), with the ref. no. of what it paid for them in e-CLAB
+ *   (paymentRefs), and its workers 10 a page, those ticked staying so on other pages. A contractor with none ticked is
+ *   left out.
  *
- * In the first two the workers are a card a contractor (PicksWorkersByContractor). The amount is set, one a worker, or
- * each worker's own (PaymentRequest::amountsVary()), filled in by SKIM for a PLKS Lanjutan. The requests SKIM will make,
- * split at RM 50,000, show as the workers are ticked.
+ * Outsource and PLKS Lanjutan workers are a card a contractor (PicksWorkersByContractor). The amount is set, one a worker,
+ * or each worker's own (PaymentRequest::amountsVary()), filled in by SKIM for a PLKS Lanjutan. The requests SKIM will
+ * make, split at RM 50,000, show as the workers are ticked.
  */
 #[Layout('layouts.app')]
 #[Title('New Payment Request')]
 class Create extends Component
 {
-    use PicksWorkersByContractor, SearchesContractors, WithoutUrlPagination, WithPagination;
+    use PicksWorkersByContractor, SearchesContractors, TakesReceiptFiles, WithoutUrlPagination, WithPagination;
 
     /** Normal workers listed on a page of the table (PLKS FOMEMA). */
     private const WORKERS_PER_PAGE = 10;
@@ -54,8 +61,8 @@ class Create extends Component
     /** Renewals the renewal picker offers. */
     private const RENEWAL_OPTIONS = 20;
 
-    /** Where the contractor paid for a PLKS FOMEMA request: with a CLAB receipt, or in e-CLAB. */
-    public const PAID_THROUGH = ['receipt' => 'CLAB receipt', 'eclab' => 'e-CLAB'];
+    /** Applications with green cards to claim back that show at once, those ticked aside. */
+    private const CLAIMS_SHOWN = 30;
 
     /** A PaymentRequest::KINDS key. */
     #[Url(as: 'type')]
@@ -65,7 +72,10 @@ class Create extends Component
     #[Url(as: 'for')]
     public string $purpose = 'fomema';
 
-    /** The renewal whose workers are listed: an outsource one is needed; PLKS, all of them when none is chosen. Null when the picker's x clears it. */
+    /**
+     * The renewal whose workers are listed: an outsource one is needed; PLKS, all of them when none is chosen. For green
+     * cards, the one the page was opened from, ticked to start with. Null when the picker's x clears it.
+     */
     #[Url(as: 'renewal', except: '')]
     public ?string $renewalId = '';
 
@@ -82,29 +92,34 @@ class Create extends Component
     /** @var array<int|string, string|null> each worker's own amount, by the ID they are ticked by */
     public array $workerAmounts = [];
 
+    // ----- Green cards -----
+
+    /** What is typed to find an application, or a worker in one. */
+    public string $search = '';
+
+    /** The proforma invoice of every application ticked with none of its own. */
+    public string $invoiceNo = '';
+
+    /** @var array<string, string|null> an application's own proforma invoice, by its card (groups()): filled in with the one keyed in when it was processed */
+    public array $ownInvoices = [];
+
     // ----- PLKS FOMEMA -----
 
-    /** Null when the picker's x clears it. */
+    /** The contractor just picked, or the one the page is opened with: it gets a card, and the picker is free for the next. */
     #[Url(as: 'contractor', except: '')]
     public ?string $contractorId = '';
 
     public string $contractorSearch = '';
 
-    /** @var list<string> the Labour worker IDs ticked, on every page of the list */
-    public array $workerIds = [];
+    /** @var list<int> the contractors added, the last one first. The Labour worker IDs ticked are in $ticks, by card (contractors()). */
+    #[Locked]
+    public array $contractorIds = [];
 
-    public string $search = '';
+    /** @var array<string, string|null> the ref. no. of what each contractor paid in e-CLAB, by card: every contractor pays there (the user, 30 Dec 2026) */
+    public array $paymentRefs = [];
 
-    /** List the contractor's inactive Normal workers too. */
-    public bool $includeInactive = false;
-
-    /** A PAID_THROUGH key. */
-    public string $paidThrough = 'receipt';
-
-    /** The CLAB receipt the contractor paid with. */
-    public ?string $receiptId = '';
-
-    public string $eclabReceiptNo = '';
+    /** @var array<string, array{search: string, inactive: bool}> each card's list: what is typed to find a worker, and whether inactive ones show too */
+    public array $lists = [];
 
     public function mount(): void
     {
@@ -113,9 +128,10 @@ class Create extends Component
         if ($this->isPlksFomema() || ! $this->renewal) {
             $this->renewalId = '';
         }
-        if (! $this->isPlksFomema() || ! $this->contractor) {
-            $this->contractorId = '';
+        if ($this->isPlksFomema() && Contractor::whereKey((int) $this->contractorId)->exists()) {
+            $this->contractorIds = [(int) $this->contractorId];
         }
+        $this->contractorId = '';
 
         $this->backUrl = match (true) {
             $this->renewal instanceof OutsourceRenewal => route('outsource-renewals.show', ['renewal' => $this->renewal, 'tab' => 'payments']),
@@ -130,15 +146,16 @@ class Create extends Component
     public function updatedKind(): void
     {
         abort_unless(isset(PaymentRequest::KINDS[$this->kind]), 400);
-        $this->reset('renewalId', 'renewalSearch', 'contractorId', 'contractorSearch');
+        $this->reset('renewalId', 'renewalSearch', 'contractorId', 'contractorSearch', 'contractorIds');
         $this->startAfresh();
     }
 
-    /** A renewal chosen stays: it is asked for one purpose after another. A PLKS FOMEMA request has none. */
+    /** A renewal chosen stays while it can be asked for: it is for one purpose after another. A PLKS FOMEMA request has none. */
     public function updatedPurpose(): void
     {
         abort_unless(isset(PaymentRequest::PURPOSES[$this->purpose]), 400);
-        if ($this->isPlksFomema()) {
+        unset($this->renewal);
+        if ($this->isPlksFomema() || ! $this->renewal) {
             $this->reset('renewalId', 'renewalSearch');
         }
         $this->startAfresh();
@@ -150,42 +167,75 @@ class Create extends Component
         $this->startAfresh();
     }
 
+    /** Picked: added with a card of its own, on top. */
     public function updatedContractorId(): void
     {
-        $this->contractorId ??= '';
-        $this->startAfresh();
-    }
+        $id = (int) $this->contractorId;
+        $this->reset('contractorId', 'contractorSearch');
 
-    public function updatedSearch(): void
-    {
-        $this->resetPage();
-    }
-
-    /** Inactive workers out of the list again: unticked too. */
-    public function updatedIncludeInactive(): void
-    {
-        $this->resetPage();
-        if (! $this->includeInactive) {
-            $this->workerIds = $this->selectableIds($this->workerIds);
+        if ($this->isPlksFomema() && ! in_array($id, $this->contractorIds, true) && Contractor::whereKey($id)->exists()) {
+            array_unshift($this->contractorIds, $id);
+            unset($this->contractors);
+            $this->startCard("c{$id}");
         }
     }
 
-    /** The workers' list for what is chosen now, with the amounts to offer and nothing left of the one before. */
+    public function removeContractor(int $id): void
+    {
+        $this->contractorIds = array_values(array_diff($this->contractorIds, [$id]));
+        unset($this->ticks["c{$id}"], $this->paymentRefs["c{$id}"], $this->lists["c{$id}"], $this->contractors);
+        $this->resetValidation();
+    }
+
+    /** A contractor's list, $path being "c12.search" or "c12.inactive": from its first page, and inactive workers out of it again are unticked too. */
+    public function updatedLists(mixed $value, ?string $path = null): void
+    {
+        $key = str((string) $path)->before('.')->value();
+        if (! $this->contractors->has($key)) {
+            return;
+        }
+
+        $this->resetPage($key);
+        if (str_ends_with((string) $path, '.inactive') && ! $this->lists[$key]['inactive']) {
+            $this->ticks[$key] = $this->selectableIds($key);
+        }
+    }
+
+    /** The workers' list for what is chosen now, with the amounts to offer and nothing left of the one before, but the contractors added. */
     private function startAfresh(): void
     {
         $this->resetValidation();
-        $this->resetPage();
-        $this->reset('workerIds', 'search', 'includeInactive', 'workerAmounts', 'paidThrough', 'receiptId', 'eclabReceiptNo');
-        unset($this->renewal, $this->contractor, $this->workers, $this->groups);
+        $this->reset('ticks', 'search', 'workerAmounts', 'paymentRefs', 'lists', 'invoiceNo', 'ownInvoices', 'incoming', 'files');
+        unset($this->renewal, $this->contractors, $this->workers, $this->groups);
 
         $amount = PaymentRequest::defaultAmount($this->purpose);
         $this->amount = $amount !== null ? number_format($amount, 2, '.', '') : '';
+        if ($this->isClaim()) {
+            $this->ownInvoices = array_map(fn (array $claim) => (string) $claim['workers']->first()->proforma_invoice, $this->groups);
+            $this->ticks = array_map(fn (array $claim) => $claim['renewal']->id === (int) $this->renewalId ? $claim['workers']->map(fn (Model $worker) => (string) $worker->id)->all() : [], $this->groups);
+
+            return;
+        }
+        if ($this->isPlksFomema()) {
+            $this->contractors->keys()->each(fn (string $key) => $this->startCard($key));
+
+            return;
+        }
         // Every worker of an outsource renewal, unless FOMEMA's of several contractors
         $this->ticks = self::ticksFor($this->groups, $this->kind === 'outsource' && ! $this->isForFomema());
 
         if ($this->kind === 'plks' && $this->purpose === 'lanjutan') {
             $this->workerAmounts = $this->lanjutanAmounts();
         }
+    }
+
+    /** A contractor's card, with nobody ticked. */
+    private function startCard(string $key): void
+    {
+        $this->ticks[$key] = [];
+        $this->paymentRefs[$key] = '';
+        $this->lists[$key] = ['search' => '', 'inactive' => false];
+        $this->resetPage($key);
     }
 
     /** @return array<int, string> what Immigration charge for each worker listed, by renewal worker ID; '' where SKIM can't tell */
@@ -207,18 +257,27 @@ class Create extends Component
         return in_array($this->purpose, PaymentRequest::FOMEMA_PURPOSES, true);
     }
 
-    /** Before there is a renewal, for a contractor's Normal workers. */
+    /** Green cards staff paid for with their own money, and claim back (PaymentRequest::isClaim()). */
+    public function isClaim(): bool
+    {
+        return $this->purpose === 'green_card';
+    }
+
+    /** Before there is a renewal, for contractors' Normal workers. */
     public function isPlksFomema(): bool
     {
         return $this->kind === 'plks' && $this->isForFomema();
     }
 
-    // ----- Workers of renewals: outsource, and PLKS Lanjutan and green cards -----
+    // ----- Workers of renewals: outsource, PLKS Lanjutan, and green cards -----
 
-    /** The renewal chosen, still open. */
+    /** The renewal chosen, still open; for green cards, open or not. */
     #[Computed]
     public function renewal(): OutsourceRenewal|PermitRenewal|null
     {
+        if ($this->isClaim()) {
+            return ($this->kind === 'plks' ? PermitRenewal::class : OutsourceRenewal::class)::find((int) $this->renewalId);
+        }
         $renewal = (int) $this->renewalId ? $this->renewalsOpen()->find((int) $this->renewalId) : null;
 
         return $renewal instanceof OutsourceRenewal && ! $renewal->isOpen() ? null : $renewal;
@@ -253,6 +312,7 @@ class Create extends Component
     {
         return match (true) {
             $this->isPlksFomema() => collect(),
+            $this->isClaim() => $this->greenCardsToClaim(),
             $this->kind === 'plks' => PermitRenewalWorker::waitingToBePaidFor($this->purpose)
                 ->when($this->renewal, fn (Builder $query) => $query->where('permit_renewal_id', $this->renewal->id))
                 ->with('renewal.contractor', 'paymentRequests')->orderBy('name')->orderBy('id')->get()
@@ -262,11 +322,58 @@ class Create extends Component
         };
     }
 
-    /** @return array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>}> */
+    /**
+     * The workers a card a contractor; green cards, a card an application, or one for each proforma invoice it was
+     * processed on, with the renewal, and named by its contractor or its arrival batch.
+     *
+     * @return array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>, renewal?: OutsourceRenewal|PermitRenewal}>
+     */
     #[Computed]
     public function groups(): array
     {
-        return self::byContractor($this->workers);
+        if (! $this->isClaim()) {
+            return self::byContractor($this->workers);
+        }
+
+        return $this->workers->groupBy(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => "r{$w->renewal->id}-".substr(md5((string) $w->proforma_invoice), 0, 8))
+            ->map(fn (Collection $workers) => [
+                'name' => $this->kind === 'plks' ? $workers->first()->renewal->contractor->name : $workers->first()->renewal->batchLabel().' · '.$workers->first()->renewal->nationality,
+                'workers' => $workers->sortBy('name')->values(),
+                'renewal' => $workers->first()->renewal,
+            ])->all();
+    }
+
+    /** @return Collection<int, OutsourceRenewalWorker|PermitRenewalWorker> every green card of the kind to claim back: those the user processed first, then the latest */
+    private function greenCardsToClaim(): Collection
+    {
+        $worker = $this->kind === 'plks' ? PermitRenewalWorker::class : OutsourceRenewalWorker::class;
+
+        return $worker::greenCardsToClaim()->with(PaymentRequest::CLAIMED_WITH[$worker])
+            ->orderByRaw('gc_processed_by = ? desc', [auth()->user()->name])->latest('gc_processed_at')->latest('id')->get();
+    }
+
+    /** @return array<string, array<string, mixed>> the applications with green cards that show (groups()): those ticked, and up to CLAIMS_SHOWN found by the search */
+    public function shownClaims(): array
+    {
+        $term = mb_strtolower(trim($this->search));
+        $shown = 0;
+
+        return array_filter($this->groups, function (array $claim, string $key) use ($term, &$shown) {
+            $found = $term === '' || str_contains(mb_strtolower($claim['name'].' '.$claim['renewal']->workorder_no), $term)
+                || $claim['workers']->contains(fn (Model $worker) => str_contains(mb_strtolower("{$worker->name} {$worker->passport_no} {$worker->new_passport_no} {$worker->contractorName()}"), $term));
+
+            return ($found && $shown++ < self::CLAIMS_SHOWN) || ($this->ticks[$key] ?? []) !== [];
+        }, ARRAY_FILTER_USE_BOTH);
+    }
+
+    /** @return array<int, string> each worker ticked => the proforma invoice they were paid on: their application's own, or else the one for all; '' for none */
+    private function invoices(): array
+    {
+        $picked = $this->picked();
+
+        return collect($this->groups)->flatMap(fn (array $claim, string $key) => $claim['workers']->filter(fn (Model $worker) => in_array((string) $worker->id, $picked, true))
+            ->map(fn (Model $worker) => [$worker->id, trim((string) ($this->ownInvoices[$key] ?? '')) ?: trim($this->invoiceNo)]))
+            ->mapWithKeys(fn (array $paid) => [$paid[0] => $paid[1]])->all();
     }
 
     /** An outsource FOMEMA checkup: the workers still before FWCMS, on no request, left out as not registered on FOMEMA yet. */
@@ -287,82 +394,76 @@ class Create extends Component
         return $this->renewal->loadMissing('workers.paymentRequests', 'workers.labourWorker.contractor', 'workers.contractor')->workers;
     }
 
-    // ----- PLKS FOMEMA: a contractor's Normal workers, once it has paid -----
+    // ----- PLKS FOMEMA: contractors' Normal workers, once each has paid -----
 
-    /** Contractors with Normal workers, active or not. */
+    /** Contractors with Normal workers, active or not, but those added already. */
     #[Computed]
     public function contractorOptions(): EloquentCollection
     {
         return $this->contractorOptionsFor(
-            Contractor::query()->whereIn('contractors.id', Worker::where('type', 'normal')->select('contractor_id')),
-            $this->contractorSearch, (string) $this->contractorId);
+            Contractor::query()->whereIn('contractors.id', Worker::where('type', 'normal')->select('contractor_id'))->whereNotIn('contractors.id', $this->contractorIds),
+            $this->contractorSearch, '');
     }
 
+    /** @return Collection<string, Contractor> the contractors added, by the key of their card: 'c' and their ID */
     #[Computed]
-    public function contractor(): ?Contractor
+    public function contractors(): Collection
     {
-        return (int) $this->contractorId ? Contractor::find((int) $this->contractorId) : null;
+        $found = Contractor::findMany($this->contractorIds)->keyBy('id');
+
+        return collect($this->contractorIds)->filter(fn (int $id) => $found->has($id))->mapWithKeys(fn (int $id) => ["c{$id}" => $found[$id]]);
     }
 
-    /** @return Builder<Worker> the contractor's Normal workers: the active ones, and the inactive ones when asked */
-    private function normalWorkers(): Builder
+    /** @return Builder<Worker> a contractor's Normal workers: the active ones, and the inactive ones when asked */
+    private function normalWorkers(string $key): Builder
     {
-        return Worker::query()->where('type', 'normal')->where('contractor_id', $this->contractor?->id)
-            ->when(! $this->includeInactive, fn (Builder $query) => $query->where('status', 'active'));
+        return Worker::query()->where('type', 'normal')->where('contractor_id', $this->contractors[$key]->id)
+            ->when(! $this->lists[$key]['inactive'], fn (Builder $query) => $query->where('status', 'active'));
     }
 
-    /** The workers to choose from, a page at a time: active first, then the most urgent permit (no permit date on record: last). */
-    #[Computed]
-    public function normalWorkersPage(): LengthAwarePaginator
+    /** A contractor's workers to choose from, a page at a time: active first, then the most urgent permit (no permit date on record: last). */
+    public function normalWorkersPage(string $key): LengthAwarePaginator
     {
-        $term = '%'.trim($this->search).'%';
+        $search = trim((string) $this->lists[$key]['search']);
 
-        return $this->normalWorkers()
-            ->when(trim($this->search) !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q->where('name', 'like', $term)
-                ->orWhere('passport_no', 'like', $term)->orWhere('permit_no', 'like', $term)))
+        return $this->normalWorkers($key)
+            ->when($search !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q->where('name', 'like', "%{$search}%")
+                ->orWhere('passport_no', 'like', "%{$search}%")->orWhere('permit_no', 'like', "%{$search}%")))
             ->orderByRaw("status <> 'active'")->orderByRaw('permit_expires_at is null')->orderBy('permit_expires_at')->orderBy('name')->orderBy('id')
-            ->paginate(self::WORKERS_PER_PAGE);
+            ->paginate(self::WORKERS_PER_PAGE, pageName: $key);
     }
 
-    /** @return Collection<int, PaymentRequest> the requests for the purpose that the workers on this page are on, by worker ID (PaymentRequest::latestFomemaFor) */
-    #[Computed]
-    public function earlierRequests(): Collection
+    /** @return Collection<int, PaymentRequest> the other requests on the e-CLAB payment typed, each with its workers on it (lines): SKIM can't tell how many it covers, so staff check */
+    public function otherRequestsOn(string $key): Collection
     {
-        return PaymentRequest::latestFomemaFor($this->purpose, $this->normalWorkersPage->getCollection()->pluck('id'));
+        $ref = trim((string) $this->paymentRefs[$key]);
+        $onIt = fn (Builder|HasMany $lines) => $lines->where('eclab_payment_ref', $ref);
+
+        return $ref === '' ? collect()
+            : PaymentRequest::where('purpose', $this->purpose)->whereNotIn('status', PaymentRequest::DROPPED_STAGES)->whereHas('lines', $onIt)->with(['lines' => $onIt])->orderBy('id')->get();
     }
 
-    /** @return Collection<int, Receipt> what the contractor paid CLAB for FOMEMA and isn't used up */
-    #[Computed]
-    public function receipts(): Collection
+    /** @return list<string> the workers ticked of a contractor who can be still */
+    private function selectableIds(string $key): array
     {
-        return $this->contractor ? PaymentRequest::fomemaReceipts($this->purpose, $this->contractor->id) : collect();
+        $ids = array_map('strval', $this->ticks[$key] ?? []);
+        $can = $ids === [] ? collect() : $this->normalWorkers($key)->whereKey(array_map('intval', $ids))
+            ->whereIn('id', PaymentRequest::fomemaWorkers($this->purpose, $this->contractors[$key]->id)->select('workers.id'))->pluck('id')->flip();
+
+        return array_values(array_filter($ids, fn (string $id) => isset($can[(int) $id])));
     }
 
-    /** The other requests on the e-CLAB receipt no. typed: SKIM can't tell how many workers it covers, so staff check. */
-    #[Computed]
-    public function eclabReceiptUses(): Collection
+    /** @return array<string, array{contractor: Contractor, amounts: array<int, float>, eclab_payment_ref: string}> what is asked for, by card: each contractor with workers ticked, for PaymentRequest::askForFomema() */
+    private function askedFor(): array
     {
-        $no = trim($this->eclabReceiptNo);
+        $amounts = $this->amounts();
 
-        return $this->paidThrough !== 'eclab' || $no === '' ? collect()
-            : PaymentRequest::where('eclab_receipt_no', $no)->where('purpose', $this->purpose)->whereNotIn('status', PaymentRequest::DROPPED_STAGES)->orderBy('id')->get();
-    }
-
-    /**
-     * Those of $ids that can be ticked still.
-     *
-     * @param  list<int|string>  $ids
-     * @return list<string>
-     */
-    private function selectableIds(array $ids): array
-    {
-        if (! $this->contractor || $ids === []) {
-            return [];
-        }
-        $can = $this->normalWorkers()->whereKey(array_map('intval', $ids))
-            ->whereIn('id', PaymentRequest::fomemaWorkers($this->purpose, $this->contractor->id)->select('workers.id'))->pluck('id')->flip();
-
-        return array_values(array_filter(array_map('strval', $ids), fn (string $id) => isset($can[(int) $id])));
+        return $this->contractors->filter(fn (Contractor $contractor, string $key) => ($this->ticks[$key] ?? []) !== [])
+            ->map(fn (Contractor $contractor, string $key) => [
+                'contractor' => $contractor,
+                'amounts' => array_intersect_key($amounts, array_flip(array_map('intval', $this->ticks[$key]))),
+                'eclab_payment_ref' => (string) $this->paymentRefs[$key],
+            ])->all();
     }
 
     // ----- The requests -----
@@ -370,7 +471,9 @@ class Create extends Component
     /** @return list<string> the IDs ticked: Labour worker IDs for a PLKS FOMEMA request, else renewal worker IDs */
     public function picked(): array
     {
-        return $this->isPlksFomema() ? array_values(array_unique(array_map('strval', $this->workerIds))) : $this->tickedIds();
+        return $this->isPlksFomema()
+            ? $this->contractors->keys()->flatMap(fn (string $key) => $this->ticks[$key] ?? [])->map(fn (int|string $id) => (string) $id)->unique()->values()->all()
+            : $this->tickedIds();
     }
 
     public function amountsVary(): bool
@@ -379,28 +482,39 @@ class Create extends Component
     }
 
     /**
-     * What the requests would be, as SKIM splits the workers ticked at RM 50,000 a request: each one's contractor (null for
-     * more than one), workers, fee and total.
+     * What the requests would be, as SKIM splits the workers ticked at RM 50,000 a request: how many workers of each
+     * contractor are on each one, with its workers, fee and total.
      *
-     * @return list<array{contractor: ?string, count: int, fee: float, total: float}>
+     * @return list<array{contractors: array<string, int>, count: int, fee: float, total: float}>
      */
     #[Computed]
     public function plan(): array
     {
         $amounts = $this->amounts();
         $fee = PaymentRequest::requestFee($this->purpose);
-        $names = $this->isPlksFomema() ? null : $this->workers->mapWithKeys(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => [$w->id => $w->contractorName()]);
+        $names = $this->isPlksFomema()
+            ? $this->contractors->mapWithKeys(fn (Contractor $contractor, string $key) => array_fill_keys($this->ticks[$key] ?? [], $contractor->name))
+            : $this->workers->mapWithKeys(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => [$w->id => $w->contractorName()]);
 
-        return collect(PaymentRequest::split($amounts, $fee))->map(function (array $ids) use ($amounts, $fee, $names) {
-            $contractors = $names === null ? collect([$this->contractor?->name]) : $names->only($ids)->unique();
+        return collect(PaymentRequest::split($amounts, $fee))->map(fn (array $ids) => [
+            'contractors' => $names->only($ids)->countBy()->all(),
+            'count' => count($ids),
+            'fee' => $fee,
+            'total' => round(array_sum(array_intersect_key($amounts, array_flip($ids))) + $fee, 2),
+        ])->all();
+    }
 
-            return [
-                'contractor' => $contractors->count() === 1 ? $contractors->first() : null,
-                'count' => count($ids),
-                'fee' => $fee,
-                'total' => round(array_sum(array_intersect_key($amounts, array_flip($ids))) + $fee, 2),
-            ];
-        })->all();
+    /** What is left on the one request of a PLKS FOMEMA payment, for more workers: "room for 122 more workers", "RM 1,200.00 left". Null once it is split. */
+    public function roomLeft(): ?string
+    {
+        if (! $this->isPlksFomema() || count($this->plan) !== 1) {
+            return null;
+        }
+        $left = PaymentRequest::LIMIT - $this->plan[0]['total'];
+        $set = PaymentRequest::setAmount($this->purpose);
+        $more = $set ? (int) floor(round($left / $set, 4)) : 0;
+
+        return $set ? 'room for '.($more ?: 'no').' more '.str('worker')->plural($more) : 'RM '.number_format($left, 2).' left';
     }
 
     /**
@@ -428,26 +542,31 @@ class Create extends Component
             'kind' => ['required', Rule::in(array_keys(PaymentRequest::KINDS))],
             'purpose' => ['required', Rule::in(array_keys(PaymentRequest::PURPOSES))],
             ...($this->isPlksFomema() ? $this->fomemaRules() : [
-                'renewalId' => $this->kind === 'outsource' ? ['required', fn (string $attribute, mixed $value, Closure $fail) => $this->renewal ?: $fail('This renewal is no longer open. Choose another.')] : ['nullable'],
+                'renewalId' => $this->kind === 'outsource' && ! $this->isClaim() ? ['required', fn (string $attribute, mixed $value, Closure $fail) => $this->renewal ?: $fail('This renewal is no longer open. Choose another.')] : ['nullable'],
                 ...$this->tickRules($this->workers),
             ]),
+            ...($this->isClaim() ? [
+                'invoiceNo' => [Rule::requiredIf(in_array('', $this->invoices(), true)), 'string', 'max:100'],
+                'ownInvoices.*' => ['nullable', 'string', 'max:100'],
+                'files' => ['array', 'max:'.self::MAX_FILES],
+                'files.*' => self::receiptRules(),
+            ] : []),
             'amount' => ! $this->amountsVary() && PaymentRequest::setAmount($this->purpose) === null ? ['required', 'numeric', 'gt:0', 'max:'.$most] : ['nullable'],
             ...($this->amountsVary() ? collect($picked)->mapWithKeys(fn (string $id) => ["workerAmounts.{$id}" => ['required', 'numeric', 'gt:0', 'max:'.$most]])->all() : []),
         ], [
             'renewalId.required' => 'Choose the renewal.',
-            'contractorId.required' => 'Choose the contractor.',
-            'workerIds.required' => 'Tick at least one worker.',
+            'contractorIds.required' => 'Add a contractor.',
             'ticks.*.*.in' => 'A worker ticked is on another request since. Reload the page and try again.',
             'workerAmounts.*.required' => 'Key in their amount.',
-            'receiptId.required' => 'Choose the receipt the contractor paid with.',
-            'eclabReceiptNo.required' => 'Key in the e-CLAB receipt no.',
-        ], ['amount' => 'amount a worker', 'workerAmounts.*' => 'amount', 'eclabReceiptNo' => 'e-CLAB receipt no.']);
+            'paymentRefs.*.required' => 'Key in the e-CLAB payment ref. no.',
+            'invoiceNo.required' => 'Key in the proforma invoice no., here or on each application ticked.',
+        ], ['amount' => 'amount a worker', 'workerAmounts.*' => 'amount', 'paymentRefs.*' => 'e-CLAB payment ref. no.',
+            'invoiceNo' => 'proforma invoice no.', 'ownInvoices.*' => 'proforma invoice no.', 'files.*' => 'file']);
 
         $by = auth()->user();
         $requests = match (true) {
-            $this->isPlksFomema() => PaymentRequest::askForFomema($by, $this->purpose, $this->contractor, $this->amounts(),
-                $this->paidThrough === 'receipt' ? $this->receipts->firstWhere('id', (int) $this->receiptId) : null,
-                $this->paidThrough === 'eclab' ? $this->eclabReceiptNo : null),
+            $this->isPlksFomema() => PaymentRequest::askForFomema($by, $this->purpose, array_values($this->askedFor())),
+            $this->isClaim() => PaymentRequest::claimGreenCards($by, $this->kind, $this->invoices(), $this->files),
             $this->kind === 'plks' => PermitRenewal::requestPayment($by, $this->purpose, $this->amounts()),
             default => $this->renewal->requestPayment($by, $this->purpose, $this->amounts()),
         };
@@ -460,34 +579,37 @@ class Create extends Component
     }
 
     /**
-     * A PLKS FOMEMA request: the contractor, its workers still free to be on one, and what it paid for them.
+     * A PLKS FOMEMA request: for each contractor with workers ticked, those still free to be on one, each with an amount,
+     * and the ref. no. of what it paid for them.
      *
      * @return array<string, list<mixed>>
      */
     private function fomemaRules(): array
     {
-        return [
-            'contractorId' => ['required', fn (string $attribute, mixed $value, Closure $fail) => $this->contractor ?: $fail('Choose the contractor.')],
-            'workerIds' => ['required', 'array', fn (string $attribute, mixed $value, Closure $fail) => count($this->selectableIds($this->workerIds)) === count($this->workerIds)
-                ?: $fail('A worker ticked is on another request since. Reload the page and try again.')],
-            'workerAmounts' => ['array', fn (string $attribute, mixed $value, Closure $fail) => ($names = $this->withoutAmount())->isEmpty()
-                ?: $fail('Key in the amount of '.$names->join(', ', ' and ').'.')],
-            'paidThrough' => ['required', Rule::in(array_keys(self::PAID_THROUGH))],
-            'receiptId' => $this->paidThrough !== 'receipt' ? ['nullable'] : ['required', function (string $attribute, mixed $value, Closure $fail) {
-                $receipt = $this->receipts->firstWhere('id', (int) $value);
-                $problem = $receipt && $this->contractor ? PaymentRequest::receiptProblem($receipt, $this->purpose, $this->contractor, $this->amounts()) : 'Choose the receipt the contractor paid with.';
-                if ($problem) {
-                    $fail($problem);
-                }
-            }],
-            'eclabReceiptNo' => $this->paidThrough !== 'eclab' ? ['nullable'] : ['required', 'string', 'max:50'],
+        $rules = [
+            'contractorIds' => ['required'],
+            'ticks' => ['array', fn (string $attribute, mixed $value, Closure $fail) => $this->contractorIds === [] || $this->picked() !== [] ?: $fail('Tick at least one worker.')],
         ];
+
+        foreach ($this->askedFor() as $key => $asked) {
+            $rules["ticks.{$key}"] = ['array',
+                fn (string $attribute, mixed $value, Closure $fail) => count($this->selectableIds($key)) === count($this->ticks[$key])
+                    ?: $fail('A worker ticked is on another request since. Reload the page and try again.'),
+                fn (string $attribute, mixed $value, Closure $fail) => ($names = $this->withoutAmount($asked['amounts']))->isEmpty()
+                    ?: $fail('Key in the amount of '.$names->join(', ', ' and ').'.')];
+            $rules["paymentRefs.{$key}"] = ['required', 'string', 'max:50'];
+        }
+
+        return $rules;
     }
 
-    /** @return Collection<int, string> the names of the workers ticked for an appeal with no amount yet, on any page of the list */
-    private function withoutAmount(): Collection
+    /**
+     * @param  array<int, float>  $amounts  by worker ID
+     * @return Collection<int, string> the names of those ticked for an appeal with no amount yet, on any page of the list
+     */
+    private function withoutAmount(array $amounts): Collection
     {
-        $ids = $this->amountsVary() ? array_keys(array_filter($this->amounts(), fn (float $amount) => $amount <= 0)) : [];
+        $ids = $this->amountsVary() ? array_keys(array_filter($amounts, fn (float $amount) => $amount <= 0)) : [];
 
         return $ids === [] ? collect() : Worker::whereKey($ids)->orderBy('name')->pluck('name');
     }

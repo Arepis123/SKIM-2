@@ -414,7 +414,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function recordTp(): void
     {
-        $workers = $this->validateProgress('gc_paid', 'date received');
+        $workers = $this->validateProgress('gc_processed', 'date received');
 
         $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
         $this->done('renewal-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: '.($this->renewal->isFromEclab()
@@ -521,7 +521,7 @@ class Show extends Component implements ViewOnlyInModule
 
         return match ($worker->stage) {
             'jim_received' => $worker->jim_received_at,
-            'gc_processed' => $worker->gc_paid_at ?? $worker->gc_processed_at,
+            'gc_processed' => $worker->gc_processed_at,
             'tp_received' => $worker->tp_received_at ?? $worker->jim_received_at ?? $approvedOn,
             'contractor_told' => $worker->contractor_told_at,
             default => $approvedOn,

@@ -105,13 +105,25 @@
                     <x-request-fact label="Amount" :value="$subject->amountLabel()" />
                     <x-request-fact label="For" :value="$subject->purposeLabel().', '.$subject->kindLabel()" />
                     <x-request-fact label="Workers" :value="$workers($workerCount).' · '.$subject->amountDetail()" />
-                    <x-request-fact label="Contractor" :value="$subject->contractorName() ?? 'More than one'" />
-                    @if ($paidWith = $subject->paidByContractorLabel())
-                        <x-request-fact label="Paid by the contractor with" :value="$paidWith" wide />
-                    @elseif ($subject->isPlks())
-                        <x-request-fact :label="$subject->renewals()->count() === 1 ? 'PLKS renewal' : 'PLKS renewals'" :value="$subject->renewals()->pluck('workorder_no')->join(', ')" wide />
+                    <x-request-fact label="Contractor" :value="$subject->contractorName() ?? $subject->contractorsLabel() ?? 'More than one'" />
+                    @if (($eclabPayments = $subject->eclabPaymentRefs())->isNotEmpty())
+                        <x-request-fact label="e-CLAB payment ref. no." :value="$eclabPayments->join(', ', ' and ')" wide />
+                    @elseif ($subject->isPlks() || $subject->isClaim())
+                        <x-request-fact :label="$subject->kindLabel().' '.str('renewal')->plural($subject->renewals()->count())" :value="$subject->renewals()->pluck('workorder_no')->join(', ')" wide />
                     @else
                         <x-request-fact label="Outsource renewal" :value="$subject->renewal->workorder_no.' · '.$subject->renewal->nationality" />
+                    @endif
+                    @if ($subject->isClaim())
+                        <x-request-fact label="Pay back to" :value="$subject->requested_by" />
+                        <x-request-fact label="Receipts" wide>
+                            @forelse ($subject->files as $file)
+                                <div wire:key="receipt-{{ $file->id }}">
+                                    <flux:link href="#" wire:click.prevent="downloadReceipt({{ $request->id }}, {{ $file->id }})">{{ $file->file_name }}</flux:link>
+                                </div>
+                            @empty
+                                None uploaded
+                            @endforelse
+                        </x-request-fact>
                     @endif
                     @break
             @endswitch
@@ -136,7 +148,7 @@
                 'outsource_renewal' => ['FOMEMA', $renewing->map(fn ($worker) => [$worker->id, $worker->name, $worker->fomemaLabel(), $worker->fomemaColor()])],
                 'payment_request' => match (true) {
                     $subject->amount_per_worker === null => ['Amount', $subject->lines->map(fn ($line) => [$line->id, $line->name, 'RM '.number_format((float) $line->amount, 2), null])],
-                    $subject->purpose === 'green_card' => ['Proforma invoice', $subject->lines->map(fn ($line) => [$line->id, $line->name, $line->proformaInvoice(), null])],
+                    $subject->isClaim() => ['Proforma invoice', $subject->lines->map(fn ($line) => [$line->id, $line->name, $line->proforma_invoice, null])],
                     default => ['Contractor', $subject->lines->map(fn ($line) => [$line->id, $line->name, $line->contractorName(), null])],
                 },
             };

@@ -102,10 +102,9 @@ class OutsourceRenewal extends Model
     private const AFTER_LANJUTAN = 'Waiting for the ePass.';
 
     /**
-     * After the approval: what staff record next, by step (IsPaidForInRenewal::nextStep(): a stage, or gc_paid once the
-     * green card is paid), in a modal on the renewal page, on a page of its own ('page'), or as a payment request ('pay':
-     * its purpose), made in Renewal > Payment Requests. 'text' is the one line shown; 'info' the points behind it, in an
-     * Info tooltip.
+     * After the approval: what staff record next, by step (IsPaidForInRenewal::nextStep()), in a modal
+     * on the renewal page, on a page of its own ('page'), or as a payment request ('pay': its purpose), made in Renewal >
+     * Payment Requests. 'text' is the one line shown; 'info' the points behind it, in an Info tooltip.
      */
     public const NEXT_ACTIONS = [
         'approved' => ['action' => 'Submit to FWCMS/JIM', 'icon' => 'send', 'modal' => 'outsource-fwcms',
@@ -118,8 +117,7 @@ class OutsourceRenewal extends Model
             'text' => "Record each worker's result as the ePass comes in.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
         'epass_received' => ['action' => 'Process GC/TP', 'icon' => 'id-card-lanyard', 'modal' => 'renewal-green-card'] + PermitRenewal::PROCESS_GREEN_CARD,
-        'gc_processed' => ['action' => 'Request green card payment', 'icon' => 'banknote', 'pay' => 'green_card'] + PermitRenewal::REQUEST_GREEN_CARD,
-        'gc_paid' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'outsource-tp',
+        'gc_processed' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'outsource-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.'],
         'tp_received' => ['action' => 'Upload to e-CLAB', 'icon' => 'upload', 'modal' => 'outsource-eclab',
             'text' => 'Upload the ePass and the TP to e-CLAB for the contractor, then record the date.',
@@ -160,8 +158,8 @@ class OutsourceRenewal extends Model
         'fwcms' => 'To submit to FWCMS/JIM',
         'lanjutan' => 'Submitted, Lanjutan to pay',
         'epass' => 'Paid, waiting for the ePass',
-        'green_card' => 'Renewed, green card to process and pay',
-        'tp' => 'Green card paid, TP CIDB to get',
+        'green_card' => 'Renewed, green card to process',
+        'tp' => 'Green card processed, TP CIDB to get',
         'eclab' => 'TP in, to upload to e-CLAB',
         'contract' => 'Renewed, new contract to make',
     ];
@@ -193,10 +191,21 @@ class OutsourceRenewal extends Model
         return $this->belongsTo(ArrivalBatch::class, 'arrival_batch_no', 'no');
     }
 
-    /** Its payment requests, newest first. */
+    /** Its own payment requests, newest first: they go on, or end, with it. A green card one is for the workers of several (paymentsOfWorkers()). */
     public function paymentRequests(): HasMany
     {
         return $this->hasMany(PaymentRequest::class)->latest('id');
+    }
+
+    /**
+     * Every payment request its workers are on, newest first: its own, and those claiming back their green cards.
+     *
+     * @return Builder<PaymentRequest>
+     */
+    public function paymentsOfWorkers(): Builder
+    {
+        return PaymentRequest::query()->where(fn (Builder $query) => $query->where('outsource_renewal_id', $this->id)
+            ->orWhereHas('lines.outsourceRenewalWorker', fn (Builder $worker) => $worker->where('outsource_renewal_id', $this->id)))->latest('id');
     }
 
     /** The tracking log, newest first. */
@@ -392,7 +401,7 @@ class OutsourceRenewal extends Model
     {
         $counts = array_fill_keys(array_keys(self::JOURNEY), 0);
         $counts['due'] = self::dueWorkers()->count();
-        foreach (self::workersOnTheWay()->with('renewal:id,status')->get(['id', 'outsource_renewal_id', 'stage', 'hold_reason', 'fomema_status', 'gc_by_employer', 'gc_paid_at', 'without_gc']) as $worker) {
+        foreach (self::workersOnTheWay()->with('renewal:id,status')->get(['id', 'outsource_renewal_id', 'stage', 'hold_reason', 'fomema_status', 'without_gc']) as $worker) {
             $counts[$worker->journeyStep()]++;
         }
         $counts['contract'] = self::contractsToMake()->count();
@@ -706,10 +715,10 @@ class OutsourceRenewal extends Model
 
     /**
      * Ask for a payment for the workers in $amounts (PaymentRequest::ask): a FOMEMA checkup for any worker still to go to
-     * FWCMS registered on FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted to FWCMS/JIM, the
-     * green card for those processed with CIDB. None may be in another request for it that isn't rejected or cancelled.
-     * A checkup and a green card are at their set amount a worker, whatever $amounts says; an appeal is at each worker's
-     * own amount; Lanjutan is one amount for all, remembered for the next request (PaymentRequest::PURPOSES).
+     * FWCMS registered on FOMEMA, an appeal for one FOMEMA found unfit, Lanjutan for those submitted to FWCMS/JIM. None
+     * may be in another request for it that isn't rejected or cancelled. A green card is claimed back instead
+     * (PaymentRequest::claimGreenCards). A checkup is at its set amount a worker, whatever $amounts says; an appeal is at
+     * each worker's own amount; Lanjutan is one amount for all, remembered for the next request (PaymentRequest::PURPOSES).
      *
      * @param  array<int|string, float|string|null>  $amounts  renewal worker ID => their amount
      * @return Collection<int, PaymentRequest>
@@ -777,7 +786,7 @@ class OutsourceRenewal extends Model
      */
     public function recordTp(User $by, CarbonInterface $on, array $ids): void
     {
-        $workers = $this->workersAt('gc_paid', $ids);
+        $workers = $this->workersAt('gc_processed', $ids);
 
         DB::transaction(function () use ($by, $on, $workers) {
             $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);

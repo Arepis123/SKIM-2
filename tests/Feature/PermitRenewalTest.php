@@ -846,14 +846,13 @@ class PermitRenewalTest extends TestCase
         $this->assertSame([today()->subDays(15)->toDateString(), "PLKS renewal {$renewal->workorder_no}"], [$permit->expires_at->toDateString(), $permit->note]);
         $this->assertSame(0, $refused->pastPermits()->count());
 
-        // The green card is processed with CIDB, then paid for, before the temporary pass
+        // The green card is processed with CIDB: the temporary pass comes next, and doesn't wait for staff to claim it back
         $page->call('startProgress', 'jim_received')->assertSet('progressIds', [(string) $first])
-            ->set('proformaInvoice', 'PFHQP26120001234')->call('processGreenCards')->assertHasNoErrors()->assertSee('Next: Request green card payment');
+            ->set('proformaInvoice', 'PFHQP26120001234')->call('processGreenCards')->assertHasNoErrors()->assertSee('Next: Record CIDB temporary pass')
+            ->assertSeeHtml(e($renewal->paymentPage('green_card')));
         $this->assertSame('Processed GC/TP for Aung Min, proforma invoice PFHQP26120001234.', $renewal->logs()->value('remarks'));
-        Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->set('progressIds', [(string) $first])->set('actionDate', today()->toDateString())->call('recordTp')->assertStatus(400);
-        $this->paid($renewal, 'green_card');
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
-            ->call('startProgress', 'gc_paid')->assertSet('progressIds', [(string) $first])
+            ->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $first])
             ->call('recordTp')->assertHasNoErrors()->assertSee('Next: Notify contractor');
         foreach (['handOver', 'uploadToEclab'] as $notYet) {
             Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call($notYet)->assertStatus(400);
@@ -1025,7 +1024,7 @@ class PermitRenewalTest extends TestCase
 
         // The temporary pass, from the day it was processed
         $page->assertSee('Next: Record CIDB temporary pass · Aung Min')
-            ->call('startProgress', 'gc_paid')->assertSet('progressIds', [(string) $aung])
+            ->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $aung])
             ->set('actionDate', today()->subDays(2)->toDateString())->call('recordTp')->assertHasErrors('actionDate')
             ->set('actionDate', today()->toDateString())->call('recordTp')->assertHasNoErrors();
         $this->assertSame(['tp_received', 'jim_received', 'paid'], $stages());
@@ -1047,7 +1046,7 @@ class PermitRenewalTest extends TestCase
 
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
             ->call('startProgress', 'jim_received')->set('paidByEmployer', true)->call('processGreenCards')->assertHasNoErrors()
-            ->call('startProgress', 'gc_paid')->call('recordTp')->assertHasNoErrors()
+            ->call('startProgress', 'gc_processed')->call('recordTp')->assertHasNoErrors()
             ->call('startProgress', 'tp_received')->assertSet('progressIds', [(string) $kyaw, (string) $thura])->set('toldVia', 'phone')->call('tellContractor')->assertHasNoErrors()
             ->call('startProgress', 'contractor_told')->call('handOver')->assertHasNoErrors();
 
@@ -1108,7 +1107,7 @@ class PermitRenewalTest extends TestCase
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal]);
 
         $page->call('startProgress', 'jim_received')->set('paidByEmployer', true)->call('processGreenCards')->assertHasNoErrors()
-            ->call('startProgress', 'gc_paid')->call('recordTp')->assertHasNoErrors()->assertSee('Next: Upload to e-CLAB');
+            ->call('startProgress', 'gc_processed')->call('recordTp')->assertHasNoErrors()->assertSee('Next: Upload to e-CLAB');
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call('tellContractor')->assertStatus(400);
         $page->call('startProgress', 'tp_received')->call('uploadToEclab')->assertHasNoErrors();
 

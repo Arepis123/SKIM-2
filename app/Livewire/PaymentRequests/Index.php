@@ -107,6 +107,7 @@ class Index extends Component
         return $this->contractorOptionsFor(
             Contractor::includingClab()->where(fn (Builder $q) => $q
                 ->whereIn('contractors.id', PaymentRequest::query()->whereNotNull('contractor_id')->select('contractor_id'))
+                ->orWhereIn('contractors.id', PaymentRequestWorker::query()->whereNotNull('contractor_id')->select('contractor_id'))
                 ->orWhereIn('contractors.id', Worker::query()->whereNotNull('contractor_id')
                     ->whereIn('id', PaymentRequestWorker::query()->whereNotNull('worker_id')->select('worker_id'))->select('contractor_id'))),
             $this->contractorSearch, (string) $this->contractorId);
@@ -126,13 +127,12 @@ class Index extends Component
             ->when(trim($this->search) !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q
                 ->where('reference_no', 'like', $term)
                 ->orWhere('payment_ref', 'like', $term)
-                ->orWhere('eclab_receipt_no', 'like', $term)
-                ->orWhereHas('receipt', fn (Builder $receipt) => $receipt->where('receipt_no', 'like', $term))
                 ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))
                 ->orWhereHas('lines', fn (Builder $line) => $line->where(fn (Builder $l) => $l->where('name', 'like', $term)->orWhere('passport_no', 'like', $term)
-                    ->orWhereHas('permitRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
-                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))
-                    ->orWhereHas('outsourceRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term))))))
+                    ->orWhere('proforma_invoice', 'like', $term)
+                    ->orWhere('eclab_payment_ref', 'like', $term)
+                    ->orWhereHas('permitRenewalWorker.renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))
+                    ->orWhereHas('outsourceRenewalWorker.renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term))))))
             ->latest('id')->paginate(15);
     }
 

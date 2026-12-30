@@ -61,9 +61,9 @@
     @endif
 </flux:modal>
 
-{{-- Green card paid: the CIDB temporary pass (TP CIDB), from CIDB CIMS --}}
+{{-- Green card processed: the CIDB temporary pass (TP CIDB), from CIDB CIMS --}}
 <flux:modal name="outsource-tp" class="save-view-modal">
-    @if ($step = $stepAt('gc_paid'))
+    @if ($step = $stepAt('gc_processed'))
         <form wire:submit="recordTp" class="modal-form">
             <div>
                 <flux:heading size="lg">CIDB temporary pass received</flux:heading>

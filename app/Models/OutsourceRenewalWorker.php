@@ -36,7 +36,7 @@ class OutsourceRenewalWorker extends Model
             'date_of_birth' => 'date', 'permit_expires_at' => 'date', 'new_permit_expires_at' => 'date', 'new_passport_expires_at' => 'date',
             'fomema_registered_at' => 'date', 'fomema_result_at' => 'date', 'fomema_appealed_at' => 'date', 'held_at' => 'date',
             'fwcms_submitted_at' => 'date', 'paid_at' => 'date', 'epass_received_at' => 'date', 'tp_received_at' => 'date', 'completed_at' => 'date',
-            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'gc_paid_at' => 'date', 'without_gc' => 'boolean',
+            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'without_gc' => 'boolean',
         ];
     }
 
@@ -155,7 +155,6 @@ class OutsourceRenewalWorker extends Model
         return match ($step) {
             'approved' => $this->isFomemaSuitable(),
             'submitted' => ! $this->hasPaymentFor('lanjutan'),
-            'gc_processed' => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
     }
@@ -163,7 +162,7 @@ class OutsourceRenewalWorker extends Model
     /**
      * A FOMEMA checkup for a worker still before FWCMS once FOMEMA started for them, registered on it; an appeal once
      * FOMEMA found them unfit, before or after the appeal is recorded (the user, 23 Dec 2026); Lanjutan once submitted to
-     * FWCMS/JIM; the green card once processed. Never twice for one purpose.
+     * FWCMS/JIM; a green card to claim back. Never twice for one purpose.
      */
     public function canBeInPaymentFor(string $purpose): bool
     {
@@ -197,8 +196,7 @@ class OutsourceRenewalWorker extends Model
             'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
             'paid' => 'Waiting for the ePass',
             'epass_received' => 'To process GC/TP',
-            'gc_processed' => $this->paymentLabel('green_card', 'GC payment'),
-            'gc_paid' => 'To record TP CIDB',
+            'gc_processed' => 'To record TP CIDB',
             'tp_received' => $this->isWithClab() ? 'To complete (with CLAB)' : 'To upload to e-CLAB',
             default => 'Done',
         };
@@ -247,8 +245,8 @@ class OutsourceRenewalWorker extends Model
             },
             $this->stage === 'submitted' => 'lanjutan',
             $this->stage === 'paid' => 'epass',
-            $this->nextStep() === 'gc_paid' => 'tp',
-            in_array($this->stage, ['epass_received', 'gc_processed'], true) => 'green_card',
+            $this->nextStep() === 'gc_processed' => 'tp',
+            $this->stage === 'epass_received' => 'green_card',
             default => 'eclab',
         };
     }

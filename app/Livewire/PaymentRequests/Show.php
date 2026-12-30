@@ -2,26 +2,31 @@
 
 namespace App\Livewire\PaymentRequests;
 
+use App\Livewire\Concerns\TakesReceiptFiles;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\ApprovalRequest;
 use App\Models\PaymentRequest;
+use App\Models\PaymentRequestFile;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * Payment request details: its workers with their amounts, the renewals they are in, what the contractor paid it with (a
- * PLKS FOMEMA one) and its approval. Approved, those on the Mark as paid list mark it paid here; one returned for
- * correction is sent again, and one no longer wanted cancelled. ?action=paid or cancel opens that straight away, from the
- * list's row menu.
+ * Payment request details: its workers with their amounts, the renewals they are in, the contractor's e-CLAB payment (a
+ * PLKS FOMEMA one) or the receipts staff uploaded (a green card claim), and its approval. Approved, those on the Mark as
+ * paid list mark it paid here; one returned for correction is sent again, and one no longer wanted cancelled.
+ * ?action=paid or cancel opens that straight away, from the list's row menu.
  */
 #[Layout('layouts.app')]
 #[Title('Payment Request Details')]
 class Show extends Component implements ViewOnlyInModule
 {
+    use TakesReceiptFiles;
+
     public PaymentRequest $paymentRequest;
 
     /** Nullable: the date picker sends null when it is cleared. */
@@ -31,6 +36,9 @@ class Show extends Component implements ViewOnlyInModule
 
     public string $cancelReason = '';
 
+    /** Receipt waiting for "Delete" to be confirmed. */
+    public ?int $deletingFileId = null;
+
     public function viewOnlyModule(): string
     {
         return PaymentRequest::MODULE;
@@ -38,7 +46,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyActions(): array
     {
-        return [];
+        return ['downloadFile'];
     }
 
     public function viewOnlyProperties(): array
@@ -63,7 +71,7 @@ class Show extends Component implements ViewOnlyInModule
 
     private function canMarkPaid(): bool
     {
-        return $this->paymentRequest->canMarkPaid(auth()->user()) && $this->paymentRequest->goesOn() && $this->paymentRequest->receiptGone() === null;
+        return $this->paymentRequest->canMarkPaid(auth()->user()) && $this->paymentRequest->goesOn();
     }
 
     private function canSendAgain(): bool
@@ -102,11 +110,57 @@ class Show extends Component implements ViewOnlyInModule
         $this->paymentRequest->markPaid(auth()->user(), Carbon::parse($this->paidOn), $this->paymentRef);
 
         Flux::modal('payment-paid')->close();
-        Flux::toast(variant: 'success', text: "Payment request {$this->paymentRequest->reference_no} paid.".match ($this->paymentRequest->purpose) {
-            'lanjutan' => ' Its workers wait for Immigration\'s result.',
-            'green_card' => ' Its workers wait for the TP CIDB.',
-            default => '',
+        Flux::toast(variant: 'success', text: "Payment request {$this->paymentRequest->reference_no} paid".match (true) {
+            $this->paymentRequest->purpose === 'lanjutan' => '. Its workers wait for Immigration\'s result.',
+            $this->paymentRequest->isClaim() => " back to {$this->paymentRequest->requested_by}.",
+            default => '.',
         });
+    }
+
+    // ----- A green card claim's receipts -----
+
+    public function uploadFiles(): void
+    {
+        $this->paymentRequest->refresh();
+        abort_unless($this->paymentRequest->canAddFiles(auth()->user()), 403);
+        $this->validate(['files' => ['required', 'array', 'max:'.self::MAX_FILES], 'files.*' => self::receiptRules()],
+            ['files.required' => 'Choose at least one file.'], ['files.*' => 'file']);
+
+        $count = count($this->files);
+        foreach ($this->files as $file) {
+            PaymentRequestFile::store($this->paymentRequest, $file, auth()->user());
+        }
+
+        $this->resetFiles();
+        Flux::modal('payment-receipts')->close();
+        Flux::toast(variant: 'success', text: $count.' '.str('receipt')->plural($count).' uploaded.');
+    }
+
+    public function downloadFile(int $id)
+    {
+        return $this->paymentRequest->files()->findOrFail($id)->download();
+    }
+
+    public function confirmDeleteFile(int $id): void
+    {
+        abort_unless($this->paymentRequest->files()->findOrFail($id)->canBeDeletedBy(auth()->user()), 403);
+
+        $this->deletingFileId = $id;
+        Flux::modal('payment-receipt-delete')->show();
+    }
+
+    public function deleteFile(): void
+    {
+        $this->paymentRequest->refresh();
+        $file = $this->paymentRequest->files()->findOrFail($this->deletingFileId);
+        abort_unless($file->canBeDeletedBy(auth()->user()), 403);
+
+        Storage::delete($file->path);
+        $file->delete();
+
+        $this->reset('deletingFileId');
+        Flux::modal('payment-receipt-delete')->close();
+        Flux::toast(text: "{$file->file_name} deleted.");
     }
 
     public function startCancel(): void
@@ -131,7 +185,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function render(): View
     {
-        $this->paymentRequest->load('contractor', 'receipt', 'renewal', 'lines.permitRenewalWorker.renewal.contractor',
+        $this->paymentRequest->load('contractor', 'renewal', 'files', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor',
             'lines.outsourceRenewalWorker.labourWorker.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.renewal',
             ...collect(['approvalRequest', 'approvalRequests'])->crossJoin(['requester', ...ApprovalRequest::WITH_APPROVERS])->map(fn (array $path) => implode('.', $path)));
 
@@ -139,6 +193,7 @@ class Show extends Component implements ViewOnlyInModule
             'canMarkPaid' => $this->canMarkPaid(),
             'canSendAgain' => $this->canSendAgain(),
             'canCancel' => $this->paymentRequest->canCancel(auth()->user()),
+            'canAddFiles' => $this->paymentRequest->canAddFiles(auth()->user()),
         ]);
     }
 }

@@ -279,7 +279,7 @@
         {{-- What CLAB pays out for its workers, only listed: made, paid and cancelled in Renewal > Payment Requests --}}
         <flux:tab.panel name="payments" class="tab-panel">
             @include('livewire.payment-requests.partials.renewal-list', ['requestFor' => $editsRenewals ? $renewal->nextPayment() : null,
-                'none' => 'The FOMEMA payment is requested before the renewal, the Lanjutan once the workers are submitted to FWCMS/JIM, and the green card once it is processed.'])
+                'none' => 'The FOMEMA payment is requested before the renewal, and the Lanjutan once the workers are submitted to FWCMS/JIM. Green cards are claimed back once processed.'])
         </flux:tab.panel>
 
         {{-- Required documents (picking the date received ticks one off; none from e-CLAB) and the payment, as on the legacy renewal
@@ -431,8 +431,8 @@
                     ['label' => 'Received from JIM', 'for' => $toJim, 'on' => 'jim_received_at', 'by' => 'jim_received_by', 'stage' => 'paid',
                         'note' => fn ($done) => $notes($done, fn ($w) => $w->jim_ref_no ? 'Ref. no. '.$w->jim_ref_no : null)],
                     ['label' => 'Processed GC/TP', 'for' => $renewed->reject->without_gc, 'on' => 'gc_processed_at', 'by' => 'gc_processed_by', 'stage' => 'jim_received',
-                        'note' => fn ($done) => $notes($done, fn ($w) => $w->proforma_invoice)],
-                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'gc_paid',
+                        'note' => fn ($done) => $notes($done, fn ($w) => $w->proformaInvoice())],
+                    ['label' => 'CIDB temporary pass (TP CIDB) received', 'for' => $renewed, 'on' => 'tp_received_at', 'by' => 'tp_received_by', 'stage' => 'gc_processed',
                         'note' => fn ($done) => null],
                     ...($fromEclab ? [
                         ['label' => 'ePass and TP uploaded to e-CLAB', 'for' => $renewed, 'on' => 'completed_at', 'by' => 'completed_by', 'stage' => 'tp_received',

@@ -6,10 +6,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\Pivot;
 
 /**
- * One worker on a payment request, with their amount on it, and their name and passport as they were when it was asked for:
- * saved as a record of its own, so who a request pays for, and how much each, is in the Activity Logs. They are in the
- * renewal it is for (outsource_renewal_worker_id or permit_renewal_worker_id); on a PLKS FOMEMA request, asked for before
- * there is a renewal, only their record in Labour (worker_id) says who they are.
+ * One worker on a payment request, with their amount on it, the proforma invoice they were paid on (proforma_invoice, a
+ * green card claim's), and their name and passport as they were when it was asked for: saved as a record of its own, so
+ * who a request pays for, and how much each, is in the Activity Logs. They are in the renewal it is for
+ * (outsource_renewal_worker_id or permit_renewal_worker_id); on a PLKS FOMEMA request, asked for before there is a
+ * renewal, only their record in Labour (worker_id) says who they are, with the contractor they were with (contractor_id)
+ * and the ref. no. of what it paid for them in e-CLAB (eclab_payment_ref).
  */
 class PaymentRequestWorker extends Pivot
 {
@@ -42,6 +44,12 @@ class PaymentRequestWorker extends Pivot
         return $this->belongsTo(Worker::class);
     }
 
+    /** A PLKS FOMEMA request's: the contractor they were with when it was asked for. */
+    public function contractor(): BelongsTo
+    {
+        return $this->belongsTo(Contractor::class)->withoutGlobalScope(Contractor::NOT_CLAB);
+    }
+
     /** The renewal they are in, or null: a PLKS FOMEMA request comes before it. */
     public function renewal(): OutsourceRenewal|PermitRenewal|null
     {
@@ -54,13 +62,8 @@ class PaymentRequestWorker extends Pivot
         return match (true) {
             $this->permitRenewalWorker !== null => $this->permitRenewalWorker->contractorName(),
             $this->outsourceRenewalWorker !== null => $this->outsourceRenewalWorker->contractorName(),
+            $this->contractor !== null => $this->contractor->isClab() ? 'CLAB' : $this->contractor->name,
             default => $this->paymentRequest->contractorName() ?? '—',
         };
-    }
-
-    /** The CIDB proforma invoice a green card request pays, if known. */
-    public function proformaInvoice(): ?string
-    {
-        return $this->permitRenewalWorker?->proforma_invoice ?? $this->outsourceRenewalWorker?->proforma_invoice;
     }
 }

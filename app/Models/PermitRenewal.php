@@ -125,21 +125,15 @@ class PermitRenewal extends Model
     /** What a worker waits for once Lanjutan is paid (PaysForWorkers). */
     private const AFTER_LANJUTAN = "Waiting for JIM's result.";
 
-    /** The green card steps, the same in an outsource renewal: processed with CIDB, then paid (NEXT_ACTIONS). */
+    /** The green card step, the same in an outsource renewal: processed with CIDB and paid by staff, or by the employer (NEXT_ACTIONS). */
     public const PROCESS_GREEN_CARD = [
-        'text' => 'Process the green card renewal on CIDB CIMS, then record the date and the proforma invoice.',
-        'info' => ['Then ask for its payment: CIDB give the TP once it is paid.', 'If the employer pays CIDB, tick so: there is nothing to request.'],
-    ];
-
-    public const REQUEST_GREEN_CARD = [
-        'text' => 'Ask for the green card payment, so CIDB give the TP.',
-        'info' => ['One request can cover several proforma invoices.', 'Once Finance mark it paid, record the TP as it comes.'],
+        'text' => 'Process the green card renewal on CIDB CIMS and pay CIDB, then record the date.',
+        'info' => ['Paid with your own money? Claim it back in Renewal > Payment Requests, for several applications at once.', 'If the employer paid CIDB, tick so: there is nothing to claim.', 'The next step is the TP. It doesn\'t wait for your claim.'],
     ];
 
     /**
-     * After the approval: what staff record next for the workers at each step (IsPaidForInRenewal::nextStep(): a stage, or
-     * gc_paid once the green card is paid; for e-CLAB, see ECLAB_NEXT_ACTIONS), in a modal on the renewal page, on a page
-     * of its own (the route named by 'page'), or as a payment request ('pay': its purpose), made in Renewal > Payment
+     * After the approval: what staff record next for the workers at each step (IsPaidForInRenewal::nextStep(); for e-CLAB,
+     * see ECLAB_NEXT_ACTIONS), in a modal on the renewal page, on a page of its own (the route named by 'page'), or as a payment request ('pay': its purpose), made in Renewal > Payment
      * Requests. Each is for the workers ticked: the others wait at the step, so no one waits for a worker held up. 'text'
      * is the one line shown; 'info' the points behind it, in an Info tooltip.
      */
@@ -154,8 +148,7 @@ class PermitRenewal extends Model
             'text' => "Record each worker's result as their passport comes back.",
             'info' => ['Their new permit date, or that it was not renewed.', 'A renewed permit is saved on the worker\'s record.']],
         'jim_received' => ['action' => 'Process GC/TP', 'icon' => 'id-card-lanyard', 'modal' => 'renewal-green-card'] + self::PROCESS_GREEN_CARD,
-        'gc_processed' => ['action' => 'Request green card payment', 'icon' => 'banknote', 'pay' => 'green_card'] + self::REQUEST_GREEN_CARD,
-        'gc_paid' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
+        'gc_processed' => ['action' => 'Record CIDB temporary pass', 'icon' => 'inbox', 'modal' => 'renewal-tp',
             'text' => 'Record the date each TP came from CIDB CIMS.',
             'info' => ['The CIDB temporary pass (TP CIDB, Perakuan Pendaftaran Personel Binaan) is the slip CIDB CIMS gives once the green card renewal is paid.']],
         'tp_received' => ['action' => 'Notify contractor', 'icon' => 'mail', 'modal' => 'renewal-tell',
@@ -299,7 +292,8 @@ class PermitRenewal extends Model
                 ->whereDate('held_at', '<', today()->subDays(self::HOLD_DAYS)->toDateString())),
             'jim' => $query->inProgress()->whereHas('workers', fn (Builder $w) => $w->whereIn('stage', ['submitted', 'paid'])
                 ->whereDate('jim_submitted_at', '<', today()->subDays(self::JIM_DAYS)->toDateString())),
-            'unpaid' => $query->inProgress()->whereHas('workers.paymentRequests', fn (Builder $p) => $p->whereIn('payment_requests.status', PaymentRequest::OPEN_STAGES)),
+            // Not a green card claim: no renewal waits for it
+            'unpaid' => $query->inProgress()->whereHas('workers.paymentRequests', fn (Builder $p) => $p->whereIn('payment_requests.status', PaymentRequest::OPEN_STAGES)->where('purpose', 'lanjutan')),
             default => $query,
         };
     }
@@ -692,8 +686,8 @@ class PermitRenewal extends Model
     }
 
     /**
-     * Ask for the Lanjutan or the green card payment ($purpose) of the workers in $amounts, of any PLKS renewals: one
-     * request can be for the workers of several (PaymentRequest::ask).
+     * Ask for the Lanjutan payment ($purpose) of the workers in $amounts, of any PLKS renewals: one request can be for the
+     * workers of several (PaymentRequest::ask). A green card is claimed back instead (PaymentRequest::claimGreenCards).
      *
      * @param  array<int|string, float|string|null>  $amounts  renewal worker ID => their amount
      * @return Collection<int, PaymentRequest>
@@ -734,7 +728,7 @@ class PermitRenewal extends Model
      */
     public function recordTp(User $by, CarbonInterface $on, array $ids): void
     {
-        $workers = $this->workersAt('gc_paid', $ids);
+        $workers = $this->workersAt('gc_processed', $ids);
 
         DB::transaction(function () use ($by, $on, $workers) {
             $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);

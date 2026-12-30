@@ -384,7 +384,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function recordTp(): void
     {
-        $workers = $this->validateProgress('gc_paid', 'date received');
+        $workers = $this->validateProgress('gc_processed', 'date received');
 
         $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
         $this->done('outsource-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: upload the ePass and the TP to e-CLAB.');
@@ -443,7 +443,7 @@ class Show extends Component implements ViewOnlyInModule
     {
         return match ($worker->stage) {
             'epass_received' => $worker->epass_received_at,
-            'gc_processed' => $worker->gc_paid_at ?? $worker->gc_processed_at,
+            'gc_processed' => $worker->gc_processed_at,
             'tp_received' => $worker->tp_received_at,
             default => $this->renewal->approvalRequest?->decided_at,
         };
@@ -497,7 +497,7 @@ class Show extends Component implements ViewOnlyInModule
 
         return view('livewire.outsource-renewals.show', [
             'editing' => $this->workerId ? $this->renewal->workers->firstWhere('id', $this->workerId) : null,
-            'payments' => $this->renewal->paymentRequests()->with(PaymentRequest::forList())->get(),
+            'payments' => $this->renewal->paymentsOfWorkers()->with(PaymentRequest::forList())->get(),
         ]);
     }
 }

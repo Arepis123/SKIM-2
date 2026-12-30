@@ -127,6 +127,7 @@ class ActivityLog extends Model
         RenewalDocument::class => 'renewal',
         PaymentRequest::class => 'renewal',
         PaymentRequestWorker::class => 'renewal',
+        PaymentRequestFile::class => 'renewal',
         PaymentAdvice::class => 'finance',
         Receipt::class => 'finance',
         ArrivalBatch::class => 'labour',
@@ -174,7 +175,7 @@ class ActivityLog extends Model
 
     /**
      * Records that are part of an application, not of their own: its approval request, a step of its approval,
-     * a done mark, a tracking log entry, a worker's contract, a worker on a payment request. relations: to the
+     * a done mark, a tracking log entry, a worker's contract, a worker on a payment request, a receipt uploaded to one. relations: to the
      * application, tried in order (a workorder's log entry has no batch); pointers: its columns pointing there, left
      * out of what changed; text: the column saying what it was, written as the description of one added. Its entries
      * are named after the application ("VDR batch 569 · Approved by CEO"), in its module, and linked to its page
@@ -191,7 +192,8 @@ class ActivityLog extends Model
         OutsourceRenewalLog::class => ['relations' => ['renewal'], 'pointers' => ['outsource_renewal_id'], 'text' => 'remarks'],
         LocalTransferLog::class => ['relations' => ['transfer'], 'pointers' => ['local_transfer_id'], 'text' => 'remarks'],
         WorkerContract::class => ['relations' => ['worker'], 'pointers' => ['worker_id'], 'text' => null],
-        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id', 'outsource_renewal_worker_id', 'permit_renewal_worker_id', 'worker_id'], 'text' => null],
+        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id', 'outsource_renewal_worker_id', 'permit_renewal_worker_id', 'worker_id', 'contractor_id'], 'text' => null],
+        PaymentRequestFile::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id'], 'text' => null],
     ];
 
     /**
@@ -227,8 +229,8 @@ class ActivityLog extends Model
         'cv_printed_at' => 'CV printed', 'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'plks_printed_at' => 'Received from JIM',
         'is_ptm' => 'PTM', 'ptm_at' => 'PTM on', 'no_plks_at' => 'No PLKS since', 'no_plks_reason' => 'No PLKS reason',
         'no_green_card_at' => 'No green card since',
-        'gc_processed_at' => 'GC/TP processed', 'gc_processed_by' => 'GC/TP processed by', 'gc_by_employer' => 'Green card paid by the employer', 'gc_paid_at' => 'Green card paid',
-        'eclab_receipt_no' => 'e-CLAB receipt no.',
+        'gc_processed_at' => 'GC/TP processed', 'gc_processed_by' => 'GC/TP processed by', 'gc_by_employer' => 'Green card paid by the employer', 'gc_paid_at' => 'Green card paid', 'proforma_invoice' => 'Proforma invoice no.',
+        'eclab_payment_ref' => 'e-CLAB payment ref. no.',
     ];
 
     /** Seeding and the legacy import write thousands of records: not a person's doing (withoutRecording). */
@@ -464,6 +466,7 @@ class ActivityLog extends Model
             $part instanceof DoneMark => $part->isUndo() ? 'done undone' : 'marked as done',
             $part instanceof WorkerContract => 'contract',
             $part instanceof PaymentRequestWorker => $part->name !== '' ? "{$part->name} ({$part->passport_no})" : 'worker',
+            $part instanceof PaymentRequestFile => "receipt {$part->file_name}",
             method_exists($part, 'stepLabel') => $part->isReturned() ? 'returned at “'.$part->stepLabel().'”' : $part->stepLabel(),
             default => 'tracking log',
         };

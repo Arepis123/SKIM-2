@@ -109,7 +109,7 @@ class ApprovalRequest extends Model
             VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
             PermitRenewal::class => ['contractor', 'workers'],
             OutsourceRenewal::class => ['workers.contractor'],
-            PaymentRequest::class => ['renewal', 'contractor', 'receipt', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
+            PaymentRequest::class => ['renewal', 'contractor', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
         ])];
     }
 
@@ -211,7 +211,7 @@ class ApprovalRequest extends Model
             ->orWhereHasMorph('subject', [OutsourceRenewal::class], fn ($s) => $s->where('workorder_no', 'like', $like)
                 ->orWhere('nationality', 'like', $like))
             ->orWhereHasMorph('subject', [PaymentRequest::class], fn ($s) => $s->where('reference_no', 'like', $like)
-                ->orWhereHas('contractor', $named)
+                ->orWhereHas('contractor', $named)->orWhereHas('lines.contractor', $named)
                 ->orWhereHas('renewal', fn ($r) => $r->where('workorder_no', 'like', $like))
                 ->orWhereHas('lines.permitRenewalWorker.renewal', fn ($r) => $r->where('workorder_no', 'like', $like))));
     }

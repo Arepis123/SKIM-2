@@ -37,7 +37,7 @@ class PermitRenewalWorker extends Model
             'date_of_birth' => 'date', 'new_passport_expires_at' => 'date', 'permit_expires_at' => 'date', 'new_permit_expires_at' => 'date',
             'held_at' => 'date', 'jim_submitted_at' => 'date', 'jim_received_at' => 'date', 'tp_received_at' => 'date',
             'contractor_told_at' => 'date', 'completed_at' => 'date', 'paid_at' => 'date', 'without_lanjutan' => 'boolean',
-            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'gc_paid_at' => 'date', 'without_gc' => 'boolean',
+            'gc_processed_at' => 'date', 'gc_by_employer' => 'boolean', 'without_gc' => 'boolean',
         ];
     }
 
@@ -107,28 +107,23 @@ class PermitRenewalWorker extends Model
     {
         return match ($step) {
             'submitted' => ! $this->hasPaymentFor('lanjutan'),
-            'gc_processed' => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
     }
 
     /**
-     * The workers of renewals still being worked on who may need a payment request for $purpose, Lanjutan or green card
-     * (canBeInPaymentFor() tells who does).
+     * The workers of renewals still being worked on who may need a payment request for $purpose: Lanjutan
+     * (canBeInPaymentFor() tells who does). Green cards are claimed back: greenCardsToClaim().
      *
      * @return Builder<PermitRenewalWorker>
      */
     public static function waitingToBePaidFor(string $purpose): Builder
     {
         return self::query()->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())
-            ->where('stage', match ($purpose) {
-                'lanjutan' => 'submitted',
-                'green_card' => 'gc_processed',
-                default => '',
-            });
+            ->where('stage', $purpose === 'lanjutan' ? 'submitted' : '');
     }
 
-    /** Lanjutan once submitted to FWCMS/JIM, the green card once processed. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */
+    /** Lanjutan once submitted to FWCMS/JIM, or a green card to claim back. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */
     public function canBeInPaymentFor(string $purpose): bool
     {
         return $this->isWaitingToBePaidFor($purpose);
@@ -143,8 +138,7 @@ class PermitRenewalWorker extends Model
             'submitted' => $this->paymentLabel('lanjutan', 'Lanjutan payment'),
             'paid' => 'With JIM',
             'jim_received' => 'To process GC/TP',
-            'gc_processed' => $this->paymentLabel('green_card', 'GC payment'),
-            'gc_paid' => 'To record TP CIDB',
+            'gc_processed' => 'To record TP CIDB',
             'tp_received' => $this->renewal->isFromEclab() ? 'To upload to e-CLAB' : 'To notify contractor',
             'contractor_told' => 'Passport to collect',
             default => 'Done',

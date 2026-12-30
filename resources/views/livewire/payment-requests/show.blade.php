@@ -1,13 +1,12 @@
-{{-- Renewal > Payment Requests > details: how much, for whom and why, its workers with their amounts, and its approval;
-     marked paid, sent again and cancelled here --}}
+{{-- Renewal > Payment Requests > details: how much, for whom and why, its workers with their amounts, a green card
+     claim's receipts, and its approval; marked paid, sent again and cancelled here --}}
 <div class="list-page">
     @php
         $request = $paymentRequest;
         $renewals = $request->renewals();
         $lines = $request->lines;
         $toDecide = $request->isInApproval() && $request->approvalRequest?->canBeDecidedBy(auth()->user());
-        $receiptGone = $request->isOpen() ? $request->receiptGone() : null;
-        $paidByContractor = $request->paidByContractorLabel();
+        $eclabPayments = $request->eclabPaymentRefs();
         $severalContractors = $request->contractorName() === null;
     @endphp
 
@@ -49,7 +48,7 @@
         </x-stat>
 
         <x-stat label="Workers" icon="users" color="blue" :value="$request->workers_count">
-            {{ $request->contractorName() ?? 'Of more than one contractor' }}
+            {{ $request->contractorName() ?? 'Of '.($request->contractorsLabel() ?? 'more than one contractor') }}
         </x-stat>
 
         <x-stat label="Requested" icon="calendar" color="amber" :value="$request->created_at->format('d M Y')">
@@ -68,11 +67,6 @@
 
     <div class="application-form">
         <x-callout-stack>
-            @if ($receiptGone)
-                <div class="approval-callout">
-                    <flux:callout variant="danger" icon="circle-exclamation-point" heading="The contractor's receipt was cancelled" :text="$receiptGone" />
-                </div>
-            @endif
             @if ($request->status === 'cancelled')
                 <div class="approval-callout is-info">
                     <flux:callout icon="circle-x" :heading="'Cancelled by '.$request->cancelled_by.' on '.$request->cancelled_at->format('d M Y')" :text="'Reason: '.$request->cancel_reason" />
@@ -91,18 +85,19 @@
                 </div>
                 <div>
                     <flux:text>Contractor</flux:text>
-                    <flux:heading>{{ $request->contractorName() ?? 'More than one' }}</flux:heading>
+                    <flux:heading>{{ $request->contractorName() ?? $request->contractorsLabel() ?? 'More than one' }}</flux:heading>
                 </div>
-                @if ($paidByContractor)
+                {{-- Of several contractors: beside each worker below --}}
+                @if ($eclabPayments->isNotEmpty() && ! $severalContractors)
                     <div>
-                        <flux:text>Paid by the contractor with</flux:text>
-                        <flux:heading>
-                            @if ($request->receipt && auth()->user()->canOpen('finance'))
-                                <flux:link :href="route('finance.receipts.show', $request->receipt)" variant="ghost" wire:navigate>{{ $paidByContractor }}</flux:link>
-                            @else
-                                {{ $paidByContractor }}
-                            @endif
-                        </flux:heading>
+                        <flux:text>e-CLAB payment ref. no.</flux:text>
+                        <flux:heading>{{ $eclabPayments->join(', ', ' and ') }}</flux:heading>
+                    </div>
+                @endif
+                @if ($request->isClaim())
+                    <div>
+                        <flux:text>Pay back to</flux:text>
+                        <flux:heading>{{ $request->requested_by }}</flux:heading>
                     </div>
                 @endif
                 <div>
@@ -126,11 +121,14 @@
                     <flux:table.column>Passport no.</flux:table.column>
                     @if ($severalContractors)
                         <flux:table.column>Contractor</flux:table.column>
+                        @if ($eclabPayments->isNotEmpty())
+                            <flux:table.column>e-CLAB payment ref. no.</flux:table.column>
+                        @endif
                     @endif
                     @if ($renewals->count() > 1)
                         <flux:table.column>Renewal</flux:table.column>
                     @endif
-                    @if ($request->purpose === 'green_card')
+                    @if ($request->isClaim())
                         <flux:table.column>Proforma invoice</flux:table.column>
                     @endif
                     <flux:table.column align="end">Amount (RM)</flux:table.column>
@@ -149,12 +147,15 @@
                             <flux:table.cell>{{ $line->passport_no }}</flux:table.cell>
                             @if ($severalContractors)
                                 <flux:table.cell class="cell-name">{{ $line->contractorName() }}</flux:table.cell>
+                                @if ($eclabPayments->isNotEmpty())
+                                    <flux:table.cell>{{ $line->eclab_payment_ref ?? '—' }}</flux:table.cell>
+                                @endif
                             @endif
                             @if ($renewals->count() > 1)
                                 <flux:table.cell>{{ $line->renewal()?->workorder_no ?? '—' }}</flux:table.cell>
                             @endif
-                            @if ($request->purpose === 'green_card')
-                                <flux:table.cell>{{ $line->proformaInvoice() ?? '—' }}</flux:table.cell>
+                            @if ($request->isClaim())
+                                <flux:table.cell>{{ $line->proforma_invoice ?? '—' }}</flux:table.cell>
                             @endif
                             <flux:table.cell align="end" class="tabular">{{ number_format((float) $line->amount, 2) }}</flux:table.cell>
                         </flux:table.row>
@@ -162,6 +163,39 @@
                 </flux:table.rows>
             </flux:table>
         </flux:card>
+
+        @if ($request->isClaim())
+            <flux:card size="sm">
+                <div class="card-header">
+                    <flux:heading>Receipts</flux:heading>
+                    @if ($canAddFiles)
+                        <flux:modal.trigger name="payment-receipts">
+                            <flux:button size="sm">Upload</flux:button>
+                        </flux:modal.trigger>
+                    @endif
+                </div>
+                @if ($request->files->isEmpty())
+                    <flux:text class="card-header-text">None uploaded.</flux:text>
+                @else
+                    <div class="item-list">
+                        @foreach ($request->files as $file)
+                            <div class="item-row" wire:key="file-{{ $file->id }}">
+                                <div class="item-row-text">
+                                    <div class="truncate" title="{{ $file->file_name }}"><flux:text variant="strong">{{ $file->file_name }}</flux:text></div>
+                                    <flux:text size="sm">{{ \Illuminate\Support\Number::fileSize($file->size) }} · {{ $file->uploaded_by }}, {{ $file->created_at->format('d M Y') }}</flux:text>
+                                </div>
+                                <div>
+                                    <flux:button variant="ghost" size="sm" icon="download" wire:click="downloadFile({{ $file->id }})" aria-label="Download {{ $file->file_name }}" />
+                                    @if ($file->canBeDeletedBy(auth()->user()))
+                                        <flux:button variant="ghost" size="sm" icon="trash" wire:click="confirmDeleteFile({{ $file->id }})" aria-label="Delete {{ $file->file_name }}" />
+                                    @endif
+                                </div>
+                            </div>
+                        @endforeach
+                    </div>
+                @endif
+            </flux:card>
+        @endif
 
         @if ($request->approvalRequests->isNotEmpty())
             <flux:card size="sm">
@@ -190,6 +224,43 @@
             </form>
         @endif
     </flux:modal>
+
+    @if ($request->isClaim())
+        <flux:modal name="payment-receipts" class="save-view-modal" wire:close="resetFiles">
+            @if ($canAddFiles)
+                <form wire:submit="uploadFiles" class="modal-form">
+                    <flux:heading size="lg">Upload receipts</flux:heading>
+
+                    @include('livewire.payment-requests.partials.receipt-files')
+
+                    <div class="modal-actions">
+                        <flux:modal.close>
+                            <flux:button variant="filled">Cancel</flux:button>
+                        </flux:modal.close>
+                        <flux:button type="submit" variant="primary" :disabled="! $files">Upload</flux:button>
+                    </div>
+                </form>
+            @endif
+        </flux:modal>
+
+        <flux:modal name="payment-receipt-delete" class="save-view-modal">
+            @if ($deleting = $request->files->firstWhere('id', $deletingFileId))
+                <div class="modal-form">
+                    <div>
+                        <flux:heading size="lg">Delete {{ $deleting->file_name }}?</flux:heading>
+                        <flux:text class="card-header-text">This cannot be undone.</flux:text>
+                    </div>
+
+                    <div class="modal-actions">
+                        <flux:modal.close>
+                            <flux:button variant="filled">Cancel</flux:button>
+                        </flux:modal.close>
+                        <flux:button variant="danger" wire:click="deleteFile">Delete</flux:button>
+                    </div>
+                </div>
+            @endif
+        </flux:modal>
+    @endif
 
     <flux:modal name="payment-cancel" class="save-view-modal">
         @if ($canCancel)
