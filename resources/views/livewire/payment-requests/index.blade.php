@@ -1,12 +1,14 @@
-{{-- Renewal > Payment Requests: what CLAB pays out for the workers of its PLKS and outsource renewals, one row a request --}}
+{{-- Renewal > Payment Requests: what CLAB pays out for the workers of its PLKS and outsource renewals, and for green cards replaced; VDR > Payment Requests: for new workers. One row a request --}}
 <div class="list-page">
     @php
-        $edits = auth()->user()->can('edit-module', 'renewal');
-        $marksPaid = \App\Support\StatusLists::allows('payment.mark_paid', auth()->user());
+        $vdr = $module === 'vdr';
+        $kinds = \App\Models\PaymentRequest::kindsIn($module);
+        $edits = auth()->user()->can('edit-module', $module);
+        $marksPaid = \App\Support\StatusLists::allows(\App\Models\PaymentRequest::paidList($module), auth()->user());
     @endphp
 
     <x-breadcrumbs :items="[
-        ['label' => 'Renewal'],
+        ['label' => \App\Models\User::MODULES[$module]],
         ['label' => 'Payment Requests'],
     ]" />
 
@@ -14,12 +16,12 @@
         <div>
             <flux:heading size="xl" level="1">Payment Requests</flux:heading>
             <flux:subheading>
-                What CLAB pays out for the workers it renews, once approved: FOMEMA, Lanjutan and green cards. What a contractor pays CLAB is a <flux:link :href="route('renewals.advices.index')" wire:navigate>payment advice</flux:link>.
+                What CLAB pays out for {{ $vdr ? 'new workers, once approved: FOMEMA, PLKS and green cards' : 'the workers it renews, once approved: FOMEMA, Lanjutan and green cards' }}. What a contractor pays CLAB is a <flux:link :href="route($vdr ? 'vdr.advices.index' : 'renewals.advices.index')" wire:navigate>payment advice</flux:link>.
             </flux:subheading>
         </div>
 
         @if ($edits)
-            <flux:button variant="primary" :href="route('payment-requests.create')" wire:navigate>New payment request</flux:button>
+            <flux:button variant="primary" :href="\App\Models\PaymentRequest::pageIn($module, 'create')" wire:navigate>New payment request</flux:button>
         @endif
     </div>
 
@@ -72,16 +74,18 @@
 
     <div class="filter-area">
         <div class="list-filters">
-            <flux:input wire:model.live.debounce.300ms="search" icon="search" placeholder="Search reference, worker, passport, workorder, e-CLAB ref. or proforma no...." clearable class="list-search" />
+            <flux:input wire:model.live.debounce.300ms="search" icon="search" :placeholder="$vdr ? 'Search reference, worker, passport, batch, workorder or proforma no....' : 'Search reference, worker, passport, workorder, e-CLAB ref. or proforma no....'" clearable class="list-search" />
 
-            <flux:select wire:model.live="kind" variant="listbox" placeholder="PLKS and outsource" class="list-status" clearable>
-                @foreach (\App\Models\PaymentRequest::KINDS as $key => $label)
-                    <flux:select.option :value="$key">{{ $label }}</flux:select.option>
-                @endforeach
-            </flux:select>
+            @if (count($kinds) > 1)
+                <flux:select wire:model.live="kind" variant="listbox" placeholder="All types" class="list-status" clearable>
+                    @foreach ($kinds as $key => $label)
+                        <flux:select.option :value="$key">{{ $label }}</flux:select.option>
+                    @endforeach
+                </flux:select>
+            @endif
 
             <flux:select wire:model.live="purpose" variant="listbox" placeholder="All payments" class="list-status" clearable>
-                @foreach (\App\Models\PaymentRequest::PURPOSES as $key => $meta)
+                @foreach (\App\Models\PaymentRequest::purposesFor(array_key_first($kinds)) as $key => $meta)
                     <flux:select.option :value="$key">{{ $meta['label'] }}</flux:select.option>
                 @endforeach
             </flux:select>
@@ -117,7 +121,7 @@
                 <flux:table.column>Reference no.</flux:table.column>
                 <flux:table.column>For</flux:table.column>
                 <flux:table.column>Contractor</flux:table.column>
-                <flux:table.column>Renewal</flux:table.column>
+                <flux:table.column>{{ $vdr ? 'Batch no.' : 'Workorder no.' }}</flux:table.column>
                 <flux:table.column>Workers</flux:table.column>
                 <flux:table.column align="end">Amount</flux:table.column>
                 <flux:table.column>Status</flux:table.column>
@@ -128,7 +132,7 @@
             <flux:table.rows>
                 @forelse ($this->requests as $request)
                     @php
-                        $page = route('payment-requests.show', $request);
+                        $page = $request->page();
                         // Waiting for this user's decision, as its approver or their stand-in: made in Notifications
                         $mine = $request->isInApproval() && $request->approvalRequest?->canBeDecidedBy(auth()->user());
                     @endphp
@@ -138,11 +142,13 @@
                         </flux:table.cell>
                         <flux:table.cell>
                             {{ $request->purposeLabel() }}
-                            <flux:text size="sm">{{ $request->kindLabel() }}</flux:text>
+                            @if (count($kinds) > 1)
+                                <flux:text size="sm">{{ $request->kindLabel() }}</flux:text>
+                            @endif
                         </flux:table.cell>
                         <flux:table.cell class="cell-name">{{ $request->contractorName() ?? $request->contractorsLabel() ?? 'More than one' }}</flux:table.cell>
                         <flux:table.cell>
-                            @include('livewire.payment-requests.partials.renewal-links', ['renewals' => $request->renewals()])
+                            @include('livewire.payment-requests.partials.renewal-links')
                         </flux:table.cell>
                         <flux:table.cell class="tabular">{{ $request->workers_count }}</flux:table.cell>
                         <flux:table.cell align="end" class="tabular">{{ $request->amountLabel() }}</flux:table.cell>
@@ -162,14 +168,14 @@
                                         <flux:menu.item icon="user-check" :href="route('notifications', ['request' => $request->approvalRequest->id])" wire:navigate>Open the request</flux:menu.item>
                                     @endif
                                     @if ($marksPaid && $request->status === 'approved')
-                                        <flux:menu.item icon="circle-check" :href="route('payment-requests.show', [$request, 'action' => 'paid'])" wire:navigate>{{ $request->isAdvance() ? 'Mark as transferred' : 'Mark as paid' }}</flux:menu.item>
+                                        <flux:menu.item icon="circle-check" :href="$request->page(['action' => 'paid'])" wire:navigate>{{ $request->isAdvance() ? 'Mark as transferred' : 'Mark as paid' }}</flux:menu.item>
                                     @endif
                                     @if ($request->isReceiptToCome() && $edits)
-                                        <flux:menu.item icon="receipt-text" :href="route('payment-requests.show', [$request, 'action' => 'proof'])" wire:navigate>Add invoice or receipt</flux:menu.item>
+                                        <flux:menu.item icon="receipt-text" :href="$request->page(['action' => 'proof'])" wire:navigate>Add invoice or receipt</flux:menu.item>
                                     @endif
                                     @if ($edits && $request->isOpen() && $request->goesOn())
                                         <flux:menu.separator />
-                                        <flux:menu.item icon="circle-x" variant="danger" :href="route('payment-requests.show', [$request, 'action' => 'cancel'])" wire:navigate>Cancel request</flux:menu.item>
+                                        <flux:menu.item icon="circle-x" variant="danger" :href="$request->page(['action' => 'cancel'])" wire:navigate>Cancel request</flux:menu.item>
                                     @endif
                                 </flux:menu>
                             </flux:dropdown>

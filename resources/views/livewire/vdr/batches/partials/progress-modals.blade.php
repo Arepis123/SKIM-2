@@ -235,7 +235,7 @@
         <form wire:submit="submitToJim" class="modal-form">
             <div>
                 <flux:heading size="lg">Submit to JIM for batch {{ $batch->batch_no }}</flux:heading>
-                <flux:text class="card-header-text">For the workers' first work permits (PLKS). Record each PLKS once it is received from JIM.</flux:text>
+                <flux:text class="card-header-text">For the workers' first work permits (PLKS). Next, request the PLKS payment.</flux:text>
             </div>
 
             @include('livewire.vdr.batches.partials.progress-workers', ['stepWorkers' => $toSubmit])
@@ -254,27 +254,31 @@
     @endif
 </flux:modal>
 
-{{-- With their PLKS: the workers whose CIDB green cards were processed, on a proforma invoice, or received --}}
+{{-- With their PLKS: the workers whose CIDB green cards were processed, on a proforma invoice, with the money transferred or
+     paid by the employer (employer), or received --}}
 <flux:modal name="batch-green-card" class="picker-modal">
-    @if (isset($steps['green-card']))
+    @if (isset($steps[$greenCardStep === 'employer' ? 'green-card-payment' : 'green-card']))
         @php
+            $gcEmployer = $greenCardStep === 'employer';
             $gcProcessed = $greenCardStep !== 'received';
             [$toProcess, $toReceive] = [$batch->greenCardWaiting('processed'), $batch->greenCardWaiting('received')];
-            $gcWorkers = $gcProcessed ? $toProcess : $toReceive;
+            $gcWorkers = match (true) { $gcEmployer => $batch->greenCardWaiting('employer'), $gcProcessed => $toProcess, default => $toReceive };
         @endphp
         <form wire:submit="recordGreenCards" class="modal-form">
             <div>
-                <flux:heading size="lg">Record green card for batch {{ $batch->batch_no }}</flux:heading>
-                <flux:text class="card-header-text">Tick the workers whose CIDB green card (GC) was {{ $gcProcessed ? 'processed' : 'received' }} on this date. The others can be recorded later.</flux:text>
+                <flux:heading size="lg">{{ $gcEmployer ? 'Green card paid by the employer' : "Record green card for batch {$batch->batch_no}" }}</flux:heading>
+                <flux:text class="card-header-text">Tick the workers whose CIDB green card (GC) was {{ $gcProcessed ? 'processed' : 'received' }} on this date. {{ $gcEmployer ? 'No payment is requested for them.' : 'The others can be recorded later.' }}</flux:text>
             </div>
 
             <div class="modal-fields">
-                <flux:radio.group wire:model.live="greenCardStep" label="What happened" variant="segmented">
-                    <flux:radio value="processed" :label="'Processed ('.$toProcess->count().' waiting)'" :disabled="$toProcess->isEmpty()" />
-                    <flux:radio value="received" :label="'Received ('.$toReceive->count().' waiting)'" :disabled="$toReceive->isEmpty()" />
-                </flux:radio.group>
+                @unless ($gcEmployer)
+                    <flux:radio.group wire:model.live="greenCardStep" label="What happened" variant="segmented">
+                        <flux:radio value="processed" :label="'Processed ('.$toProcess->count().' waiting)'" :disabled="$toProcess->isEmpty()" />
+                        <flux:radio value="received" :label="'Received ('.$toReceive->count().' waiting)'" :disabled="$toReceive->isEmpty()" />
+                    </flux:radio.group>
+                @endunless
 
-                <flux:date-picker wire:model="actionDate" :label="$gcProcessed ? 'Processed on' : 'Received on'" :max="today()->toDateString()" :min="$gcWorkers->min($gcProcessed ? 'plks_printed_at' : 'green_card_processed_at')?->toDateString()" />
+                <flux:date-picker wire:model="actionDate" :label="$gcProcessed ? 'Processed on' : 'Received on'" :max="today()->toDateString()" :min="$gcWorkers->map(fn ($worker) => $this->greenCardSince($worker))->filter()->min()?->toDateString()" />
 
                 @if ($gcProcessed)
                     <flux:field>
@@ -293,7 +297,7 @@
                 <div class="worker-entries mt-3">
                     @foreach ($gcWorkers as $worker)
                         <flux:checkbox :value="(string) $worker->id" :label="$worker->name" wire:key="green-card-{{ $greenCardStep }}-{{ $worker->id }}"
-                            :description="$worker->passport_no.' · '.($gcProcessed ? 'PLKS received '.$worker->plks_printed_at->format('d M Y') : 'processed '.$worker->green_card_processed_at->format('d M Y'))" />
+                            :description="$worker->passport_no.' · '.match (true) { $gcEmployer => 'PLKS received '.$worker->plks_printed_at->format('d M Y'), $gcProcessed => 'money transferred '.$worker->greenCardTransferredOn()->format('d M Y'), default => 'processed '.$worker->green_card_processed_at->format('d M Y') }" />
                     @endforeach
                 </div>
             </flux:checkbox.group>

@@ -6,6 +6,7 @@ use App\Livewire\Concerns\SearchesContractors;
 use App\Models\Contractor;
 use App\Models\PaymentRequest;
 use App\Models\PaymentRequestWorker;
+use App\Models\VdrWorkorder;
 use App\Models\Worker;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
@@ -15,15 +16,17 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection as SupportCollection;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Layout;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
- * Renewal > Payment Requests: what CLAB pays out for the workers of its PLKS and outsource renewals (PaymentRequest),
- * newest first. A row opens the request (Show), where it is marked paid, sent again or cancelled, and given the invoice
- * and the receipt of green cards; its menu goes straight to one of those. New ones are asked for on a page of their own (Create).
+ * Renewal > Payment Requests and VDR > Payment Requests (module): what CLAB pays out for the workers of its PLKS and
+ * outsource renewals and for green cards replaced, or for new workers (PaymentRequest), newest first. A row opens the
+ * request (Show), where it is marked paid, sent again or cancelled, and given the invoice and the receipt of green cards;
+ * its menu goes straight to one of those. New ones are asked for on a page of their own (Create).
  */
 #[Layout('layouts.app')]
 #[Title('Payment Requests')]
@@ -31,10 +34,14 @@ class Index extends Component
 {
     use SearchesContractors, WithPagination;
 
+    /** renewal or vdr (User::MODULES), from the route. */
+    #[Locked]
+    public string $module = 'renewal';
+
     #[Url(except: '')]
     public string $search = '';
 
-    /** A PaymentRequest::KINDS key. */
+    /** A PaymentRequest::kindsIn() key of the module. */
     #[Url(as: 'type', except: '')]
     public string $kind = '';
 
@@ -56,8 +63,10 @@ class Index extends Component
     /** What is typed in the contractor picker. */
     public string $contractorSearch = '';
 
-    public function mount(): void
+    public function mount(string $module = 'renewal'): void
     {
+        $this->module = $module;
+
         if (session()->has('toast')) {
             Flux::toast(variant: 'success', text: session('toast'));
         }
@@ -86,21 +95,21 @@ class Index extends Component
     #[Computed]
     public function toPay(): SupportCollection
     {
-        return PaymentRequest::toPayBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
+        return PaymentRequest::inModule($this->module)->toPayBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
     }
 
     /** @return SupportCollection<int, string> the reference nos. of those in approval at a step the current user decides, in Notifications */
     #[Computed]
     public function waitingForDecision(): SupportCollection
     {
-        return PaymentRequest::waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
+        return PaymentRequest::inModule($this->module)->waitingForDecisionBy(auth()->user())->orderBy('updated_at')->pluck('reference_no');
     }
 
     /** @return SupportCollection<int, string> the reference nos. of the user's own for green cards, the money transferred to them, without all invoices and a receipt yet, longest waiting first */
     #[Computed]
     public function receiptToCome(): SupportCollection
     {
-        return PaymentRequest::receiptToComeFrom(auth()->user())->orderBy('paid_at')->orderBy('id')->pluck('reference_no');
+        return PaymentRequest::inModule($this->module)->receiptToComeFrom(auth()->user())->orderBy('paid_at')->orderBy('id')->pluck('reference_no');
     }
 
     /** A callout's button: only those it is about. */
@@ -114,12 +123,16 @@ class Index extends Component
     #[Computed]
     public function contractorOptions(): Collection
     {
+        $lines = fn () => PaymentRequestWorker::query()->whereHas('paymentRequest', fn (Builder $request) => $request->inModule($this->module));
+
         return $this->contractorOptionsFor(
             Contractor::includingClab()->where(fn (Builder $q) => $q
-                ->whereIn('contractors.id', PaymentRequest::query()->whereNotNull('contractor_id')->select('contractor_id'))
-                ->orWhereIn('contractors.id', PaymentRequestWorker::query()->whereNotNull('contractor_id')->select('contractor_id'))
-                ->orWhereIn('contractors.id', Worker::query()->whereNotNull('contractor_id')
-                    ->whereIn('id', PaymentRequestWorker::query()->whereNotNull('worker_id')->select('worker_id'))->select('contractor_id'))),
+                ->whereIn('contractors.id', PaymentRequest::inModule($this->module)->whereNotNull('contractor_id')->select('contractor_id'))
+                ->when($this->module === 'vdr',
+                    fn (Builder $q) => $q->orWhereIn('contractors.id', VdrWorkorder::whereHas('workers', fn (Builder $worker) => $worker->whereIn('vdr_batch_workers.id', $lines()->select('vdr_batch_worker_id')))->select('contractor_id')),
+                    fn (Builder $q) => $q->orWhereIn('contractors.id', $lines()->whereNotNull('contractor_id')->select('contractor_id'))
+                        ->orWhereIn('contractors.id', Worker::query()->whereNotNull('contractor_id')
+                            ->whereIn('id', $lines()->whereNotNull('worker_id')->select('worker_id'))->select('contractor_id')))),
             $this->contractorSearch, (string) $this->contractorId);
     }
 
@@ -128,8 +141,8 @@ class Index extends Component
     {
         $term = '%'.trim($this->search).'%';
 
-        return PaymentRequest::query()->with(PaymentRequest::forList())
-            ->when(isset(PaymentRequest::KINDS[$this->kind]), fn (Builder $query) => $query->where('kind', $this->kind))
+        return PaymentRequest::inModule($this->module)->with(PaymentRequest::forList())
+            ->when(isset(PaymentRequest::kindsIn($this->module)[$this->kind]), fn (Builder $query) => $query->where('kind', $this->kind))
             ->when(isset(PaymentRequest::PURPOSES[$this->purpose]), fn (Builder $query) => $query->where('purpose', $this->purpose))
             ->when($this->status === 'open', fn (Builder $query) => $query->whereIn('status', PaymentRequest::OPEN_STAGES))
             ->when($this->status === 'receipt_to_come', fn (Builder $query) => $query->receiptToCome())
@@ -145,7 +158,11 @@ class Index extends Component
                     ->orWhereHas('permitRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
                         ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))
                     ->orWhereHas('outsourceRenewalWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
-                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))))))
+                        ->orWhereHas('renewal', fn (Builder $renewal) => $renewal->where('workorder_no', 'like', $term)))
+                    ->orWhereHas('greenCardReplacement', fn (Builder $replacement) => $replacement->where('proforma_invoice', 'like', $term)->orWhere('workorder_no', 'like', $term))
+                    ->orWhereHas('vdrBatchWorker', fn (Builder $worker) => $worker->where('proforma_invoice', 'like', $term)
+                        ->orWhereHas('batch', fn (Builder $batch) => $batch->where('batch_no', 'like', $term)
+                            ->orWhereHas('workorder', fn (Builder $workorder) => $workorder->where('workorder_no', 'like', $term))))))))
             ->latest('id')->paginate(15);
     }
 

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\IsPaidForInRenewal;
 use App\Models\Concerns\KeepsRenewalStatus;
 use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -158,6 +159,25 @@ class OutsourceRenewalWorker extends Model
             self::RESULT_STAGE => ! $this->hasPaymentFor('green_card'),
             default => true,
         };
+    }
+
+    /** @return Builder<self> those whose Lanjutan payment can be asked for (canBeInPaymentFor()), as waitingForGreenCard() is for green cards */
+    public static function waitingForLanjutan(): Builder
+    {
+        return self::notAskedFor('lanjutan')->where('stage', 'submitted')->whereNull('outcome');
+    }
+
+    /**
+     * Those still before FWCMS whose FOMEMA payment is to be asked for: the checkup once they are registered, or ($purpose
+     * fomema_appeal) the appeal once it is recorded, as one found unfit may go home instead.
+     *
+     * @return Builder<self>
+     */
+    public static function waitingForFomema(string $purpose = 'fomema'): Builder
+    {
+        return self::notAskedFor($purpose)->whereHas('renewal', fn (Builder $renewal) => $renewal->where('outsource_renewals.status', '!=', 'approval_rejected'))
+            ->where(fn (Builder $query) => $query->whereNull('stage')->orWhere('stage', 'approved'))->whereNull('outcome')
+            ->whereNotNull($purpose === 'fomema_appeal' ? 'fomema_appealed_at' : 'fomema_registered_at');
     }
 
     /**

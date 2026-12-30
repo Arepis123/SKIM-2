@@ -3,7 +3,7 @@
     <div>
         <flux:heading size="lg">FOMEMA Fees</flux:heading>
         <flux:text>
-            What a FOMEMA checkup payment request is for, PLKS or outsource. A change applies to requests asked for after it: those already asked for keep their amounts.
+            What a FOMEMA checkup payment request is for, in Renewal or VDR. A change applies to requests asked for after it: those already asked for keep their amounts.
             A FOMEMA appeal has none here, as staff key in each worker's amount by the appeal tests.
         </flux:text>
     </div>

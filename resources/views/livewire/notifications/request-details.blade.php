@@ -108,8 +108,8 @@
                     <x-request-fact label="Contractor" :value="$subject->contractorName() ?? $subject->contractorsLabel() ?? 'More than one'" />
                     @if (($eclabPayments = $subject->eclabPaymentRefs())->isNotEmpty())
                         <x-request-fact label="e-CLAB payment ref. no." :value="$eclabPayments->join(', ', ' and ')" wide />
-                    @elseif ($subject->isPlks() || $subject->isAdvance())
-                        <x-request-fact :label="$subject->kindLabel().' '.str('renewal')->plural($subject->renewals()->count())" :value="$subject->renewals()->pluck('workorder_no')->join(', ')" wide />
+                    @elseif ($subject->isPlks() || $subject->isVdr() || $subject->isAdvance())
+                        <x-request-fact :label="ucfirst($subject->applicationsName($subject->renewals()->count()))" :value="$subject->renewals()->map(fn ($renewal) => \App\Models\PaymentRequest::numberOf($renewal))->join(', ')" wide />
                     @else
                         <x-request-fact label="Outsource renewal" :value="$subject->renewal->workorder_no.' · '.$subject->renewal->nationality" />
                     @endif

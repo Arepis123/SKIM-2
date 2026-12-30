@@ -138,10 +138,8 @@
                                 <flux:button variant="primary" disabled>{{ $next['action'] }}</flux:button>
                             </div>
                         </flux:tooltip>
-                    @elseif (isset($next['page']))
-                        <flux:button variant="primary" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => $next['page'], ...$fromHere])" wire:navigate>{{ $next['action'] }}</flux:button>
                     @else
-                        <flux:button variant="primary" wire:click="startProgress('{{ array_key_first($steps) }}')">{{ $next['action'] }}</flux:button>
+                        <x-vdr-step-action :stage="array_key_first($steps)" :step="$next" :$batch :$fromHere variant="primary" />
                     @endif
                 @elseif ($canCloseOff)
                     <flux:button variant="primary" wire:click="startCloseOff">Close off</flux:button>
@@ -248,11 +246,7 @@
                         </flux:callout.text>
                         @if ($editsVdr && ! $loop->first)
                             <x-slot name="actions">
-                                @if (isset($step['page']))
-                                    <flux:button size="sm" :href="route('vdr.batches.record', ['batch' => $batch, 'stage' => $step['page'], ...$fromHere])" wire:navigate>{{ $step['action'] }}</flux:button>
-                                @else
-                                    <flux:button size="sm" wire:click="startProgress('{{ $key }}')">{{ $step['action'] }}</flux:button>
-                                @endif
+                                <x-vdr-step-action :stage="$key" :$step :$batch :$fromHere size="sm" />
                             </x-slot>
                         @endif
                     </flux:callout>
@@ -349,6 +343,12 @@
         <flux:tabs wire:model.live="tab" scrollable>
             <flux:tab name="workers">Workers</flux:tab>
             <flux:tab name="approval">Approval</flux:tab>
+            <flux:tab name="payments">
+                Payment Requests
+                @if ($openPayments = $payments->filter->isOpen()->count())
+                    <flux:badge size="sm" color="amber" class="tab-count">{{ $openPayments }}</flux:badge>
+                @endif
+            </flux:tab>
             <flux:tab name="documents">Documents &amp; Payment</flux:tab>
             <flux:tab name="log">
                 Tracking Log
@@ -418,6 +418,12 @@
             @else
                 <x-approval-rounds :requests="$batch->approvalRequests" what="batch" />
             @endif
+        </flux:tab.panel>
+
+        {{-- What CLAB pays out for its workers, only listed: made, paid and cancelled in VDR > Payment Requests --}}
+        <flux:tab.panel name="payments" class="tab-panel">
+            @include('livewire.payment-requests.partials.renewal-list', ['renewal' => $batch, 'requestFor' => $editsVdr ? $batch->nextPayment() : null,
+                'none' => 'FOMEMA is requested once workers arrive, the PLKS once they are submitted to JIM, and the green card once their PLKS is received.'])
         </flux:tab.panel>
 
         {{-- Its payment advice, then the files kept on the batch --}}
@@ -536,6 +542,10 @@
                         <div>
                             <flux:text>Submitted to JIM</flux:text>
                             <flux:heading>{{ $dates('jim_submitted_at') }}</flux:heading>
+                        </div>
+                        <div>
+                            <flux:text>PLKS paid</flux:text>
+                            <flux:heading>{{ $dates('plks_paid_at') }}</flux:heading>
                         </div>
                         <div>
                             <flux:text>Received from JIM</flux:text>

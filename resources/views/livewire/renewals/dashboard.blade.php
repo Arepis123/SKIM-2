@@ -1,8 +1,9 @@
-{{-- Renewal > Dashboard, a tab each. PLKS renewal: workers due for counter renewal, renewals at each stage and those to
-     follow up, how long this year's renewals took, applications each month by channel and Special Pass ones (as the legacy
-     renewal dashboard had), and the contractors with the most workers due. Outsource renewal: its figures, permits ending
-     each month and how far their workers are, where the workers stand from due to their new contract, those closest to
-     their permit's end, renewals to follow up, and the arrival batches due --}}
+{{-- Renewal > Dashboard, a tab each, starting with the workorders whose payment is still to be asked for. PLKS renewal:
+     contractors with workers due and no FOMEMA request yet, workers due for counter renewal, renewals at each stage and
+     those to follow up, how long this year's renewals took, applications each month by channel and Special Pass ones (as
+     the legacy renewal dashboard had), and the contractors with the most workers due. Outsource renewal: its figures,
+     permits ending each month and how far their workers are, where the workers stand from due to their new contract, those
+     closest to their permit's end, renewals to follow up, and the arrival batches due --}}
 @php
     // Literal Tailwind classes per series, so Tailwind compiles them. Each pair is checked for colour-blind separation and
     // contrast on the card, light and dark.
@@ -73,6 +74,10 @@
             </flux:card>
 
             <div class="dashboard-grid dashboard-grid-2">
+                @include('livewire.renewals.partials.payments-to-request', ['kind' => 'plks', 'lists' => $this->paymentsToRequest('plks')])
+
+                @include('livewire.renewals.partials.fomema-contractors')
+
                 <flux:card size="sm" class="flex flex-col gap-3">
                     <div>
                         <flux:heading>Renewals in progress</flux:heading>
@@ -197,6 +202,8 @@
             </flux:card>
 
             <div class="dashboard-grid dashboard-grid-2">
+                @include('livewire.renewals.partials.payments-to-request', ['kind' => 'outsource', 'lists' => $this->paymentsToRequest('outsource')])
+
                 {{-- Stacked: how many permits end each month, and how far their workers are, so a month still to cover shows --}}
                 @php
                     $permitMonths = $this->permitMonths;

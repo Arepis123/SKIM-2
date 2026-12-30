@@ -138,13 +138,14 @@
                     <flux:callout.text>
                         Renewed and with a contractor: CLAB places them again, one contract for each contractor.
                         <x-info about="the new contracts">
+                            <p>They are made in Labour &gt; Outsource Contracts.</p>
                             <p>The contract a worker is on with that contractor ends early the day the new one starts.</p>
                             <p>A worker back with CLAB needs none.</p>
                         </x-info>
                     </flux:callout.text>
-                    @if ($editsRenewals)
+                    @if ($editsRenewals && auth()->user()->can('edit-module', 'labour'))
                         <x-slot name="actions">
-                            <flux:button size="sm" :href="route('outsource-renewals.contracts', ['renewal' => $renewal->id])" wire:navigate>Make contracts</flux:button>
+                            <flux:button size="sm" :href="route('labour.contracts', ['tab' => 'renewed', 'search' => $renewal->workorder_no])" wire:navigate>Make contracts</flux:button>
                         </x-slot>
                     @endif
                 </flux:callout>

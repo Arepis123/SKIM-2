@@ -237,18 +237,21 @@ class RecordStage extends Component
     private function recordPermits()
     {
         $permits = $this->filled();
-        $submittedAt = $this->workers->whereIn('id', array_keys($permits))->max('jim_submitted_at');
+        // It comes once they were submitted, and paid for
+        $recorded = $this->workers->whereIn('id', array_keys($permits));
+        $submittedAt = $recorded->max('jim_submitted_at');
+        $earliest = max($submittedAt, $recorded->max('plks_paid_at'));
         $latestPermit = Worker::latestPermitExpiry(null, strtotime($this->actionDate) ? Carbon::parse($this->actionDate) : null);
         $this->validate([
             ...$this->entryRules(),
             'permitExpiry' => ['required', 'array', ...($permits ? ['required_array_keys:'.implode(',', array_keys($permits))] : [])],
             // Only of those with a permit: the others are left for later
             ...array_fill_keys(array_map(fn (int $id) => "permitExpiry.{$id}", array_keys($permits)), ['required', 'date', 'after:actionDate', 'before_or_equal:'.$latestPermit->toDateString()]),
-            'actionDate' => $this->dateRules($submittedAt),
+            'actionDate' => $this->dateRules($earliest),
         ], [
             'entries.*.regex' => Worker::PERMIT_NO_MESSAGE,
             'entries.*.unique' => 'Another worker has this permit no.',
-            'actionDate.after_or_equal' => "It can't be before they were submitted to JIM ({$submittedAt?->format('d M Y')}).",
+            'actionDate.after_or_equal' => "It can't be before ".($earliest == $submittedAt ? 'they were submitted to JIM' : 'the PLKS was paid')." ({$earliest?->format('d M Y')}).",
             'permitExpiry.*.before_or_equal' => 'A work permit lasts a year: at most '.$latestPermit->format('d M Y').'.',
         ], ['actionDate' => 'date received', 'entries.*' => 'permit no.', 'permitExpiry.*' => 'permit expiry']);
 
@@ -259,7 +262,7 @@ class RecordStage extends Component
 
         return $this->backToBatch(match (true) {
             $left > 0 => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} {$left} not received yet: record ".($left === 1 ? 'it' : 'them').' once received.',
-            default => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} Next: record their green cards.",
+            default => 'PLKS recorded for '.$this->counted(count($permits)).".{$this->leftOut()} Next: their green cards.",
         });
     }
 

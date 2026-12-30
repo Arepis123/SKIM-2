@@ -61,6 +61,12 @@ class PermitRenewal extends Model
      */
     public const COUNTER_WITHIN_DAYS = 10;
 
+    /**
+     * A worker's FOMEMA is to be asked for from this many months before their permit ends (dueForFomema()): most PLKS
+     * renewals in the legacy system were applied for up to 3 months early.
+     */
+    public const FOMEMA_WITHIN_MONTHS = 3;
+
     /** A renewal not with JIM yet this many days after it was received is followed up (FOLLOW_UPS). */
     public const PROCESSING_DAYS = 5;
 
@@ -456,6 +462,23 @@ class PermitRenewal extends Model
             ->pluck('worker_id')->map(fn ($id) => (int) $id)->all();
     }
 
+    /** @return Builder<Worker> active Normal workers whose permit has ended or ends by $on, and who are in no renewal being worked on */
+    public static function dueWorkers(CarbonInterface $on): Builder
+    {
+        return Worker::query()
+            ->where('workers.status', 'active')->where('workers.type', 'normal')
+            ->whereNotNull('workers.permit_expires_at')
+            ->whereDate('workers.permit_expires_at', '<=', $on->toDateString())
+            ->whereNotIn('workers.id', self::workerIdsInOpenRenewals());
+    }
+
+    /** @return Builder<Worker> those due within FOMEMA_WITHIN_MONTHS months with no FOMEMA request for the renewal to come: their contractor is to pay first, in e-CLAB */
+    public static function dueForFomema(): Builder
+    {
+        return self::dueWorkers(today()->addMonthsNoOverflow(self::FOMEMA_WITHIN_MONTHS))
+            ->whereNotIn('workers.id', PaymentRequestWorker::currentFomema('fomema')->whereNotNull('worker_id')->select('worker_id'));
+    }
+
     /** The last day a permit can be valid until for e-CLAB to send its renewal to the counter. */
     public static function counterWindowEnd(): CarbonInterface
     {
@@ -708,14 +731,15 @@ class PermitRenewal extends Model
         return PaymentRequest::ask($by, 'plks', $purpose, $amounts, function (array $ids) use ($purpose) {
             PermitRenewalWorker::whereKey($ids)->lockForUpdate()->pluck('id');
 
-            return PermitRenewalWorker::waitingToBePaidFor($purpose)->whereKey($ids)->with('renewal.workers', 'paymentRequests')->get()
+            return PermitRenewalWorker::waitingForLanjutan()->whereKey($ids)->with('renewal.workers', 'paymentRequests')->get()
                 ->filter(fn (PermitRenewalWorker $worker) => $worker->canBeInPaymentFor($purpose));
         });
     }
 
     /**
      * The PLKS payment requests its workers are on: Lanjutan and green card ones for them in this renewal, and FOMEMA ones
-     * asked for before it, up to a year before it was received (or since, while it is still being worked on).
+     * asked for before it, up to a year before it was received (or since, while it is still being worked on), but for
+     * the renewal before.
      *
      * @return Builder<PaymentRequest>
      */
@@ -728,23 +752,9 @@ class PermitRenewal extends Model
             ->orWhere(fn (Builder $query) => $query->whereIn('purpose', PaymentRequest::FOMEMA_PURPOSES)
                 ->where('created_at', '>=', $this->submitted_at->copy()->subYearNoOverflow())
                 ->when($this->completed_at ?? $this->closed_at, fn (Builder $query, CarbonInterface $ended) => $query->where('created_at', '<', $ended->copy()->addDay()))
-                ->whereHas('lines', fn (Builder $line) => $line->whereIn('payment_request_workers.worker_id', (clone $lines)->whereNotNull('permit_renewal_workers.worker_id')->select('permit_renewal_workers.worker_id')))))
+                ->whereHas('lines', fn (Builder $line) => $line->whereIn('payment_request_workers.worker_id', (clone $lines)->whereNotNull('permit_renewal_workers.worker_id')->select('permit_renewal_workers.worker_id'))
+                    ->whereNotExists(PaymentRequestWorker::renewedSince($this->submitted_at)))))
             ->latest('id');
-    }
-
-    /**
-     * The CIDB temporary pass (TP CIDB) is in for the workers in $ids, their green card paid.
-     *
-     * @param  list<int|string>  $ids  renewal worker IDs
-     */
-    public function recordTp(User $by, CarbonInterface $on, array $ids): void
-    {
-        $workers = $this->workersAt('gc_processed', $ids);
-
-        DB::transaction(function () use ($by, $on, $workers) {
-            $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);
-            $this->syncStage($by, $on, 'CIDB temporary pass (TP CIDB) received'.$this->forWhom($workers).'.');
-        });
     }
 
     /**

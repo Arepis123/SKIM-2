@@ -13,7 +13,8 @@ use Illuminate\Database\Eloquent\Collection;
 
 /**
  * Who may tick four statuses (Super Admin › Configuration › Status Lists): Received and Processed on a VDR batch,
- * Processed on a renewal, Mark as paid on a payment request, and Mark as done by hand on a VDR batch, a renewal or a
+ * Processed on a renewal, Mark as paid on a payment request (a list for VDR's and one for Renewal's:
+ * PaymentRequest::paidList()), and Mark as done by hand on a VDR batch, a renewal or a
  * local transfer (SKIM still marks one done by itself when it ends). Each list holds several users; a user ticks only
  * while they may change its module. Super Admin may always tick them. Other statuses are for anyone who may change
  * the module.
@@ -35,6 +36,8 @@ final class StatusLists
             'does' => 'Tick Processed, which sends the batch for approval: they become its person in charge.'],
         'vdr.mark_done' => ['model' => VdrBatch::class, 'tick' => 'mark_done', 'label' => 'Mark as done', 'record' => 'VDR batch', 'module' => 'vdr',
             'does' => 'Mark a batch done again after a Super Admin undid it.'],
+        'vdr_payment.mark_paid' => ['model' => PaymentRequest::class, 'tick' => 'mark_paid', 'label' => 'Mark as paid', 'record' => 'VDR payment request', 'module' => 'vdr',
+            'does' => 'Mark an approved payment request in VDR paid: they are told once one is approved.'],
         'renewal.processed' => ['model' => PermitRenewal::class, 'tick' => 'processed', 'label' => 'Processed by Operation', 'record' => 'PLKS renewal', 'module' => 'renewal',
             'does' => 'Tick Processed, which sends the renewal for approval: they become its person in charge.'],
         'renewal.mark_done' => ['model' => PermitRenewal::class, 'tick' => 'mark_done', 'label' => 'Mark as done', 'record' => 'PLKS renewal', 'module' => 'renewal',
@@ -43,11 +46,11 @@ final class StatusLists
             'does' => 'Tick Processed, which sends the renewal for approval: they become its person in charge.'],
         'outsource.mark_done' => ['model' => OutsourceRenewal::class, 'tick' => 'mark_done', 'label' => 'Mark as done', 'record' => 'Outsource renewal', 'module' => 'renewal',
             'does' => 'Mark a renewal done again after a Super Admin undid it.'],
-        'payment.mark_paid' => ['model' => PaymentRequest::class, 'tick' => 'mark_paid', 'label' => 'Mark as paid', 'record' => 'Payment request', 'module' => 'renewal',
-            'does' => 'Mark an approved payment request paid: they are told once one is approved.'],
+        'payment.mark_paid' => ['model' => PaymentRequest::class, 'tick' => 'mark_paid', 'label' => 'Mark as paid', 'record' => 'Renewal payment request', 'module' => 'renewal',
+            'does' => 'Mark an approved payment request in Renewal paid: they are told once one is approved.'],
     ];
 
-    /** The list for ticking $tick on a $model, or null: anyone who may change the module ticks it. */
+    /** The list for ticking $tick on a $model, or null: anyone who may change the module ticks it. (A payment request's goes by its kind.) */
     public static function keyFor(string $model, string $tick): ?string
     {
         foreach (self::LISTS as $key => $list) {

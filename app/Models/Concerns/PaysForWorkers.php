@@ -94,4 +94,21 @@ trait PaysForWorkers
             $workers->load('paymentRequests')->map->paymentFor('green_card')->filter()->unique('id')->each->proofAdded();
         });
     }
+
+    /**
+     * The CIDB temporary pass (TP CIDB) is in for the workers in $ids. $validUntil, the date on it, is when their green card
+     * now expires, on their record in Labour: CIDB have stopped printing the cards for now (the user, 30 Dec 2026).
+     *
+     * @param  list<int|string>  $ids  renewal worker IDs
+     */
+    public function recordTp(User $by, CarbonInterface $on, CarbonInterface $validUntil, array $ids): void
+    {
+        $workers = $this->workersAt('gc_processed', $ids);
+
+        DB::transaction(function () use ($by, $on, $validUntil, $workers) {
+            $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);
+            $workers->load('labourWorker')->each(fn (OutsourceRenewalWorker|PermitRenewalWorker $worker) => $worker->labourWorker?->update(['green_card_expires_at' => $validUntil]));
+            $this->syncStage($by, $on, 'CIDB temporary pass (TP CIDB) received'.$this->forWhom($workers).". Green card valid until {$validUntil->format('d M Y')}.");
+        });
+    }
 }

@@ -3,10 +3,7 @@
 namespace App\Models\Concerns;
 
 use App\Models\PaymentRequest;
-use App\Models\PaymentRequestWorker;
-use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 /**
  * A worker in a renewal (PLKS or outsource) and what CLAB pays for them on the way to a new permit (PaymentRequest): the
@@ -17,11 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
  */
 trait IsPaidForInRenewal
 {
-    /** The payment requests they are on in this renewal, each kind of them. */
-    public function paymentRequests(): BelongsToMany
-    {
-        return $this->belongsToMany(PaymentRequest::class, 'payment_request_workers')->using(PaymentRequestWorker::class);
-    }
+    use HasPaymentRequests;
 
     /**
      * What comes next for them, a NEXT_ACTIONS key of their renewal: the one of their stage, or the next for a step they go
@@ -37,24 +30,6 @@ trait IsPaidForInRenewal
         };
     }
 
-    /** Whether a payment request for $purpose (PaymentRequest::PURPOSES) is on them, not rejected or cancelled. */
-    public function hasPaymentFor(string $purpose): bool
-    {
-        return $this->paymentFor($purpose) !== null;
-    }
-
-    /** The latest request for $purpose not rejected or cancelled, if any. */
-    public function paymentFor(string $purpose): ?PaymentRequest
-    {
-        return $this->paymentRequests->filter(fn (PaymentRequest $request) => $request->purpose === $purpose && ! $request->isDropped())->sortByDesc('id')->first();
-    }
-
-    /** When Finance transferred the money for their green card to the staff who asked for it, or null. */
-    public function greenCardTransferredOn(): ?CarbonInterface
-    {
-        return $this->paymentFor('green_card')?->paid_at;
-    }
-
     /**
      * Those whose green card payment can be asked for: their permit renewed, and on no request for it that isn't rejected
      * or cancelled.
@@ -63,9 +38,14 @@ trait IsPaidForInRenewal
      */
     public static function waitingForGreenCard(): Builder
     {
-        return static::query()->where('stage', self::RESULT_STAGE)->where('without_gc', false)
-            ->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())
-            ->whereDoesntHave('paymentRequests', fn (Builder $request) => $request->where('purpose', 'green_card')->whereNotIn('payment_requests.status', PaymentRequest::DROPPED_STAGES));
+        return static::notAskedFor('green_card')->where('stage', self::RESULT_STAGE)->where('without_gc', false);
+    }
+
+    /** @return Builder<static> those of renewals still being worked on who are on no request for $purpose, or only on rejected or cancelled ones */
+    protected static function notAskedFor(string $purpose): Builder
+    {
+        return static::query()->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())
+            ->whereDoesntHave('paymentRequests', fn (Builder $request) => $request->where('purpose', $purpose)->whereNotIn('payment_requests.status', PaymentRequest::DROPPED_STAGES));
     }
 
     /** Whether a request for $purpose can take them now: Lanjutan once submitted to FWCMS/JIM, the green card once their permit is renewed. Never twice for one purpose. */
@@ -76,24 +56,5 @@ trait IsPaidForInRenewal
             'green_card' => $this->nextStep() === self::RESULT_STAGE,
             default => false,
         } && ! $this->hasPaymentFor($purpose);
-    }
-
-    /** Where their payment for $purpose stands, while they wait for it: "Lanjutan payment in approval", say. $what: "Lanjutan payment". */
-    protected function paymentLabel(string $purpose, string $what): string
-    {
-        return match ($this->paymentFor($purpose)?->status) {
-            null => "To request {$what}",
-            'draft' => ucfirst($what).' returned',
-            'approved' => ucfirst($what).' to pay',
-            default => ucfirst($what).' in approval',
-        };
-    }
-
-    /** "PFHQP26120001234 · Processed 20 Dec 2026", "Paid by the employer"…: their green card once processed, or null. */
-    public function greenCardDetail(): ?string
-    {
-        return $this->gc_processed_at
-            ? implode(' · ', array_filter([$this->proforma_invoice, $this->gc_by_employer ? 'Paid by the employer' : 'Processed '.$this->gc_processed_at->format('d M Y')]))
-            : null;
     }
 }

@@ -8,6 +8,7 @@ use App\Livewire\Vdr\Dashboard;
 use App\Models\ActivityLog;
 use App\Models\Contractor;
 use App\Models\OutsourceRenewal;
+use App\Models\PaymentRequest;
 use App\Models\Recruiter;
 use App\Models\User;
 use App\Models\VdrBatch;
@@ -20,6 +21,7 @@ use App\Support\Lists\VdrList;
 use App\Support\VdrProgress;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -77,7 +79,7 @@ class VdrProgressTest extends TestCase
         return $batch->fresh();
     }
 
-    /** A batch whose workers were all handed over on 1 Nov 2026, each with their record in Labour, and submitted to JIM on the 3rd: they wait for their PLKS. */
+    /** A batch whose workers were all handed over on 1 Nov 2026, each with their record in Labour, and submitted to JIM and paid for on the 3rd: they wait for their PLKS. */
     private function atJim(array $names, string $workerType = 'normal'): VdrBatch
     {
         $workorder = $this->workorder();
@@ -85,23 +87,31 @@ class VdrProgressTest extends TestCase
         $batch = $this->batch('jim_submitted', $names, ['fwcms_submitted_at' => '2026-10-01', 'visa_approved_at' => '2026-10-10', 'arrived_at' => '2026-10-30', 'handed_over_at' => '2026-11-01'], $workorder);
         foreach ($batch->workers as $worker) {
             $labour = Worker::create(['name' => $worker->name, 'passport_no' => $worker->passport_no, 'nationality' => 'Indonesia', 'contractor_id' => $workorder->contractor_id, 'status' => 'active', 'substatus' => 'Hired', 'type' => $workerType]);
-            $worker->update(['worker_id' => $labour->id, 'cv_receipt_no' => '26CV001', 'cv_printed_at' => '2026-10-10', 'entry_date' => '2026-10-30', 'handed_over_at' => '2026-11-01', 'jim_submitted_at' => '2026-11-03']);
+            $worker->update(['worker_id' => $labour->id, 'cv_receipt_no' => '26CV001', 'cv_printed_at' => '2026-10-10', 'entry_date' => '2026-10-30', 'handed_over_at' => '2026-11-01', 'jim_submitted_at' => '2026-11-03', 'plks_paid_at' => '2026-11-03']);
         }
 
         return $batch->fresh();
     }
 
-    /** Its workers handed over so far are submitted to JIM on $on. */
+    /** Its workers handed over so far are submitted to JIM on $on, and their PLKS paid the same day. */
     private function toJim(VdrBatch $batch, string $on): void
     {
         $batch->fresh()->submitToJim($this->staff, Carbon::parse($on), $batch->fresh()->jimWaiting()->modelKeys());
+        $batch->workers()->whereNotNull('jim_submitted_at')->whereNull('plks_paid_at')->update(['plks_paid_at' => $on]);
     }
 
-    /** The green cards of its workers with a PLKS are processed, where they weren't yet, and received on $on. */
+    /** The money for the green cards of its workers with a PLKS is transferred on $on. */
+    private function transferred(VdrBatch $batch, string $on): void
+    {
+        PaymentRequest::askForVdr($this->staff, 'green_card', $batch->fresh()->paymentWaiting('green_card')->modelKeys())->sole()
+            ->update(['status' => 'paid', 'paid_at' => $on, 'paid_by' => 'Chong Mei Ling']);
+    }
+
+    /** The green cards of its workers with a PLKS are paid by their employer, where they weren't processed yet, and received on $on. */
     private function greenCards(VdrBatch $batch, string $on): void
     {
-        if (($toProcess = $batch->fresh()->greenCardWaiting('processed'))->isNotEmpty()) {
-            $batch->fresh()->recordGreenCards($this->staff, 'processed', Carbon::parse($on), $toProcess->modelKeys());
+        if (($toProcess = $batch->fresh()->greenCardWaiting('employer'))->isNotEmpty()) {
+            $batch->fresh()->recordGreenCards($this->staff, 'employer', Carbon::parse($on), $toProcess->modelKeys());
         }
         $batch->fresh()->recordGreenCards($this->staff, 'received', Carbon::parse($on), $batch->fresh()->greenCardWaiting('received')->modelKeys());
     }
@@ -226,22 +236,25 @@ class VdrProgressTest extends TestCase
         $record()->assertRedirect(route('vdr.batches.show', $batch));
         $page()->assertSee('Next: Submit to JIM · Agus and Budi')->call('startProgress', 'jim')->assertSet('progressIds', [(string) $agus, (string) $budi])
             ->set('progressIds', [(string) $agus])->set('actionDate', '2026-10-31')->call('submitToJim')->assertHasErrors('actionDate')->assertSee('It can&#039;t be before the handover (01 Nov 2026).', false)
-            ->set('actionDate', '2026-11-03')->call('submitToJim')->assertHasNoErrors()->assertSee('Next: Submit to JIM · Budi')->assertSee('Next: Record PLKS · Agus');
+            ->set('actionDate', '2026-11-03')->call('submitToJim')->assertHasNoErrors()->assertSee('Next: Submit to JIM · Budi')->assertSee('Next: Request PLKS payment · Agus');
         $this->assertSame(['jim_submitted', 'Submitted to JIM on 03 Nov 2026 for 1 worker: 1 of 2 so far.'], [$batch->fresh()->status, $batch->logs()->first()->remarks]);
         $this->assertEquals(['handed_over' => 1, 'jim_submitted' => 1], array_filter(VdrBatch::stageCounts()));
         $page()->call('startProgress', 'jim')->set('actionDate', '2026-11-05')->call('submitToJim')->assertHasNoErrors();
 
-        // The PLKS come back, and go on the workers in Labour
+        // Once they are paid for, the PLKS come back, and go on the workers in Labour
+        $record()->assertRedirect(route('vdr.batches.show', $batch));
+        $batch->workers()->whereNotNull('jim_submitted_at')->update(['plks_paid_at' => DB::raw('jim_submitted_at')]);
         $record()->set("entries.{$agus}", 'EP900516228180525F01')->set('actionDate', '2026-11-02')->call('submit')->assertHasErrors('actionDate')->assertSee('before they were submitted to JIM (03 Nov 2026)')
             ->set('actionDate', '2026-11-20')->set("permitExpiry.{$agus}", '2027-11-19')->call('submit')->assertHasNoErrors();
         $this->assertSame(['jim_received', null], [$batch->fresh()->status, $batch->fresh()->completed_at]);
         $this->assertSame(['EP900516228180525F01', null], $batch->fresh()->workers->take(2)->map(fn ($worker) => $worker->labourWorker->permit_no)->all());
         $this->assertSame('PLKS received from JIM for 1 worker: 1 of 2 so far.', $batch->logs()->first()->remarks);
-        $page()->assertSee('1 received so far, 1 to go.')->assertSeeInOrder(['Next: Record PLKS · Budi', 'Next: Record green card · Agus']);
+        $page()->assertSee('1 received so far, 1 to go.')->assertSeeInOrder(['Next: Request green card payment · Agus', 'Next: Record PLKS · Budi']);
         $record()->set("entries.{$budi}", 'EP900516228180525F02')->set('actionDate', '2026-11-18')->set("permitExpiry.{$budi}", '2027-11-17')->call('submit')->assertHasNoErrors();
         $this->assertSame(['jim_received', false], [$batch->fresh()->status, $batch->fresh()->isDone()]);
 
-        // Their green cards are processed on one proforma invoice, not before the PLKS came
+        // The money for their green cards transferred, they are processed on one proforma invoice, not before that
+        $this->transferred($batch, '2026-11-20');
         $gc = $page()->assertSee('2 still to be processed.')->call('startProgress', 'green-card')->assertSet('greenCardStep', 'processed')->assertSet('progressIds', [])
             ->call('recordGreenCards')->assertHasErrors('progressIds')
             ->set('progressIds', [(string) $agus, (string) $budi])->set('proformaInvoice', ' PFHQP12611038185 ')->set('actionDate', '2026-11-19')->call('recordGreenCards')->assertHasErrors('actionDate')
@@ -267,6 +280,7 @@ class VdrProgressTest extends TestCase
         $batch = $this->atJim(['Agus', 'Budi']);
         [$agus, $budi] = $batch->workers->modelKeys();
         $batch->recordPermits($this->staff, [$agus => ['permit_no' => 'EP900516228180525F01', 'expires_at' => '2027-11-09'], $budi => ['permit_no' => 'EP900516228180525F02', 'expires_at' => '2027-11-09']], Carbon::parse('2026-11-10'));
+        $this->transferred($batch, '2026-11-10');
 
         // Not received before it is recorded as processed, even if asked for. The proforma invoice can be left blank
         $page = Livewire::test(BatchShow::class, ['batch' => $batch->fresh()])->call('startProgress', 'green-card')->assertSet('greenCardStep', 'processed')->assertSee('Received (0 waiting)')
@@ -544,7 +558,7 @@ class VdrProgressTest extends TestCase
         [$agus, $budi] = $batch->workers->modelKeys();
         Livewire::test(RecordStage::class, ['batch' => $batch, 'stage' => 'plks'])->set('entries', [$agus => 'EP900516228180525F01', $budi => 'EP900516228180525F02'])
             ->set('permitExpiry', [$agus => '2027-11-19', $budi => '2027-11-19'])->set('actionDate', '2026-11-20')->call('submit')->assertHasNoErrors();
-        $batch->fresh()->recordGreenCards($this->staff, 'processed', Carbon::parse('2026-11-21'), [$agus, $budi]);
+        $batch->fresh()->recordGreenCards($this->staff, 'employer', Carbon::parse('2026-11-21'), [$agus, $budi]);
         $this->greenCards($batch, '2026-11-25');
         $page = fn () => Livewire::test(BatchShow::class, ['batch' => $batch->fresh()]);
         $page()->assertDontSee('Bulk Edit')->call('startCorrect', $agus)->assertStatus(400);
@@ -799,7 +813,7 @@ class VdrProgressTest extends TestCase
         $batch->update(['status' => 'jim_submitted']);
         foreach ($batch->workers()->get() as $worker) {
             $labour = Worker::create(['name' => $worker->name, 'passport_no' => $worker->passport_no, 'nationality' => 'Indonesia', 'contractor_id' => $batch->workorder->contractor_id, 'status' => 'active', 'type' => 'normal']);
-            $worker->update(['entry_date' => '2026-11-12', 'handed_over_at' => '2026-11-15', 'jim_submitted_at' => '2026-11-16', 'worker_id' => $labour->id]);
+            $worker->update(['entry_date' => '2026-11-12', 'handed_over_at' => '2026-11-15', 'jim_submitted_at' => '2026-11-16', 'plks_paid_at' => '2026-11-16', 'worker_id' => $labour->id]);
         }
         Livewire::test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])->assertDontSee('to the workers below')->call('copyDown', $agus)->assertStatus(400);
     }
@@ -845,10 +859,12 @@ class VdrProgressTest extends TestCase
         [$agus, $budi] = $batch->workers->modelKeys();
         $batch->handOver($this->staff, today()->subWeek(), [$agus, $budi]);
         $batch->fresh()->submitToJim($this->staff, today()->subDays(6), [$agus]);
+        $batch->workers()->whereKey($agus)->update(['plks_paid_at' => today()->subDays(6)]);
         $form = Livewire::test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])->assertDontSee('Budi');
 
         // Listed from the next time it is saved, with a year as their permit's length too
         $batch->fresh()->submitToJim($this->staff, today()->subDay(), [$budi]);
+        $batch->workers()->whereKey($budi)->update(['plks_paid_at' => today()->subDay()]);
         $form->call('submit')->assertHasErrors('entries')->assertSee('Budi')->assertSet("permitExpiry.{$budi}", today()->addYear()->subDay()->toDateString())
             ->set("entries.{$budi}", 'EP900516228180525F02')->call('submit')->assertHasNoErrors();
         $this->assertSame([null, 'EP900516228180525F02'], $batch->fresh()->workers->map(fn ($worker) => $worker->labourWorker->permit_no)->all());

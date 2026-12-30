@@ -30,13 +30,25 @@ class Setting extends Model
     /** A green card renewal, in RM a worker, paid to CIDB on a payment request (PaymentRequest): Configuration > Renewal > Green Card Fee. */
     public const GREEN_CARD_FEE = 'green_card.fee';
 
-    /** @var array<string, mixed> FOMEMA's fees as the user gave them, 23 Dec 2026, and the green card's, 29 Dec 2026 */
+    /** A green card replaced outside a renewal, in RM a worker, paid to CIDB the same way: lost, or for a new passport (GreenCardReplacement::REASONS). */
+    public const GREEN_CARD_LOST_FEE = 'green_card.lost_fee';
+
+    public const GREEN_CARD_NEW_PASSPORT_FEE = 'green_card.new_passport_fee';
+
+    /**
+     * FOMEMA's fees as the user gave them, 23 Dec 2026, and the green card's: a renewal's, 29 Dec 2026, a new passport or not,
+     * and a lost card's, 30 Dec 2026. A new passport outside a renewal is taken to cost as much as in one.
+     *
+     * @var array<string, mixed>
+     */
     public const DEFAULTS = [
         self::SIGN_IN_BACKDROP => true,
         self::TWO_STEP_SIGN_IN => false,
         self::FOMEMA_CHECKUP_FEE => 223.56,
         self::FOMEMA_CONVENIENCE_FEE => 3.00,
         self::GREEN_CARD_FEE => 35.00,
+        self::GREEN_CARD_LOST_FEE => 60.00,
+        self::GREEN_CARD_NEW_PASSPORT_FEE => 35.00,
     ];
 
     protected $guarded = [];

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\HasPaymentRequests;
 use App\Support\OutsourceContract;
 use App\Support\VdrBiodata;
 use Carbon\CarbonInterface;
@@ -19,6 +20,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * Immigration (jim_submitted_at) and come back with it (plks_printed_at); then their CIDB green card is processed, on a
  * proforma invoice several of them may share, and received. One who leaves before either comes gets none
  * (NONE_TO_COME): no_plks_at or no_green_card_at says since when, its reason why.
+ * CLAB pays for them on payment requests (PAID_FOR_AT; the user, 30 Dec 2026): FOMEMA, which nothing waits for; the PLKS,
+ * to Immigration (plks_paid_at), before it can be recorded; and the green card, with the money transferred to the staff
+ * who ask for it, unless the employer pays CIDB (green_card_by_employer).
  * Where each stands follows from these dates (stage()).
  * Each one uses one place in the workorder's quota, PTM included, unless the batch was rejected in approval and its places
  * given back. Their details can change while the batch is a draft. At handover, each one who came becomes a worker in Labour
@@ -26,10 +30,23 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class VdrBatchWorker extends Model
 {
+    use HasPaymentRequests;
+
     protected $guarded = [];
 
     /** Where a worker can stand from FWCMS until their green card, in order: stages of the batch too (VdrBatch::STAGES). */
     public const STAGES = ['submitted', 'visa_approved', 'arrived', 'handed_over', 'jim_submitted', 'jim_received'];
+
+    /** What CLAB pays for them on a payment request, by purpose (PaymentRequest::PURPOSES), and the stages it can be asked for at. */
+    private const PAID_FOR_AT = [
+        'fomema' => ['arrived', 'handed_over', 'jim_submitted'],
+        'fomema_appeal' => ['arrived', 'handed_over', 'jim_submitted'],
+        'lanjutan' => ['jim_submitted'],
+        'green_card' => ['jim_received'],
+    ];
+
+    /** Where a worker nobody asked FOMEMA for is pointed out: once submitted to JIM it was most likely done. */
+    public const FOMEMA_DUE_AT = ['arrived', 'handed_over'];
 
     /** What may never come for a worker who leaves after the handover: its name, its columns and the stages it is waited for at. */
     public const NONE_TO_COME = [
@@ -44,7 +61,7 @@ class VdrBatchWorker extends Model
             'cv_printed_at' => 'date', 'evisa_submitted_at' => 'date', 'evisa_printed_at' => 'date', 'plks_printed_at' => 'date', 'no_plks_at' => 'date',
             'handed_over_at' => 'date', 'contract_starts_at' => 'date', 'contract_generated_at' => 'datetime',
             'passport_expires_at' => 'date', 'date_of_birth' => 'date', 'salary' => 'decimal:2',
-            'jim_submitted_at' => 'date', 'green_card_processed_at' => 'date', 'green_card_received_at' => 'date', 'no_green_card_at' => 'date',
+            'jim_submitted_at' => 'date', 'plks_paid_at' => 'date', 'green_card_by_employer' => 'boolean', 'green_card_processed_at' => 'date', 'green_card_received_at' => 'date', 'no_green_card_at' => 'date',
         ];
     }
 
@@ -62,6 +79,17 @@ class VdrBatchWorker extends Model
     public function labourWorker(): BelongsTo
     {
         return $this->belongsTo(Worker::class, 'worker_id');
+    }
+
+    /** The contractor they are brought in for. */
+    public function currentContractor(): ?Contractor
+    {
+        return $this->batch->workorder->contractor;
+    }
+
+    public function contractorName(): string
+    {
+        return $this->currentContractor()?->name ?? '—';
     }
 
     // ----- Whose passport no. it is -----
@@ -191,10 +219,74 @@ class VdrBatchWorker extends Model
         };
     }
 
+    // ----- What CLAB pays for them -----
+
+    /**
+     * Those a payment for $purpose (PaymentRequest::PURPOSES) can be asked for now: at a stage it is paid at (PAID_FOR_AT,
+     * or the $stages of it given), not past it, and on no request for it that isn't rejected or cancelled.
+     *
+     * @param  ?list<string>  $stages
+     * @return Builder<self>
+     */
+    public static function waitingToBePaidFor(string $purpose, ?array $stages = null): Builder
+    {
+        return static::query()
+            ->whereHas('batch', fn (Builder $batch) => $batch->whereIn('vdr_batches.status', self::STAGES))
+            ->where(function (Builder $query) use ($purpose, $stages) {
+                foreach ($stages ?? self::PAID_FOR_AT[$purpose] as $stage) {
+                    $query->orWhere(fn (Builder $worker) => $worker->atStage($stage));
+                }
+            })
+            ->when($purpose === 'lanjutan', fn (Builder $query) => $query->whereNull('vdr_batch_workers.plks_paid_at'))
+            ->when($purpose === 'green_card', fn (Builder $query) => $query->whereNull('vdr_batch_workers.green_card_processed_at'))
+            ->whereDoesntHave('paymentRequests', fn (Builder $request) => $request->where('purpose', $purpose)->whereNotIn('payment_requests.status', PaymentRequest::DROPPED_STAGES));
+    }
+
+    /**
+     * Whether they are one of those waitingToBePaidFor() finds, in a batch still with FWCMS.
+     *
+     * @param  ?list<string>  $stages
+     */
+    public function canBePaidFor(string $purpose, ?array $stages = null): bool
+    {
+        return in_array($this->stage(), $stages ?? self::PAID_FOR_AT[$purpose], true) && ! $this->hasPaymentFor($purpose)
+            && ! ($purpose === 'lanjutan' && $this->plks_paid_at !== null) && ! ($purpose === 'green_card' && $this->green_card_processed_at !== null);
+    }
+
+    /** They have their PLKS, and their green card is still to be processed with CIDB. */
+    public function isAtGreenCard(): bool
+    {
+        return $this->stage() === 'jim_received' && $this->green_card_processed_at === null;
+    }
+
+    /** Where the payment they wait for stands, after JIM or for their green card: "To request PLKS payment", "PLKS paid", "GC payment in approval", "To process GC/TP". Null at any other time. */
+    public function paymentStanding(): ?string
+    {
+        return match (true) {
+            $this->stage() === 'jim_submitted' => $this->plks_paid_at !== null ? 'PLKS paid' : $this->paymentLabel('lanjutan', 'PLKS payment'),
+            $this->isAtGreenCard() => $this->greenCardTransferredOn() !== null ? 'To process GC/TP' : $this->paymentLabel('green_card', 'GC payment'),
+            default => null,
+        };
+    }
+
+    /** Why they can't be taken out of what is paid for, or null: they are on a payment request that isn't paid yet, which would still pay for them. */
+    public function openPaymentProblem(): ?string
+    {
+        $request = $this->paymentRequests->first(fn (PaymentRequest $request) => $request->isOpen());
+
+        return $request ? "{$this->name} is on payment request {$request->reference_no}, not paid yet. Cancel it first, then ask again for the others on it." : null;
+    }
+
     /** Outsource: CLAB's contract was made for them. */
     public function hasContract(): bool
     {
         return $this->contract_generated_at !== null;
+    }
+
+    /** The paper their contract is printed on, one for each period, planned or final (VdrBatch::letterParts()). Needs a contract. */
+    public function contractPart(): string
+    {
+        return implode('-', [$this->contract_starts_at->format('Ymd'), $this->contract_months, $this->handed_over_at ? 'final' : 'planned']);
     }
 
     /** The last day of their contract: planned until the handover, whose date starts it. */

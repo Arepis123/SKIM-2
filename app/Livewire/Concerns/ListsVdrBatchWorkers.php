@@ -59,12 +59,14 @@ trait ListsVdrBatchWorkers
             'Entry date' => fn (Model $worker) => $worker->entry_date?->format('Y-m-d'),
             'Handed over' => fn (Model $worker) => $worker->handed_over_at?->format('Y-m-d'),
             'Submitted to JIM' => fn (Model $worker) => $worker->jim_submitted_at?->format('Y-m-d'),
+            'PLKS paid' => fn (Model $worker) => $worker->plks_paid_at?->format('Y-m-d'),
             'Received from JIM' => fn (Model $worker) => $worker->plks_printed_at?->format('Y-m-d'),
             'No PLKS since' => fn (Model $worker) => $worker->no_plks_at?->format('Y-m-d'),
             'No PLKS reason' => fn (Model $worker) => $worker->no_plks_reason,
             'Green card processed' => fn (Model $worker) => $worker->green_card_processed_at?->format('Y-m-d'),
             'Green card received' => fn (Model $worker) => $worker->green_card_received_at?->format('Y-m-d'),
             'Proforma invoice' => fn (Model $worker) => $worker->proforma_invoice,
+            'Green card paid by' => fn (Model $worker) => $worker->green_card_processed_at === null ? null : ($worker->green_card_by_employer ? 'Employer' : 'CLAB'),
             'No green card since' => fn (Model $worker) => $worker->no_green_card_at?->format('Y-m-d'),
             'No green card reason' => fn (Model $worker) => $worker->no_green_card_reason,
             'Status' => fn (Model $worker) => $worker->standing($this->batch)['label'] ?? null,
@@ -78,7 +80,7 @@ trait ListsVdrBatchWorkers
 
     protected function workerRelations(): array
     {
-        return ['workorder.contractor', 'workers.labourWorker', 'workers.recruiter'];
+        return ['workorder.contractor', 'workers.labourWorker', 'workers.recruiter', 'workers.paymentRequests'];
     }
 
     protected function workerListName(): string

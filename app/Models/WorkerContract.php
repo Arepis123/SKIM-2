@@ -13,7 +13,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * row, which e-Salary reads to know whose salary each contractor pays. It starts at the handover of the local
  * transfer or VDR batch that made it, or once an outsource renewal renewed the worker's permit, and ends early
  * (ended_at, with the reason) when the worker leaves the contractor first: moved on or returned to CLAB by local
- * transfer, no longer active, or given a new contract on renewal.
+ * transfer, no longer active, or given a new contract on renewal. One with none of the three (isDirect()) was made in
+ * Labour > Outsource Contracts for a worker already with the contractor (PlacementContracts).
  */
 class WorkerContract extends Model
 {
@@ -47,6 +48,12 @@ class WorkerContract extends Model
     public function outsourceRenewal(): BelongsTo
     {
         return $this->belongsTo(OutsourceRenewal::class);
+    }
+
+    /** Made for a worker already with the contractor, not by a local transfer, a VDR batch or a renewal. */
+    public function isDirect(): bool
+    {
+        return $this->local_transfer_id === null && $this->vdr_batch_id === null && $this->outsource_renewal_id === null;
     }
 
     /** The day it stopped, or stops: early, or at its end. */
@@ -84,7 +91,8 @@ class WorkerContract extends Model
      * The worker is still with the contractor on this contract, past its end or not: active there, and on no later
      * contract (an outsource renewal's follows this one without ending it). One ended early because they stopped working
      * (Runaway, say) counts again once they are active there again. One from before they last moved there never does, ended
-     * early or run out.
+     * early or run out. A later one that ended before this one began is not later: made ahead by a renewal, before the
+     * worker moved here.
      */
     public function scopeStillPlaced(Builder $query): Builder
     {
@@ -92,7 +100,8 @@ class WorkerContract extends Model
             ->whereHas('worker', fn (Builder $worker) => $worker->where('workers.status', 'active')->whereColumn('workers.contractor_id', 'worker_contracts.contractor_id')
                 ->whereDoesntHave('currentEmployment', fn (Builder $employment) => $employment->whereColumn('worker_employments.started_at', '>', 'worker_contracts.starts_at')))
             ->whereNotExists(fn ($later) => $later->from('worker_contracts as later')
-                ->whereColumn('later.worker_id', 'worker_contracts.worker_id')->whereColumn('later.starts_at', '>', 'worker_contracts.starts_at'));
+                ->whereColumn('later.worker_id', 'worker_contracts.worker_id')->whereColumn('later.starts_at', '>', 'worker_contracts.starts_at')
+                ->where(fn ($q) => $q->whereNull('later.ended_at')->orWhereColumn('later.ended_at', '>', 'worker_contracts.starts_at')));
     }
 
     /**
@@ -120,12 +129,15 @@ class WorkerContract extends Model
     }
 
     /**
-     * The renewal contracts printed on one letter with $contract: the renewed workers placed with the same contractor
-     * for the same dates.
+     * The contracts printed on one letter with $contract, a renewal's or one made directly: those made the same way for
+     * the workers placed with the same contractor for the same dates.
      */
-    public function scopeOnRenewalLetterWith(Builder $query, self $contract): Builder
+    public function scopeOnLetterWith(Builder $query, self $contract): Builder
     {
-        return $query->whereNotNull('worker_contracts.outsource_renewal_id')
+        return $query
+            ->when($contract->isDirect(),
+                fn (Builder $q) => $q->whereNull(['worker_contracts.local_transfer_id', 'worker_contracts.vdr_batch_id', 'worker_contracts.outsource_renewal_id']),
+                fn (Builder $q) => $q->whereNotNull('worker_contracts.outsource_renewal_id'))
             ->where('worker_contracts.contractor_id', $contract->contractor_id)
             ->whereDate('worker_contracts.starts_at', $contract->starts_at)
             ->whereDate('worker_contracts.ends_at', $contract->ends_at);

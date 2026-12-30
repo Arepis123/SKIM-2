@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Renewals;
 
+use App\Livewire\Concerns\ListsPaymentsToRequest;
 use App\Models\Contractor;
 use App\Models\OutsourceRenewal;
 use App\Models\OutsourceRenewalWorker;
@@ -10,6 +11,7 @@ use App\Models\PermitRenewal;
 use App\Models\PermitRenewalWorker;
 use App\Models\Worker;
 use Closure;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
@@ -19,21 +21,28 @@ use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
+use Livewire\WithoutUrlPagination;
+use Livewire\WithPagination;
 
 /**
- * Renewal > Dashboard, a tab each (TABS). PLKS renewal: Normal workers due for counter renewal (permit expired, or
- * fewer than PermitRenewal::COUNTER_WITHIN_DAYS days left, and not in a renewal yet), renewals at each stage and those
- * to follow up, and the contractors with the most workers due: each links to the list, already filtered, or starts a
- * renewal. As the legacy renewal dashboard had: how long this year's renewals took (TURNAROUND), and applications
- * received each month, from e-CLAB and at the counter, and Special Pass ones. Outsource renewal, every worker of
- * which is CLAB's to see through: its figures (outsourceStats()), permits ending each month and how far their workers
- * are (permitMonths()), where the workers stand from due to their new contract (journeyRows()), those closest to their
- * permit's end (atRiskWorkers()), renewals to follow up, and the arrival batches due, each opening a new renewal.
+ * Renewal > Dashboard, a tab each (TABS), each starting with the workorders whose FOMEMA, Lanjutan or green card payment
+ * nobody has asked for yet (PaymentsToRequest; the user, 30 Dec 2026). PLKS renewal: the contractors with workers due
+ * who have no FOMEMA request nor workorder yet, as it is asked for before there is one (fomemaContractors()); Normal
+ * workers due for counter renewal (permit expired, or fewer than PermitRenewal::COUNTER_WITHIN_DAYS days left, and not in
+ * a renewal yet), renewals at each stage and those to follow up, and the contractors with the most workers due: each
+ * links to the list, already filtered, or starts a renewal. As the legacy renewal dashboard had: how long this year's
+ * renewals took (TURNAROUND), and applications received each month, from e-CLAB and at the counter, and Special Pass
+ * ones. Outsource renewal, every worker of which is CLAB's to see through: its figures (outsourceStats()), permits ending
+ * each month and how far their workers are (permitMonths()), where the workers stand from due to their new contract
+ * (journeyRows()), those closest to their permit's end (atRiskWorkers()), renewals to follow up, and the arrival batches
+ * due, each opening a new renewal.
  */
 #[Layout('layouts.app')]
 #[Title('Renewal Dashboard')]
 class Dashboard extends Component
 {
+    use ListsPaymentsToRequest, WithoutUrlPagination, WithPagination;
+
     /** How long a renewal received this year took, from the date submitted (closed ones are left out). */
     public const TURNAROUND = [
         'within_15' => ['label' => 'Completed within 15 days', 'color' => 'green'],
@@ -49,11 +58,17 @@ class Dashboard extends Component
     /** How many of the outsource workers closest to their permit's end are listed. */
     public const AT_RISK_SHOWN = 8;
 
+    /** Contractors to ask FOMEMA for on a page. */
+    public const FOMEMA_CONTRACTORS_SHOWN = 8;
+
     /** The dashboard's tabs: the PLKS renewal and the outsource renewal. */
     public const TABS = ['plks', 'outsource'];
 
     #[Url(except: 'plks')]
     public string $tab = 'plks';
+
+    /** What is typed to find a contractor to ask FOMEMA for (fomemaContractors()). */
+    public string $fomemaSearch = '';
 
     public function mount(): void
     {
@@ -68,14 +83,41 @@ class Dashboard extends Component
         }
     }
 
+    /** A tab each. */
+    protected function paymentKinds(): array
+    {
+        return self::TABS;
+    }
+
     /** Active Normal workers due for counter renewal and not in a renewal being worked on. */
     private function dueWorkers(): Builder
     {
-        return Worker::query()
-            ->where('workers.status', 'active')->where('workers.type', 'normal')
-            ->whereNotNull('workers.permit_expires_at')
-            ->whereDate('workers.permit_expires_at', '<=', PermitRenewal::counterWindowEnd()->toDateString())
-            ->whereNotIn('workers.id', PermitRenewal::workerIdsInOpenRenewals());
+        return PermitRenewal::dueWorkers(PermitRenewal::counterWindowEnd());
+    }
+
+    /** What is typed to find a contractor to ask FOMEMA for: from the first page. */
+    public function updatedFomemaSearch(): void
+    {
+        $this->resetPage('fomemaPage');
+    }
+
+    /**
+     * The contractors with workers due and no FOMEMA request nor workorder yet (PermitRenewal::dueForFomema(); the user,
+     * 30 Dec 2026), found by fomemaSearch: with how many (due), those expired among them and the first permit to end
+     * (earliest), which comes first.
+     */
+    #[Computed]
+    public function fomemaContractors(): LengthAwarePaginator
+    {
+        $due = PermitRenewal::dueForFomema()->groupBy('workers.contractor_id')
+            ->selectRaw('workers.contractor_id, count(*) as due, sum(case when workers.permit_expires_at < ? then 1 else 0 end) as expired, min(workers.permit_expires_at) as earliest', [today()->toDateString()]);
+        $term = trim($this->fomemaSearch);
+
+        return Contractor::query()->joinSub($due, 'due_workers', 'due_workers.contractor_id', '=', 'contractors.id')
+            ->when($term !== '', fn (Builder $query) => $query->where(fn (Builder $q) => $q->where('contractors.name', 'like', "%{$term}%")->orWhere('contractors.clab_id', 'like', "%{$term}%")))
+            ->select('contractors.id', 'contractors.name', 'contractors.clab_id', 'contractors.pic_name', 'contractors.phone', 'due_workers.due', 'due_workers.expired', 'due_workers.earliest')
+            ->orderBy('due_workers.earliest')->orderByDesc('due_workers.due')->orderBy('contractors.name')
+            ->paginate(self::FOMEMA_CONTRACTORS_SHOWN, pageName: 'fomemaPage');
     }
 
     /**
@@ -277,7 +319,7 @@ class Dashboard extends Component
             'green_card' => route('outsource-renewals.index', ['stage' => 'epass_received']),
             'tp' => route('outsource-renewals.index', ['stage' => 'gc_processed']),
             'eclab' => route('outsource-renewals.index', ['stage' => 'tp_received']),
-            'contract' => $edits ? route('outsource-renewals.contracts') : null,
+            'contract' => $edits && auth()->user()->canEdit('labour') ? route('labour.contracts', ['tab' => 'renewed']) : null,
         ];
 
         return collect(OutsourceRenewal::journeyCounts())->reject(fn (int $count, string $step): bool => $step === 'rejected' && $count === 0)->map(fn (int $count, string $step): array => [

@@ -125,6 +125,7 @@ class ActivityLog extends Model
         OutsourceRenewalWorker::class => 'renewal',
         OutsourceRenewalLog::class => 'renewal',
         RenewalDocument::class => 'renewal',
+        GreenCardReplacement::class => 'renewal',
         PaymentRequest::class => 'renewal',
         PaymentRequestWorker::class => 'renewal',
         PaymentRequestFile::class => 'renewal',
@@ -165,6 +166,7 @@ class ActivityLog extends Model
         VdrBatch::class => 'vdr.batches.show',
         PermitRenewal::class => 'renewals.show',
         OutsourceRenewal::class => 'outsource-renewals.show',
+        GreenCardReplacement::class => 'green-cards.show',
         PaymentAdvice::class => 'finance.advices.show',
         Receipt::class => 'finance.receipts.show',
         User::class => 'users.edit',
@@ -192,7 +194,7 @@ class ActivityLog extends Model
         OutsourceRenewalLog::class => ['relations' => ['renewal'], 'pointers' => ['outsource_renewal_id'], 'text' => 'remarks'],
         LocalTransferLog::class => ['relations' => ['transfer'], 'pointers' => ['local_transfer_id'], 'text' => 'remarks'],
         WorkerContract::class => ['relations' => ['worker'], 'pointers' => ['worker_id'], 'text' => null],
-        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id', 'outsource_renewal_worker_id', 'permit_renewal_worker_id', 'worker_id', 'contractor_id'], 'text' => null],
+        PaymentRequestWorker::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id', 'outsource_renewal_worker_id', 'permit_renewal_worker_id', 'green_card_replacement_id', 'vdr_batch_worker_id', 'worker_id', 'contractor_id'], 'text' => null],
         PaymentRequestFile::class => ['relations' => ['paymentRequest'], 'pointers' => ['payment_request_id'], 'text' => null],
     ];
 
@@ -228,9 +230,9 @@ class ActivityLog extends Model
         'approver_name' => 'Approver', 'stand_in_name' => 'Stand-in', 'starts_on' => 'From', 'ends_on' => 'To', 'set_by_name' => 'Set by', 'ended_by_name' => 'Ended by',
         'cv_printed_at' => 'CV printed', 'evisa_submitted_at' => 'eVisa submitted', 'evisa_printed_at' => 'eVisa printed', 'plks_printed_at' => 'Received from JIM',
         'is_ptm' => 'PTM', 'ptm_at' => 'PTM on', 'no_plks_at' => 'No PLKS since', 'no_plks_reason' => 'No PLKS reason',
-        'no_green_card_at' => 'No green card since',
-        'gc_processed_at' => 'GC/TP processed', 'gc_processed_by' => 'GC/TP processed by', 'gc_by_employer' => 'Green card paid by the employer', 'gc_paid_at' => 'Green card paid', 'proforma_invoice' => 'Proforma invoice no.',
-        'eclab_payment_ref' => 'e-CLAB payment ref. no.',
+        'no_green_card_at' => 'No green card since', 'plks_paid_at' => 'PLKS paid',
+        'gc_processed_at' => 'GC/TP processed', 'gc_processed_by' => 'GC/TP processed by', 'gc_by_employer' => 'Green card paid by the employer', 'green_card_by_employer' => 'Green card paid by the employer', 'gc_paid_at' => 'Green card paid', 'proforma_invoice' => 'Proforma invoice no.',
+        'eclab_payment_ref' => 'e-CLAB payment ref. no.', 'contractor_payment_ref' => 'Contractor\'s payment ref. no.',
     ];
 
     /** Seeding and the legacy import write thousands of records: not a person's doing (withoutRecording). */
@@ -478,6 +480,11 @@ class ActivityLog extends Model
      */
     public static function moduleOf(Model $model, ?Model $application = null): ?string
     {
+        // A payment request, and what is part of one, is Renewal's or VDR's by its kind
+        if (($request = $application ?? $model) instanceof PaymentRequest && $request->kind) {
+            return $request->module();
+        }
+
         return self::MODULES[$model::class] ?? ($application ? self::moduleOf($application) : self::moduleOfType($model->getAttribute('subject_type')));
     }
 

@@ -6,6 +6,7 @@ use App\Livewire\Notifications\Index as Notifications;
 use App\Livewire\PaymentRequests\Create;
 use App\Livewire\PaymentRequests\Index;
 use App\Livewire\PaymentRequests\Show;
+use App\Livewire\Renewals\Dashboard;
 use App\Livewire\Renewals\Show as RenewalShow;
 use App\Models\ApprovalRequest;
 use App\Models\Contractor;
@@ -17,6 +18,7 @@ use App\Models\User;
 use App\Models\Worker;
 use App\Notifications\PaymentRequestNotice;
 use App\Support\MenuAlerts;
+use App\Support\PaymentsToRequest;
 use App\Support\WorkToDo;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -84,7 +86,7 @@ class PaymentRequestTest extends TestCase
             'sender_phone' => '+60123456789', 'receipt_no' => 'OR900001-KL',
         ]);
         $renewal->addWorkers($workers);
-        $renewal->workers()->update(['stage' => $stage, 'jim_submitted_at' => today()->subDays(20)] + $workerColumns);
+        $renewal->workers()->update($workerColumns + ['stage' => $stage, 'jim_submitted_at' => today()->subDays(20)]);
 
         return $renewal->refresh();
     }
@@ -618,5 +620,147 @@ class PaymentRequestTest extends TestCase
         Livewire::actingAs($viewer)->test(Show::class, ['paymentRequest' => $request])->assertDontSee('Cancel request')->call('startCancel')->assertForbidden();
         $this->actingAs($outsider)->get(route('payment-requests.index'))->assertForbidden();
         $this->get(route('payment-requests.show', $request))->assertForbidden();
+    }
+
+    // ----- Not asked for yet, on Renewal > Dashboard -----
+
+    /** @return list<array{0: string, 1: int, 2: string}> the workorders on the PLKS tab's $list: number, workers waiting, since when */
+    private function toRequest(string $list): array
+    {
+        return array_map(fn (array $row) => [$row['workorder_no'], $row['workers'], $row['since']->toDateString()], PaymentsToRequest::of('plks', [$list])[$list]['rows']);
+    }
+
+    public function test_the_dashboard_lists_plks_workorders_with_lanjutan_or_green_cards_not_asked_for(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $late = $this->renewal($contractor, [$this->worker($contractor, 'Aung Min'), $this->worker($contractor, 'Kyaw Zin')], 'submitted', ['jim_submitted_at' => '2026-12-01']);
+        $first = $this->renewal($contractor, [$this->worker($contractor, 'Thura Oo')], 'submitted', ['jim_submitted_at' => '2026-11-20']);
+        $this->renewal($contractor, [$this->worker($contractor, 'Soe Naing')], 'submitted', ['without_lanjutan' => true]);
+        $card = $this->received($contractor, 'Hla Win');
+        $this->received($contractor, 'Zaw Lin', ['without_gc' => true]);
+
+        $this->assertSame([[$first->workorder_no, 1, '2026-11-20'], [$late->workorder_no, 2, '2026-12-01']], $this->toRequest('lanjutan'));
+        $this->assertSame([[$card->workorder_no, 1, today()->subDays(3)->toDateString()]], $this->toRequest('green_card'));
+        Livewire::actingAs($staff)->test(Dashboard::class)->assertSeeInOrder(['Payments to request', 'Lanjutan', $first->workorder_no, $late->workorder_no, 'Green card', $card->workorder_no])
+            ->assertSeeHtml(e($first->paymentPage('lanjutan')))->assertSeeHtml(e($card->paymentPage('green_card')));
+
+        // Asked for: off the list, or with the workers left out still on it. Back once it is cancelled
+        $request = $this->askForGreenCards($staff, $card);
+        PermitRenewal::requestPayment($staff, 'lanjutan', [$late->workers()->where('name', 'Aung Min')->sole()->id => '2155', $this->workerId($first) => '2155']);
+        $this->assertSame([], $this->toRequest('green_card'));
+        $this->assertSame([[$late->workorder_no, 1, '2026-12-01']], $this->toRequest('lanjutan'));
+        $request->update(['status' => 'cancelled']);
+        $this->assertSame([$card->workorder_no], array_column($this->toRequest('green_card'), 0));
+    }
+
+    public function test_the_dashboard_lists_plks_workorders_opened_with_no_fomema_request_for_a_worker_until_they_are_with_jim(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        [$aung, $kyaw, $thura, $soe] = array_map(fn (string $name) => $this->worker($contractor, $name), ['Aung Min', 'Kyaw Zin', 'Thura Oo', 'Soe Naing']);
+        $before = ['stage' => null, 'jim_submitted_at' => null];
+        PaymentRequest::askForFomema($staff, 'fomema', [$this->asked($contractor, 'EC-1', $aung)]);
+        $some = $this->renewal($contractor, [$aung, $kyaw], 'draft', $before);
+        $old = $this->renewal($contractor, [$thura], 'approved');
+        $this->renewal($contractor, [$soe], 'submitted');
+        $this->renewal($contractor, [$this->worker($contractor, 'Hla Win')], 'approval_rejected', $before);
+        $since = today()->subDays(30)->toDateString();
+
+        $this->assertSame([[$some->workorder_no, 1, $since], [$old->workorder_no, 1, $since]], $this->toRequest('fomema'));
+
+        // Asked for from the workorder: its worker left out is ticked, and the page goes back to it
+        $this->newRequest($staff, ['type' => 'plks', 'for' => 'fomema', 'renewal' => $some->id])
+            ->assertSet('contractorIds', [$contractor->id])->assertSet("ticks.c{$contractor->id}", $this->ids($kyaw))
+            ->assertSet('backUrl', route('renewals.show', ['renewal' => $some, 'tab' => 'payments']))
+            ->set("paymentRefs.c{$contractor->id}", 'EC-2')->call('submit')->assertHasNoErrors();
+        $this->assertSame([$old->workorder_no], array_column($this->toRequest('fomema'), 0));
+
+        // A checkup paid for a year ago was for the renewal before
+        $request = PaymentRequest::askForFomema($staff, 'fomema', [$this->asked($contractor, 'EC-3', $thura)])->sole();
+        $request->update(['status' => 'paid', 'paid_at' => today()->subMonths(11)]);
+        $this->assertSame([], $this->toRequest('fomema'));
+        $request->update(['paid_at' => today()->subMonths(13)]);
+        $this->assertSame([$old->workorder_no], array_column($this->toRequest('fomema'), 0));
+    }
+
+    public function test_the_dashboard_shows_the_first_payments_to_request_until_the_list_is_opened_with_no_button_for_view_only(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $renewals = array_map(fn (int $days) => $this->renewal($contractor, [$this->worker($contractor, "Worker {$days}")], 'submitted', ['jim_submitted_at' => today()->subDays($days)]),
+            range(20, 20 - PaymentsToRequest::SHOWN));
+        $viewer = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
+        $last = end($renewals)->workorder_no;
+
+        Livewire::actingAs($viewer)->test(Dashboard::class)->assertSee('Show all 6')->assertSee($renewals[0]->workorder_no)->assertDontSee($last)
+            ->assertDontSeeHtml(e($renewals[0]->paymentPage('lanjutan')))
+            ->call('toggleList', 'plks', 'lanjutan')->assertSee($last)
+            ->call('toggleList', 'plks', 'lanjutan')->assertDontSee($last)
+            ->call('toggleList', 'plks', 'fomema_appeal')->assertStatus(400);
+    }
+
+    public function test_the_dashboard_lists_contractors_whose_workers_are_due_with_no_fomema_request_nor_workorder(): void
+    {
+        $staff = $this->staff();
+        [$mega, $seri, $padi] = [$this->contractor('Mega Bina Sdn. Bhd.'), $this->contractor('Seri Padu Bhd.'), $this->contractor('Padi Emas Sdn. Bhd.')];
+        $due = function (Contractor $contractor, string $name, string $ends, array $columns = []): Worker {
+            $worker = $this->worker($contractor, $name);
+            $worker->update(['permit_expires_at' => $ends] + $columns);
+
+            return $worker;
+        };
+        $this->travelTo('2026-12-10 09:00');
+        [$aung, $kyaw] = [$due($mega, 'Aung Min', '2027-02-01'), $due($mega, 'Kyaw Zin', '2027-03-10')];
+        $due($seri, 'Thura Oo', '2026-12-01');
+        // Not due yet, not Normal, not active, or in a workorder already
+        $due($padi, 'Soe Naing', '2027-03-11');
+        $due($padi, 'Abdul Karim', '2027-01-01', ['type' => 'outsource']);
+        $due($padi, 'Hla Win', '2027-01-01', ['status' => 'inactive']);
+        $this->renewal($padi, [$due($padi, 'Zaw Lin', '2027-01-01')], 'draft', ['stage' => null]);
+
+        $listed = fn () => array_map(fn (Contractor $c) => [$c->name, (int) $c->due, (int) $c->expired, substr((string) $c->earliest, 0, 10)],
+            Livewire::actingAs($staff)->test(Dashboard::class)->instance()->fomemaContractors->items());
+        $this->assertSame([['Seri Padu Bhd.', 1, 1, '2026-12-01'], ['Mega Bina Sdn. Bhd.', 2, 0, '2027-02-01']], $listed());
+
+        // Asked for: the worker is off the count, and the contractor off the list with the last one. Back once it is rejected
+        PaymentRequest::askForFomema($staff, 'fomema', [$this->asked($mega, 'EC-1', $aung)]);
+        $this->assertSame(['Mega Bina Sdn. Bhd.', 1, 0, '2027-03-10'], $listed()[1]);
+        $request = PaymentRequest::askForFomema($staff, 'fomema', [$this->asked($mega, 'EC-2', $kyaw)])->sole();
+        $this->assertSame(['Seri Padu Bhd.'], array_column($listed(), 0));
+        $request->update(['status' => 'rejected']);
+        $this->assertSame(['Seri Padu Bhd.', 'Mega Bina Sdn. Bhd.'], array_column($listed(), 0));
+
+        $link = fn (Contractor $contractor) => e(route('payment-requests.create', ['type' => 'plks', 'for' => 'fomema', 'contractor' => $contractor->id]));
+        Livewire::actingAs($staff)->test(Dashboard::class)->assertSeeHtml($link($seri))->assertSeeHtml($link($mega))
+            ->set('fomemaSearch', $mega->clab_id)->assertSeeHtml($link($mega))->assertDontSeeHtml($link($seri));
+        $viewer = User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['renewal']]);
+        Livewire::actingAs($viewer)->test(Dashboard::class)->assertSee('Contractors to request FOMEMA for')->assertSee('Seri Padu Bhd.')->assertDontSeeHtml($link($seri));
+    }
+
+    public function test_last_years_fomema_request_does_not_count_for_the_next_renewal(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $staff = $this->staff();
+        $aung = $this->worker($contractor, 'Aung Min');
+
+        // Asked for late last year: paid less than 12 months ago when the next one is due
+        $this->travelTo('2026-02-20 09:00');
+        $request = PaymentRequest::askForFomema($staff, 'fomema', [$this->asked($contractor, 'EC-1', $aung)])->sole();
+        $request->update(['status' => 'paid', 'paid_at' => '2026-02-21']);
+        $aung->update(['permit_expires_at' => '2026-03-01']);
+        $this->assertSame(0, PermitRenewal::dueForFomema()->count());
+        $last = $this->renewal($contractor, [$aung], 'jim_received', ['outcome' => 'renewed', 'jim_received_at' => '2026-03-10']);
+        $last->update(['submitted_at' => '2026-02-25', 'status' => 'completed', 'completed_at' => '2026-03-12']);
+        $aung->update(['permit_expires_at' => '2027-03-01']);
+
+        $this->travelTo('2026-12-20 09:00');
+        $this->assertSame([$aung->id], PermitRenewal::dueForFomema()->pluck('id')->all());
+        $this->assertTrue(PaymentRequest::latestFomemaFor('fomema', [$aung->id])->isEmpty());
+
+        $next = $this->renewal($contractor, [$aung], 'draft', ['stage' => null]);
+        $next->update(['submitted_at' => '2026-12-20']);
+        $this->assertSame([], PermitRenewal::dueForFomema()->pluck('id')->all());
+        $this->assertSame([[$next->workorder_no, 1, '2026-12-20']], $this->toRequest('fomema'));
+        $this->assertSame([[$request->id], []], [$last->fresh()->paymentRequests()->pluck('id')->all(), $next->fresh()->paymentRequests()->pluck('id')->all()]);
     }
 }

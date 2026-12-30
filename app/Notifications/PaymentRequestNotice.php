@@ -32,7 +32,7 @@ class PaymentRequestNotice extends Notification
             'color' => $this->color,
             'title' => $this->title,
             'text' => $this->text,
-            'url' => route('payment-requests.show', $this->paymentRequest),
+            'url' => $this->paymentRequest->page(),
             'action' => 'Open payment request '.$this->paymentRequest->reference_no,
         ];
     }

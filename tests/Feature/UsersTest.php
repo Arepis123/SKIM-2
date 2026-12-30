@@ -127,7 +127,7 @@ class UsersTest extends TestCase
 
         Livewire::actingAs($admin)->test(Form::class, ['user' => $officer])
             ->assertDontSee('Approval step')
-            ->assertSeeInOrder(['Approves', 'Verified by Finance: PLKS renewal, Outsource renewal', 'Status lists', 'Received by Operation: VDR batch', 'Mark as paid: Payment request']);
+            ->assertSeeInOrder(['Approves', 'Verified by Finance: PLKS renewal, Outsource renewal', 'Status lists', 'Received by Operation: VDR batch', 'Mark as paid: Renewal payment request']);
         Livewire::actingAs($admin)->test(Form::class, ['user' => $this->staff(['vdr'])])->assertSeeInOrder(['Approves', 'None', 'Status lists', 'None'])->assertDontSee('Stand-ins');
         // A Super Admin can decide and tick everything: only what they are named for is listed
         Livewire::actingAs($admin)->test(Form::class, ['user' => $admin])->assertDontSee('Approvals and status lists');
@@ -271,14 +271,14 @@ class UsersTest extends TestCase
 
         $this->artisan('skim:alerts')->assertSuccessful();
         $this->artisan('skim:alerts')->assertSuccessful(); // same day, same steps: nothing new
-        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '9 status lists have no one on them'], $titles());
+        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '10 status lists have no one on them'], $titles());
         $this->assertSame(0, $hou->notifications()->count());
         $lists = $admin->notifications()->get()->firstWhere('data.url', route('configuration', 'status-lists'))->data;
         $this->assertStringContainsString('VDR batch: Received by Operation; ', $lists['text']);
 
         // Saving a user that leaves more steps with no one: told at once, the same day
         Livewire::actingAs($admin)->test(Form::class, ['user' => $hou])->set('modules', ['labour'])->call('submit', true)->assertHasNoErrors();
-        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '9 status lists have no one on them', '2 approval steps have no one to decide them'], $titles());
+        $this->assertEqualsCanonicalizing(['An approval step has no one to decide it', '10 status lists have no one on them', '2 approval steps have no one to decide them'], $titles());
 
         // Every step with an approver and someone on every list: nothing
         ApprovalFlowStep::query()->update(['approver_id' => $ceo->id]);
@@ -387,7 +387,7 @@ class UsersTest extends TestCase
         $duties = [
             'Chong Mei Ling' => ['Verified by Finance: VDR batch, PLKS renewal', '', 'Away 02 Mar 2027 to 13 Mar 2027: Lim Siew Peng stands in'],
             'Eko Wijaya' => ['', '', ''],
-            'Lim Siew Peng' => ['', 'Mark as done: VDR batch, PLKS renewal; Mark as paid: Payment request', 'Stands in for Chong Mei Ling, 02 Mar 2027 to 13 Mar 2027'],
+            'Lim Siew Peng' => ['', 'Mark as done: VDR batch, PLKS renewal; Mark as paid: Renewal payment request', 'Stands in for Chong Mei Ling, 02 Mar 2027 to 13 Mar 2027'],
         ];
         // Those with none are only in the table of modules
         $this->assertSame(['Chong Mei Ling', 'Lim Siew Peng'], $page->instance()->usersWithDuties->pluck('name')->values()->all());

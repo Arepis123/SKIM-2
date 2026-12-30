@@ -37,6 +37,8 @@ use Illuminate\Support\Facades\Notification as Notifier;
  * each worker goes on alone, with their own dates (VdrBatchWorker::stage()): they get a visa, their Calling Visa (CV) or
  * their eVisa, whichever is printed first; arrive, or do not (PTM); are handed over to the contractor (becoming a worker
  * in Labour); are submitted to Immigration (JIM) and get their first work permit (PLKS); and then their CIDB green card.
+ * CLAB pays for their FOMEMA, their PLKS and their green card on payment requests, asked for in VDR > Payment Requests
+ * (PaymentRequest::askForVdr()): the PLKS and the green card wait for theirs.
  * The others wait at their own stage meanwhile (pendingSteps()). The batch's status is that of its furthest worker, its
  * dates are the first of each, and it ends once no worker is waited for (moveOn()): as CLAB's PLKS workorder did, with
  * the last PLKS and green card received. Until the first one arrives, staff can close the batch.
@@ -95,8 +97,9 @@ class VdrBatch extends Model
 
     /**
      * Once approved: what staff record, by step (pendingSteps()), in a modal on the batch page, or on a page of its own
-     * ("page", a RecordStage stage) when every worker has an entry. 'text' is the one line shown; 'info' the points
-     * behind it, in an Info tooltip.
+     * ("page", a RecordStage stage) when every worker has an entry; or what they ask Finance for, on a new payment
+     * request ("pay", a PaymentRequest::PURPOSES key), "other" being what is recorded in the modal when none is needed.
+     * 'text' is the one line shown; 'info' the points behind it, in an Info tooltip.
      */
     public const NEXT_ACTIONS = [
         'fwcms' => ['action' => 'Submit to FWCMS', 'icon' => 'send', 'page' => 'fwcms',
@@ -117,12 +120,21 @@ class VdrBatch extends Model
         'jim' => ['action' => 'Submit to JIM', 'icon' => 'landmark', 'modal' => 'batch-jim',
             'text' => 'Record the date the workers are submitted to Immigration (JIM) for their first work permits (PLKS).',
             'info' => ['Record those submitted so far, and the rest later.', 'If a worker has left and no PLKS will come, record that from the ⋯ menu of their row below.']],
+        'plks-payment' => ['action' => 'Request PLKS payment', 'icon' => 'banknote', 'pay' => 'lanjutan',
+            'text' => 'Ask Finance to pay Immigration for the first work permits (PLKS).',
+            'info' => ['One request can be for the workers of several batches.', 'Each PLKS can be recorded once it is paid.']],
+        'green-card-payment' => ['action' => 'Request green card payment', 'icon' => 'banknote', 'pay' => 'green_card', 'other' => 'Paid by the employer', 'modal' => 'batch-green-card',
+            'text' => 'Ask Finance for the money to pay CIDB with.',
+            'info' => ['One request can be for the workers of several batches.', 'Once Finance transfer the money to you, pay CIDB in CIMS and record the green cards as processed.', 'If the employer pays CIDB, record that instead: nothing is requested.']],
+        'fomema-payment' => ['action' => 'Request FOMEMA payment', 'icon' => 'banknote', 'pay' => 'fomema',
+            'text' => "Ask Finance to pay for the workers' FOMEMA checkup.",
+            'info' => ['One request can be for the workers of several batches.', 'The next steps don\'t wait for it.', 'An appeal is requested in VDR > Payment Requests.']],
         'plks' => ['action' => 'Record PLKS', 'icon' => 'id-card', 'page' => 'plks',
             'text' => "Record each worker's work permit (PLKS) once it is received from JIM.",
             'info' => ['Record those received so far, and the rest later.', 'If a worker has left and no PLKS will come, record that from the ⋯ menu of their row below.']],
         'green-card' => ['action' => 'Record green card', 'icon' => 'credit-card', 'modal' => 'batch-green-card',
             'text' => "Record each worker's CIDB green card (GC) once it is processed, with its proforma invoice, then once it is received.",
-            'info' => ['Record those ready so far, and the rest later. A green card is recorded as processed before it can be recorded as received.', 'If a worker has left and no green card will come, record that from the ⋯ menu of their row below.',
+            'info' => ['Record those ready so far, and the rest later. A green card is recorded as processed before it can be recorded as received.', 'For several batches at once, open the payment request: it records them all, with the proforma invoice and the receipt.', 'If a worker has left and no green card will come, record that from the ⋯ menu of their row below.',
                 'Once no worker is waited for, the batch is complete.']],
     ];
 
@@ -419,11 +431,11 @@ class VdrBatch extends Model
     }
 
     /**
-     * What staff can record now, once it is approved: each step (NEXT_ACTIONS) with the workers waiting for it. First
-     * what CLAB does itself, the contract, the handover and submitting them to JIM; then what it waits for: a visa, an
-     * arrival, a PLKS, a green card.
+     * What staff can record or ask for now, once it is approved: each step (NEXT_ACTIONS) with the workers waiting for it.
+     * First what CLAB does itself, the contract, the handover, submitting them to JIM and asking for what it pays; then
+     * what it waits for: a visa, an arrival, a PLKS, a green card. None while they all wait for a payment asked for.
      *
-     * @return array<string, array{action: string, icon: string, text: string, info: list<string>, page?: string, modal?: string, workers: Collection<int, VdrBatchWorker>}>
+     * @return array<string, array{action: string, icon: string, text: string, info: list<string>, page?: string, modal?: string, pay?: string, other?: string, workers: Collection<int, VdrBatchWorker>}>
      */
     public function pendingSteps(): array
     {
@@ -436,10 +448,13 @@ class VdrBatch extends Model
             'contract' => $this->contractWaiting(),
             'handover' => $this->handoverWaiting(),
             'jim' => $this->jimWaiting(),
+            'plks-payment' => $this->paymentWaiting('lanjutan'),
+            'green-card-payment' => $this->paymentWaiting('green_card'),
+            'fomema-payment' => $this->paymentWaiting('fomema', VdrBatchWorker::FOMEMA_DUE_AT),
             'visa' => $this->visaWaiting(),
             'arrival' => $this->workersAt('visa_approved'),
             'plks' => $this->plksWaiting(),
-            'green-card' => $this->workersAt('jim_received'),
+            'green-card' => $this->greenCardWaiting('processed')->concat($this->greenCardWaiting('received')),
         ] as $step => $workers) {
             if ($workers->isNotEmpty()) {
                 $steps[$step] = ($step === 'visa' && $this->workorder->isOutsource() ? self::EVISA_ACTION : self::NEXT_ACTIONS[$step]) + ['workers' => $workers];
@@ -646,7 +661,7 @@ class VdrBatch extends Model
     }
 
     /** "2 workers", by name up to three: "Agus Alwi and Budi Santoso". */
-    private function named(Collection $workers): string
+    private function named(SupportCollection $workers): string
     {
         return $workers->count() <= 3 ? $workers->pluck('name')->join(', ', ' and ') : $workers->count().' workers';
     }
@@ -757,12 +772,12 @@ class VdrBatch extends Model
         return $this->isWithFwcms() && $worker->stage() === 'arrived';
     }
 
-    /** $worker is still to arrive again. A contract made for them (outsource) no longer holds: a new one is made once they come. */
+    /** $worker is still to arrive again, unless an open payment request would still pay for them (VdrBatchWorker::openPaymentProblem()). A contract made for them (outsource) no longer holds: a new one is made once they come. */
     public function undoArrival(User $by, VdrBatchWorker $worker): void
     {
         $this->recording(function () use ($by, $worker) {
             $worker = $this->workers->findOrFail($worker->id);
-            abort_unless($this->canUndoArrival($worker), 400);
+            abort_unless($this->canUndoArrival($worker) && $worker->openPaymentProblem() === null, 400);
             $hadContract = $worker->hasContract();
             $worker->update(['entry_date' => null, 'contract_months' => null, 'contract_starts_at' => null, 'contract_generated_at' => null, 'contract_generated_by' => null]);
             $this->moveOn($by, "Arrival undone: {$worker->name} is still to arrive.".($hadContract ? ' The contract made for them is taken back.' : ''));
@@ -825,6 +840,7 @@ class VdrBatch extends Model
                 $labour->employments()->create(['contractor_id' => $contractor->id, 'started_at' => $on]);
                 $labour->takeOverFromOldRecords($this, $on);
                 $worker->update(['worker_id' => $labour->id, 'handed_over_at' => $on] + ($contractEnd ? ['contract_starts_at' => $on] : []));
+                PaymentRequestWorker::where('vdr_batch_worker_id', $worker->id)->update(['worker_id' => $labour->id]);
                 if ($contractEnd) {
                     WorkerContract::startFor([$labour], $contractor->id, $on, $worker->contract_months, ['vdr_batch_id' => $this->id], $by->name);
                 }
@@ -918,10 +934,10 @@ class VdrBatch extends Model
         });
     }
 
-    /** Workers submitted to JIM whose work permit (PLKS) has not come back yet. */
+    /** Workers submitted to JIM and paid for, whose work permit (PLKS) has not come back yet. */
     public function plksWaiting(): Collection
     {
-        return $this->workersAt('jim_submitted');
+        return $this->workersAt('jim_submitted')->whereNotNull('plks_paid_at')->values();
     }
 
     /**
@@ -942,34 +958,118 @@ class VdrBatch extends Model
     }
 
     /**
-     * Workers with their PLKS whose green card (GC) is still to be processed, or was processed and is still to be
-     * received: it must be recorded as processed first (CLAB, 29 Dec 2026).
+     * Workers with their PLKS whose green card (GC) is still to be processed, once the money to pay CIDB is transferred;
+     * or whose employer can pay CIDB instead, as no payment was asked for; or whose green card was processed and is still
+     * to be received: it must be recorded as processed first (CLAB, 29 Dec 2026).
      *
-     * @param  'processed'|'received'  $step
+     * @param  'processed'|'employer'|'received'  $step
      */
     public function greenCardWaiting(string $step): Collection
     {
-        $workers = $this->workersAt('jim_received');
+        if ($step === 'employer') {
+            return $this->paymentWaiting('green_card');
+        }
+        $this->workers->loadMissing('paymentRequests');
 
-        return ($step === 'processed' ? $workers->whereNull('green_card_processed_at') : $workers->whereNotNull('green_card_processed_at'))->values();
+        return $this->workersAt('jim_received')->filter(fn (VdrBatchWorker $worker) => $step === 'received'
+            ? $worker->green_card_processed_at !== null
+            : $worker->isAtGreenCard() && $worker->greenCardTransferredOn() !== null)->values();
     }
 
     /**
-     * The CIDB green cards of the workers in $ids were processed, on one $proformaInvoice (if known), or received, on
-     * $on. The batch is complete once no worker is waited for, as of the last one.
+     * The CIDB green cards of the workers in $ids were processed, on one $proformaInvoice (if known), with the money
+     * transferred or paid by the employer; or received; on $on. The batch is complete once no worker is waited for, as of
+     * the last one.
      *
-     * @param  'processed'|'received'  $step
+     * @param  'processed'|'employer'|'received'  $step
      * @param  list<int|string>  $ids  batch worker IDs
      */
     public function recordGreenCards(User $by, string $step, CarbonInterface $on, array $ids, ?string $proformaInvoice = null): void
     {
-        $proformaInvoice = $step === 'processed' && trim((string) $proformaInvoice) !== '' ? trim($proformaInvoice) : null;
+        $proformaInvoice = $step !== 'received' && trim((string) $proformaInvoice) !== '' ? trim($proformaInvoice) : null;
 
         $this->recording(function () use ($by, $step, $on, $ids, $proformaInvoice) {
             $workers = $this->chosen($this->greenCardWaiting($step), $ids);
-            $workers->each->update(["green_card_{$step}_at" => $on] + ($proformaInvoice ? ['proforma_invoice' => $proformaInvoice] : []));
-            $this->moveOn($by, "Green cards {$step}".($proformaInvoice ? " on proforma invoice {$proformaInvoice}" : '').$this->soFar($workers->count(), "green_card_{$step}_at"));
+            $done = $step === 'received' ? 'received' : 'processed';
+            $workers->each->update(["green_card_{$done}_at" => $on] + ($proformaInvoice ? ['proforma_invoice' => $proformaInvoice] : []) + ($step === 'employer' ? ['green_card_by_employer' => true] : []));
+            $this->moveOn($by, "Green cards {$done}".($proformaInvoice ? " on proforma invoice {$proformaInvoice}" : '').$this->soFar($workers->count(), "green_card_{$done}_at")
+                .($step === 'employer' ? ' Paid by the employer.' : ''));
+            if ($step === 'processed') {
+                $this->greenCardProofChanged($workers);
+            }
         });
+    }
+
+    // ----- What CLAB pays for: payment requests (PaymentRequest) -----
+
+    /**
+     * Its workers a payment for $purpose (PaymentRequest::PURPOSES) can be asked for now, at one of $stages if given.
+     *
+     * @param  ?list<string>  $stages  VdrBatchWorker::STAGES
+     * @return Collection<int, VdrBatchWorker>
+     */
+    public function paymentWaiting(string $purpose, ?array $stages = null): Collection
+    {
+        if (! $this->isWithFwcms()) {
+            return new Collection;
+        }
+        $this->workers->loadMissing('paymentRequests');
+
+        return $this->workers->filter(fn (VdrBatchWorker $worker) => $worker->canBePaidFor($purpose, $stages))->values();
+    }
+
+    /** What a new payment request from its page starts with, a PaymentRequest::PURPOSES key: what some of its workers wait for, or null when none can be asked for. */
+    public function nextPayment(): ?string
+    {
+        return collect(['lanjutan', 'green_card', 'fomema', 'fomema_appeal'])->first(fn (string $purpose) => $this->paymentWaiting($purpose)->isNotEmpty());
+    }
+
+    /** A new payment request for $purpose (PaymentRequest::PURPOSES), with its workers ticked. */
+    public function paymentPage(string $purpose): string
+    {
+        return PaymentRequest::pageIn(self::MODULE, 'create', ['for' => $purpose, 'batch' => $this->id]);
+    }
+
+    /** @return Builder<PaymentRequest> the payment requests its workers are on, the latest first */
+    public function paymentRequests(): Builder
+    {
+        return PaymentRequest::whereHas('lines', fn (Builder $line) => $line->whereIn('vdr_batch_worker_id', $this->workers()->reorder()->select('id')))->latest('id');
+    }
+
+    /** Finance paid a PLKS request (PaymentRequest::markPaid): Immigration have the money, so its workers here wait for their PLKS. */
+    public function lanjutanPaid(PaymentRequest $request, User $by, CarbonInterface $on): void
+    {
+        $this->recording(function () use ($request, $by, $on) {
+            $workers = $this->workersAt('jim_submitted')->whereNull('plks_paid_at')->whereIn('id', $request->renewalWorkerIds());
+            if ($workers->isNotEmpty()) {
+                $workers->each->update(['plks_paid_at' => $on]);
+                $this->moveOn($by, "PLKS paid ({$request->reference_no}){$this->forWhom($workers)}. Waiting for Immigration.");
+            }
+        });
+    }
+
+    /** @return Collection<int, VdrBatchWorker> its workers at $step of a renewal's (PaysForWorkers): gc_transferred, the money for their green cards transferred and CIDB still to pay */
+    public function workersAtStep(string $step): Collection
+    {
+        return $step === 'gc_transferred' ? $this->greenCardWaiting('processed') : new Collection;
+    }
+
+    /** As a renewal's (PaysForWorkers::processGreenCards()): CIDB is paid in CIMS for the workers in $ids. */
+    public function processGreenCards(User $by, CarbonInterface $on, ?string $proformaInvoice, bool $byEmployer, array $ids): void
+    {
+        $this->recordGreenCards($by, $byEmployer ? 'employer' : 'processed', $on, $ids, $proformaInvoice);
+    }
+
+    /** " for Agus Alwi and Budi Santoso", or " for 5 workers": nothing when it is every worker of the batch. */
+    public function forWhom(SupportCollection $workers): string
+    {
+        return $workers->count() === $this->workers->count() ? '' : " for {$this->named($workers)}";
+    }
+
+    /** The proforma invoice of $workers was keyed in, or won't come: their payment requests may be complete. */
+    private function greenCardProofChanged(Collection $workers): void
+    {
+        $workers->load('paymentRequests')->map->paymentFor('green_card')->filter()->unique('id')->each->proofAdded();
     }
 
     /** " for 1 worker: 1 of 2 so far.", or " for 2 workers." once all who can have $date have it: not PTM, nor left before it, nor with a green card received but never recorded as processed, as some in legacy. */
@@ -990,7 +1090,8 @@ class VdrBatch extends Model
     /**
      * $worker, handed over, left before their $paper (VdrBatchWorker::NONE_TO_COME) came, so none will, as of $on: the
      * batch no longer waits for it. Their place stays used, and their record in Labour is changed there. If no other
-     * worker is waited for, the batch is complete.
+     * worker is waited for, the batch is complete. Not while an open payment request would still pay for them
+     * (VdrBatchWorker::openPaymentProblem()).
      */
     public function recordNone(User $by, VdrBatchWorker $worker, string $paper, string $reason, CarbonInterface $on): void
     {
@@ -999,8 +1100,10 @@ class VdrBatch extends Model
         $this->recording(function () use ($by, $worker, $paper, $reason, $on) {
             $none = VdrBatchWorker::NONE_TO_COME[$paper];
             $worker = $this->chosen($this->canGetNone($paper), [$worker->id])->first();
+            abort_unless($worker->openPaymentProblem() === null, 400);
             $worker->update([$none['at'] => $on, $none['reason'] => $reason]);
             $this->moveOn($by, "No {$none['name']} will come for {$worker->name}: {$reason}".(preg_match('/[.!?]$/', $reason) ? '' : '.'));
+            $this->greenCardProofChanged(new Collection([$worker]));
         });
     }
 
@@ -1094,6 +1197,7 @@ class VdrBatch extends Model
     public function correctionProblems(Collection $workers, array $changes): array
     {
         $problems = [];
+        $workers->loadMissing('paymentRequests');
         foreach ($workers as $worker) {
             $after = $worker->replicate()->fill($changes);
             $dates = [
@@ -1106,13 +1210,16 @@ class VdrBatch extends Model
                 'the contract start' => [$after->handed_over_at ? null : $after->contract_starts_at, []],
                 'the handover' => [$after->handed_over_at, []],
                 'submitted to JIM' => [$after->jim_submitted_at, ['jim_submitted_at']],
+                'the PLKS payment' => [$after->plks_paid_at, []],
                 'received from JIM' => [$after->plks_printed_at, ['plks_printed_at']],
+                'the money was transferred' => [$worker->greenCardTransferredOn(), []],
                 'green card processed' => [$after->green_card_processed_at, ['green_card_processed_at']],
                 'green card received' => [$after->green_card_received_at, ['green_card_received_at']],
             ];
             foreach ([
                 ['submitted to FWCMS', 'CV printed'], ['submitted to FWCMS', 'eVisa submitted'], ['eVisa submitted', 'eVisa printed'], ['their visa', 'the arrival'],
                 ['the arrival', 'the contract start'], ['the arrival', 'the handover'], ['the handover', 'submitted to JIM'],
+                ['submitted to JIM', 'the PLKS payment'], ['the PLKS payment', 'received from JIM'], ['the money was transferred', 'green card processed'],
                 ['submitted to JIM', 'received from JIM'], ['received from JIM', 'green card processed'], ['received from JIM', 'green card received'], ['green card processed', 'green card received'],
             ] as [$first, $then]) {
                 [$earlier, $later] = [$dates[$first][0], $dates[$then][0]];
@@ -1155,6 +1262,9 @@ class VdrBatch extends Model
                 $dates['completed_at'] = $this->lastWaitedFor();
             }
             $this->update($dates);
+            if (isset($changes['proforma_invoice'])) {
+                $this->greenCardProofChanged($workers);
+            }
 
             VdrLog::event($this, "Corrected for {$this->named($workers)}: ".collect($changes)
                 ->map(fn (string $value, string $column) => self::CORRECTABLE[$column].' now '.self::correctionShown($column, $value)
@@ -1244,7 +1354,7 @@ class VdrBatch extends Model
                 ->groupBy(fn (VdrBatchWorker $worker) => $worker->handed_over_at->toDateString())->sortKeys()
                 ->map(fn (SupportCollection $workers) => ['label' => $workers[0]->handed_over_at->format('d M Y'), 'workers' => $workers]),
             'contract' => $workers->filter(fn (VdrBatchWorker $worker) => $worker->hasContract())
-                ->groupBy(fn (VdrBatchWorker $worker) => implode('-', [$worker->contract_starts_at->format('Ymd'), $worker->contract_months, $worker->handed_over_at ? 'final' : 'planned']))->sortKeys()
+                ->groupBy(fn (VdrBatchWorker $worker) => $worker->contractPart())->sortKeys()
                 ->map(fn (SupportCollection $workers) => [
                     'label' => ($workers[0]->contract_months === OutsourceContract::MONTHS ? '' : OutsourceContract::periodLabel($workers[0]->contract_months).' ')
                         .'from '.$workers[0]->contract_starts_at->format('d M Y').($workers[0]->handed_over_at ? '' : ' (planned)'),

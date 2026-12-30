@@ -16,9 +16,7 @@
             <flux:heading size="xl" level="1">Payment Advices</flux:heading>
             <flux:subheading>
                 What contractors are asked to pay for {{ $work }}. For an application already in SKIM, issue it from the {{ $vdr ? 'batch' : 'renewal' }}'s Documents &amp; Payment tab.
-                @unless ($vdr)
-                    What CLAB pays out is a <flux:link :href="route('payment-requests.index')" wire:navigate>payment request</flux:link>.
-                @endunless
+                What CLAB pays out is a <flux:link :href="\App\Models\PaymentRequest::pageIn($module, 'index')" wire:navigate>payment request</flux:link>.
             </flux:subheading>
         </div>
 

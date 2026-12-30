@@ -11,6 +11,7 @@ use App\Livewire\Concerns\MarksDone;
 use App\Livewire\Concerns\ViewOnlyInModule;
 use App\Models\ApprovalFlow;
 use App\Models\ApprovalRequest;
+use App\Models\PaymentRequest;
 use App\Models\Recruiter;
 use App\Models\VdrBatch;
 use App\Models\VdrBatchWorker;
@@ -42,7 +43,8 @@ use Livewire\Component;
  * whether its quota places go back, and it is closed off (ClosesOffRejection).
  * Once approved, staff record each step for the workers it is for (VdrBatch::pendingSteps()), as each worker goes on
  * alone: eVisas, arrival (or PTM), an outsource batch's contracts, the handover, JIM and the green cards here, ticking the
- * workers, and FWCMS, the Calling Visa and PLKS, with an entry for every worker, on RecordStage. What was recorded wrong is put right for the
+ * workers, and FWCMS, the Calling Visa and PLKS, with an entry for every worker, on RecordStage. What CLAB pays for them
+ * (FOMEMA, the PLKS and the green card) is asked for in VDR > Payment Requests, listed here. What was recorded wrong is put right for the
  * workers ticked in the list with Bulk Edit (VdrBatch::correct()). Until the first worker arrives, they can
  * close the batch. Its letters print from here too.
  */
@@ -52,7 +54,7 @@ class Show extends Component implements ViewOnlyInModule
 {
     use ChangesPaymentAdvices, ClosesOffRejection, KeepsVdrDocuments, KeepsVdrLog, ListsVdrBatchWorkers, MarksDone;
 
-    public const TABS = ['workers', 'approval', 'documents', 'log', 'details'];
+    public const TABS = ['workers', 'approval', 'payments', 'documents', 'log', 'details'];
 
     /** Said when someone else recorded a step meanwhile for one of the workers ticked. */
     private const MOVED_ON = 'A worker ticked has moved on since. Close this and try again.';
@@ -83,7 +85,7 @@ class Show extends Component implements ViewOnlyInModule
     /** @var list<string> the batch workers whose eVisas were */
     public array $evisaIds = [];
 
-    /** What happened to the green cards being recorded: processed or received. */
+    /** What happened to the green cards being recorded: processed, received, or employer, processed and paid by the employer. */
     public string $greenCardStep = 'processed';
 
     /** The proforma invoice they were processed on, if known: one for all of them. */
@@ -303,7 +305,7 @@ class Show extends Component implements ViewOnlyInModule
             return;
         }
         if ($pending['modal'] === 'batch-green-card') {
-            $this->startGreenCard();
+            $this->startGreenCard($step === 'green-card-payment');
 
             return;
         }
@@ -452,10 +454,23 @@ class Show extends Component implements ViewOnlyInModule
     {
         $worker = $this->batch->workers()->findOrFail($workerId);
         abort_unless($this->batch->canUndoArrival($worker), 400);
+        if ($this->isBeingPaidFor($worker)) {
+            return;
+        }
         $hadContract = $worker->hasContract();
         $this->batch->undoArrival(auth()->user(), $worker);
         $this->batch->refresh();
         Flux::toast(variant: 'success', text: "{$worker->name} is still to arrive again.".($hadContract ? ' Their contract is taken back: do not use a printed copy.' : ''));
+    }
+
+    /** Whether an open payment request would still pay for $worker, who then can't be taken out: said in a toast. */
+    private function isBeingPaidFor(VdrBatchWorker $worker): bool
+    {
+        if (($why = $worker->openPaymentProblem()) !== null) {
+            Flux::toast(variant: 'warning', text: $why);
+        }
+
+        return $why !== null;
     }
 
     /** Outsource: CLAB's contract (usually a year) for the workers ticked, planned to start on the handover date (which then sets the final dates). */
@@ -503,17 +518,17 @@ class Show extends Component implements ViewOnlyInModule
         ], ['actionDate' => 'date']);
 
         $this->batch->submitToJim(auth()->user(), Carbon::parse($this->actionDate), $chosen->modelKeys());
-        $this->done('batch-jim', "Submitted to JIM: {$this->counted($chosen)}. Record each PLKS once it is received.");
+        $this->done('batch-jim', "Submitted to JIM: {$this->counted($chosen)}. Next: request the PLKS payment.");
     }
 
-    /** Tick the workers whose green cards were processed, or received: first what is still to be processed. */
-    public function startGreenCard(): void
+    /** Tick the workers whose green cards were processed, or received: first what is still to be processed; or, $byEmployer, those whose employer paid CIDB. */
+    public function startGreenCard(bool $byEmployer = false): void
     {
-        $toProcess = $this->batch->greenCardWaiting('processed')->isNotEmpty();
-        abort_unless($toProcess || $this->batch->greenCardWaiting('received')->isNotEmpty(), 400);
+        $step = collect($byEmployer ? ['employer'] : ['processed', 'received'])->first(fn (string $step) => $this->batch->greenCardWaiting($step)->isNotEmpty());
+        abort_if($step === null, 400);
         $this->reset('progressIds', 'proformaInvoice');
         $this->resetValidation();
-        $this->greenCardStep = $toProcess ? 'processed' : 'received';
+        $this->greenCardStep = $step;
         $this->actionDate = today()->toDateString();
         Flux::modal('batch-green-card')->show();
     }
@@ -527,30 +542,46 @@ class Show extends Component implements ViewOnlyInModule
 
     public function recordGreenCards(): void
     {
-        abort_unless(in_array($this->greenCardStep, ['processed', 'received'], true), 400);
-        $processed = $this->greenCardStep === 'processed';
-        $since = fn (Collection $chosen): ?CarbonInterface => $chosen->max($processed ? 'plks_printed_at' : 'green_card_processed_at');
+        abort_unless(in_array($this->greenCardStep, ['processed', 'employer', 'received'], true), 400);
+        $processed = $this->greenCardStep !== 'received';
+        $since = fn (Collection $chosen): ?CarbonInterface => $chosen->max(fn (VdrBatchWorker $worker) => $this->greenCardSince($worker));
         $chosen = $this->validateProgress($this->batch->greenCardWaiting($this->greenCardStep), fn (Collection $chosen) => [
             'actionDate' => $this->dateRules($since($chosen)),
             'proformaInvoice' => ['nullable', 'string', 'max:255'],
         ], fn (Collection $chosen): array => [
-            'actionDate.after_or_equal' => 'It can\'t be before '.($processed ? 'their PLKS was received from JIM' : 'their green card was processed')." ({$since($chosen)?->format('d M Y')}).",
+            'actionDate.after_or_equal' => 'It can\'t be before '.match (true) {
+                ! $processed => 'their green card was processed',
+                $chosen->contains(fn (VdrBatchWorker $worker) => $worker->greenCardTransferredOn()?->equalTo($since($chosen))) => 'the money was transferred',
+                default => 'their PLKS was received from JIM',
+            }." ({$since($chosen)?->format('d M Y')}).",
         ], ['actionDate' => 'date', 'proformaInvoice' => 'proforma invoice']);
 
         $this->batch->recordGreenCards(auth()->user(), $this->greenCardStep, Carbon::parse($this->actionDate), $chosen->modelKeys(), $this->proformaInvoice);
         $this->batch->refresh();
         $left = $this->batch->greenCardWaiting($this->greenCardStep)->count();
-        $this->done('batch-green-card', "Green card {$this->greenCardStep} for {$this->counted($chosen)}.".match (true) {
+        $this->done('batch-green-card', 'Green card '.($processed ? 'processed' : 'received')." for {$this->counted($chosen)}.".match (true) {
             $this->batch->status === 'completed' => " Batch {$this->batch->batch_no} is complete.",
             $left > 0 => " {$left} still ".($left === 1 ? 'waits' : 'wait').' for theirs.',
+            $this->greenCardStep === 'processed' => ' Add the receipt to the payment request.',
             default => '',
         });
+    }
+
+    /** The day a worker's green card can be recorded from, at the step chosen: received, once it was processed; processed, once they had their PLKS and the money to pay CIDB with was transferred, if it was asked for. */
+    public function greenCardSince(VdrBatchWorker $worker): ?CarbonInterface
+    {
+        return $this->greenCardStep === 'received' ? $worker->green_card_processed_at
+            : collect([$worker->plks_printed_at, $worker->greenCardTransferredOn()])->filter()->max();
     }
 
     /** From a worker's row, once handed over: they left before their $paper (VdrBatchWorker::NONE_TO_COME) came, so none will. */
     public function startNone(int $workerId, string $paper): void
     {
-        abort_unless(isset(VdrBatchWorker::NONE_TO_COME[$paper]) && $this->batch->canGetNone($paper)->contains('id', $workerId), 400);
+        $worker = isset(VdrBatchWorker::NONE_TO_COME[$paper]) ? $this->batch->canGetNone($paper)->firstWhere('id', $workerId) : null;
+        abort_if($worker === null, 400);
+        if ($this->isBeingPaidFor($worker)) {
+            return;
+        }
         $this->reset('actionReason');
         $this->resetValidation();
         $this->noneId = $workerId;
@@ -563,7 +594,7 @@ class Show extends Component implements ViewOnlyInModule
     public function recordNone(): void
     {
         $worker = $this->batch->canGetNone($this->nonePaper)->firstWhere('id', $this->noneId);
-        if ($worker === null) {
+        if ($worker === null || $this->isBeingPaidFor($worker)) {
             return;
         }
         [$since, $event] = match (true) {
@@ -736,11 +767,12 @@ class Show extends Component implements ViewOnlyInModule
 
     public function render()
     {
-        $this->batch->load(['workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'placedContracts', 'clabQuota', 'logs', 'documents', 'doneMarks',
+        $this->batch->load(['workorder.contractor', 'workorder.quota', 'workorder.act446Quota', 'workers.labourWorker', 'workers.recruiter', 'workers.paymentRequests', 'placedContracts', 'clabQuota', 'logs', 'documents', 'doneMarks',
             'approvalRequests.requester', ...array_map(fn (string $relation) => "approvalRequests.{$relation}", ApprovalRequest::WITH_APPROVERS)]);
         $this->batch->setRelation('approvalRequest', $this->batch->approvalRequests->last());
 
         return view('livewire.vdr.batches.show', [
+            'payments' => $this->batch->paymentRequests()->with(PaymentRequest::forList())->get(),
             'removing' => $this->removingId ? $this->batch->workers->firstWhere('id', $this->removingId) : null,
         ]);
     }

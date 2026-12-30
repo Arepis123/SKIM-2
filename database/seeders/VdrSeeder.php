@@ -876,7 +876,8 @@ class VdrSeeder extends Seeder
 
         foreach ([
             [1, $submitted, 'jim_submitted', ['jim_submitted_at' => $submitted->toDateString()], "Submitted to JIM on {$submitted->format('d M Y')}{$for}."],
-            [2, $permitsAt, 'jim_received', ['plks_printed_at' => $permitsAt->toDateString()], "PLKS received from JIM{$for}."],
+            // Its PLKS was paid the day after it was submitted
+            [2, $permitsAt, 'jim_received', ['plks_paid_at' => $submitted->copy()->addDay()->min($permitsAt)->toDateString(), 'plks_printed_at' => $permitsAt->toDateString()], "PLKS received from JIM{$for}."],
             [3, $processed, 'jim_received', ['green_card_processed_at' => $processed->toDateString(), 'proforma_invoice' => $invoice], "Green cards processed on proforma invoice {$invoice}{$for}."],
             [5, $received, 'completed', ['green_card_received_at' => $received->toDateString()], "Green cards received{$for}. Batch completed."],
         ] as [$step, $at, $status, $dates, $event]) {

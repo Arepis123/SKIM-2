@@ -11,6 +11,7 @@ use App\Http\Controllers\ReceiptPrintController;
 use App\Http\Controllers\ReportPrintController;
 use App\Http\Controllers\SpecialPassLetterController;
 use App\Http\Controllers\VdrBatchLetterController;
+use App\Http\Controllers\WorkerContractController;
 use App\Http\Controllers\WorkerDocumentController;
 use App\Http\Controllers\WorkerPhotoController;
 use App\Livewire\ActivityLogs\Index as ActivityLogs;
@@ -33,12 +34,17 @@ use App\Livewire\Finance\PaymentAdvices\Show as PaymentAdviceShow;
 use App\Livewire\Finance\Receipts\Form as ReceiptForm;
 use App\Livewire\Finance\Receipts\Index as ReceiptIndex;
 use App\Livewire\Finance\Receipts\Show as ReceiptShow;
+use App\Livewire\G1g3\Index as G1g3Index;
+use App\Livewire\GreenCards\Create as GreenCardCreate;
+use App\Livewire\GreenCards\Index as GreenCardIndex;
+use App\Livewire\GreenCards\Show as GreenCardShow;
 use App\Livewire\Home;
 use App\Livewire\Labour\ChangeStatus as LabourChangeStatus;
 use App\Livewire\Labour\Dashboard as LabourDashboard;
 use App\Livewire\Labour\EditWorker as LabourEditWorker;
 use App\Livewire\Labour\LeaveApplicationForm as LabourLeaveForm;
 use App\Livewire\Labour\LeaveApplications as LabourLeave;
+use App\Livewire\Labour\OutsourceContracts as LabourContracts;
 use App\Livewire\Labour\UploadWorkerDocuments as LabourUploadDocuments;
 use App\Livewire\Labour\WorkerDetails as LabourWorkerDetails;
 use App\Livewire\Labour\Workers as LabourWorkers;
@@ -48,7 +54,6 @@ use App\Livewire\LocalTransfers\Index as LocalTransferIndex;
 use App\Livewire\LocalTransfers\Show as LocalTransferShow;
 use App\Livewire\LocalTransfers\Workers as LocalTransferWorkers;
 use App\Livewire\Notifications\Index as Notifications;
-use App\Livewire\OutsourceRenewals\Contracts as OutsourceRenewalContracts;
 use App\Livewire\OutsourceRenewals\Create as OutsourceRenewalCreate;
 use App\Livewire\OutsourceRenewals\Index as OutsourceRenewalIndex;
 use App\Livewire\OutsourceRenewals\RecordEpassResult as OutsourceRenewalEpassResult;
@@ -132,6 +137,8 @@ Route::middleware('auth')->group(function () {
 
         Route::get('/labour/dashboard', LabourDashboard::class)->name('labour.dashboard');
         Route::get('/labour/workers', LabourWorkers::class)->name('labour.workers');
+        Route::get('/labour/outsource-contracts', LabourContracts::class)->name('labour.contracts');
+        Route::get('/labour/outsource-contracts/{contract}/print', WorkerContractController::class)->name('labour.contracts.print');
         Route::get('/labour/change-status', LabourChangeStatus::class)->name('labour.change-status');
         Route::get('/labour/leave', LabourLeave::class)->name('labour.leave');
         Route::get('/leave-applications/{leave}/letter', LeaveLetterController::class)->name('leave-applications.letter');
@@ -165,11 +172,14 @@ Route::middleware('auth')->group(function () {
             Route::get('/vdr/batches/{batch}/record/{stage}', VdrBatchRecordStage::class)->name('vdr.batches.record');
             Route::get('/vdr/payment-advices/create', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.create');
             Route::get('/vdr/payment-advices/{advice}/edit', OperationPaymentAdviceForm::class)->defaults('module', 'vdr')->name('vdr.advices.edit');
+            Route::get('/vdr/payment-requests/create', PaymentRequestCreate::class)->defaults('module', 'vdr')->name('vdr.payment-requests.create');
         });
 
         Route::get('/vdr/dashboard', VdrDashboard::class)->name('vdr.dashboard');
         Route::get('/vdr/quotas', VdrQuotaIndex::class)->name('vdr.quotas.index');
         Route::get('/vdr/payment-advices', OperationPaymentAdviceIndex::class)->defaults('module', 'vdr')->name('vdr.advices.index');
+        Route::get('/vdr/payment-requests', PaymentRequestIndex::class)->defaults('module', 'vdr')->name('vdr.payment-requests.index');
+        Route::get('/vdr/payment-requests/{paymentRequest}', PaymentRequestShow::class)->defaults('module', 'vdr')->name('vdr.payment-requests.show');
         Route::get('/vdr/workorders', VdrWorkorderIndex::class)->name('vdr.workorders.index');
         Route::get('/vdr/workorders/{workorder}', VdrWorkorderShow::class)->name('vdr.workorders.show');
         Route::get('/vdr/batches/{batch}', VdrBatchShow::class)->name('vdr.batches.show');
@@ -178,6 +188,9 @@ Route::middleware('auth')->group(function () {
         Route::get('/vdr/batches/{batch}/letters/lampiran-a.csv', [VdrBatchLetterController::class, 'lampiranAExcel'])->name('vdr.batches.lampiran-a-excel');
         Route::get('/vdr/batches/{batch}/letters/{letter}', [VdrBatchLetterController::class, 'show'])->name('vdr.batches.letter');
     });
+
+    // Not built yet: the "page not found" screen
+    Route::get('/g1g3', G1g3Index::class)->middleware("can:module,'g1g3'")->name('g1g3.index');
 
     Route::middleware("can:module,'renewal'")->group(function () {
         // Pages that add or change: not for those set to view only here. Livewire checks it again on every action.
@@ -188,10 +201,10 @@ Route::middleware('auth')->group(function () {
             Route::get('/renewals/{renewal}/jim-result', RenewalJimResult::class)->name('renewals.jim-result');
             Route::get('/renewals/{renewal}/notify-email', RenewalNotifyEmail::class)->name('renewals.notify-email');
             Route::get('/outsource-renewals/create', OutsourceRenewalCreate::class)->name('outsource-renewals.create');
-            Route::get('/outsource-renewals/contracts', OutsourceRenewalContracts::class)->name('outsource-renewals.contracts');
             Route::get('/outsource-renewals/{renewal}/epass', OutsourceRenewalEpassResult::class)->name('outsource-renewals.epass');
             Route::get('/outsource-renewals/{renewal}/fomema', OutsourceRenewalFomema::class)->name('outsource-renewals.fomema');
-            Route::get('/payment-requests/create', PaymentRequestCreate::class)->name('payment-requests.create');
+            Route::get('/green-cards/create', GreenCardCreate::class)->name('green-cards.create');
+            Route::get('/payment-requests/create', PaymentRequestCreate::class)->defaults('module', 'renewal')->name('payment-requests.create');
         });
 
         Route::get('/renewals/dashboard', RenewalDashboard::class)->name('renewals.dashboard');
@@ -203,8 +216,10 @@ Route::middleware('auth')->group(function () {
         Route::get('/outsource-renewals/contracts/{contract}', OutsourceRenewalContractController::class)->name('outsource-renewals.contract');
         Route::get('/outsource-renewals/{renewal}', OutsourceRenewalShow::class)->name('outsource-renewals.show');
         Route::get('/outsource-renewals/{renewal}/workers', OutsourceRenewalWorkers::class)->name('outsource-renewals.workers');
-        Route::get('/payment-requests', PaymentRequestIndex::class)->name('payment-requests.index');
-        Route::get('/payment-requests/{paymentRequest}', PaymentRequestShow::class)->name('payment-requests.show');
+        Route::get('/green-cards', GreenCardIndex::class)->name('green-cards.index');
+        Route::get('/green-cards/{replacement}', GreenCardShow::class)->name('green-cards.show');
+        Route::get('/payment-requests', PaymentRequestIndex::class)->defaults('module', 'renewal')->name('payment-requests.index');
+        Route::get('/payment-requests/{paymentRequest}', PaymentRequestShow::class)->defaults('module', 'renewal')->name('payment-requests.show');
     });
 
     // Printed by Operation too, who issue it in Renewal and VDR (PaymentAdvice::canBeSeenBy)

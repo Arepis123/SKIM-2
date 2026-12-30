@@ -141,13 +141,14 @@ class BoxMenuTest extends TestCase
         $response = $this->actingAs($this->user())->get('/home?group=labour')
             ->assertOk()
             ->assertSee('href="'.route('home').'"', false)
-            ->assertSeeInOrder(['Dashboard', 'All Labours', 'Change Status', 'Leave Application'])
+            ->assertSeeInOrder(['Dashboard', 'All Labours', 'Outsource Contracts', 'Change Status', 'Leave Application'])
             ->assertSee('href="'.route('labour.dashboard').'"', false)
             ->assertSee('href="'.route('labour.workers').'"', false)
+            ->assertSee('href="'.route('labour.contracts').'"', false)
             ->assertSee('href="'.route('labour.change-status').'"', false)
             ->assertSee('href="'.route('labour.leave').'"', false);
 
-        $this->assertSame(4, $this->boxCount($response->getContent()));
+        $this->assertSame(5, $this->boxCount($response->getContent()));
     }
 
     public function test_a_module_without_pages_of_its_own_does_not_open_as_a_group(): void

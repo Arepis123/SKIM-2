@@ -18,20 +18,6 @@
 
     @include('livewire.local-transfers.partials.stat-strip')
 
-    {{-- Outsourced workers CLAB must get back: contracts ending within 60 days, or already ended --}}
-    @if ($dueBack = $this->dueBackCounts['total'])
-        @php $overdueBack = $this->dueBackCounts['overdue']; @endphp
-        <flux:callout :color="$overdueBack ? 'red' : 'amber'" icon="undo-2" inline>
-            <flux:callout.heading>
-                {{ $dueBack }} outsource {{ str('transfer')->plural($dueBack) }} due back to CLAB{{ $overdueBack ? ', '.$overdueBack.' overdue' : '' }}
-            </flux:callout.heading>
-            <flux:callout.text>The contracts end within 60 days or have ended. Arrange for the workers to return to CLAB.</flux:callout.text>
-            <x-slot name="actions">
-                <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
-            </x-slot>
-        </flux:callout>
-    @endif
-
     {{-- Normal and Outsource transfers never mix, as on All VDRs --}}
     <div>
         <flux:tabs wire:model.live="workerType" scrollable>

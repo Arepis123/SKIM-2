@@ -13,11 +13,7 @@
         </div>
 
         @can('edit-module', 'renewal')
-            {{-- Renewed workers' new contracts, and a new renewal --}}
-            <div class="detail-actions">
-                <flux:button :href="route('outsource-renewals.contracts')" wire:navigate>New contracts</flux:button>
-                <flux:button variant="primary" :href="route('outsource-renewals.create')" wire:navigate>New renewal</flux:button>
-            </div>
+            <flux:button variant="primary" :href="route('outsource-renewals.create')" wire:navigate>New renewal</flux:button>
         @endcan
     </div>
 

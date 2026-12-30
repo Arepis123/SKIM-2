@@ -1,11 +1,12 @@
-{{-- A renewal's Payment Requests tab, PLKS or outsource: its requests ($payments), only listed. They are asked for, paid
-     and cancelled in Renewal > Payment Requests, where a reference opens; $requestFor: a button to ask for one, for this
+{{-- A renewal's Payment Requests tab, PLKS or outsource, a green card replacement's or a VDR batch's: its requests ($payments), only listed. They are asked for, paid
+     and cancelled in Payment Requests of its module, where a reference opens; $requestFor: a button to ask for one, for this
      purpose first, with the renewal ($renewal) chosen, or null for none; $none: what to say while there is none --}}
+@php $module = $renewal instanceof \App\Models\VdrBatch ? 'vdr' : 'renewal'; @endphp
 <flux:card size="sm" class="table-card">
     <div class="card-header">
         <div>
             <flux:heading>Payment requests</flux:heading>
-            <flux:text class="card-header-text">What CLAB pays out for its workers. Asked for, paid and cancelled in <flux:link :href="route('payment-requests.index')" wire:navigate>Payment Requests</flux:link>.</flux:text>
+            <flux:text class="card-header-text">What CLAB pays out for {{ $renewal instanceof \App\Models\GreenCardReplacement ? 'it' : 'its workers' }}. Asked for, paid and cancelled in <flux:link :href="\App\Models\PaymentRequest::pageIn($module, 'index')" wire:navigate>Payment Requests</flux:link>.</flux:text>
         </div>
         @if ($requestFor)
             <flux:button size="sm" :href="$renewal->paymentPage($requestFor)" wire:navigate>New payment request</flux:button>
@@ -26,7 +27,7 @@
             @forelse ($payments as $request)
                 <flux:table.row :key="'pr-'.$request->id" class="hover-row">
                     <flux:table.cell variant="strong">
-                        <flux:link :href="route('payment-requests.show', $request)" variant="ghost" wire:navigate>{{ $request->reference_no }}</flux:link>
+                        <flux:link :href="$request->page()" variant="ghost" wire:navigate>{{ $request->reference_no }}</flux:link>
                     </flux:table.cell>
                     <flux:table.cell>
                         {{ $request->purposeLabel() }}

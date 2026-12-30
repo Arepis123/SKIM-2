@@ -770,7 +770,7 @@ a.breakdown-row:hover { background: #f4f4f5; }
 .worker-search { width: 18rem; }
 .worker-search-long { width: 26rem; max-width: 100%; }   /* the renewal form's: says what it searches */
 .worker-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
-/* The contracts just made, a print button each (outsource renewal's New contracts) */
+/* The contracts just made, a print button each (Labour > Outsource Contracts) */
 .made-contracts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 /* On a phone the worker search goes under the card's heading, full width, instead of squeezing the heading */
 @media (width < 640px) { .card-header:has(.worker-search) { flex-direction: column; align-items: stretch; } .worker-search { width: 100%; } }
@@ -1329,3 +1329,71 @@ div:not([class]):has(> div:not([class]) > [data-flux-text]:first-child + :is([da
 .report-paper-end { text-align: end !important; font-variant-numeric: tabular-nums; }
 .report-paper-foot { display: flex; justify-content: space-between; gap: 1rem; margin-top: 0.875rem; color: #52525b; }
 @media print { .report-paper { max-width: none; margin: 0; padding: 0; box-shadow: none; } }
+
+/* x-crt-404: "page not found" on an old television (resources/js/crt-404.js), the whole page beside the menu.
+   Every tone of the picture comes from --crt-ink. */
+.app-main:has(> .crt) { display: grid; padding: 0 !important; }
+.crt {
+    --crt-ink: 255 143 171; --crt-glass: color-mix(in srgb, rgb(13 6 8), rgb(var(--crt-ink)) 4.5%);
+    position: relative; isolation: isolate; overflow: hidden; min-width: 0; min-height: max(24rem, calc(100svh - 3rem)); background: var(--crt-glass); cursor: pointer;
+}
+.crt-picture { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; animation: crt-on 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.crt[data-power="off"] .crt-picture { animation: crt-off 0.55s cubic-bezier(0.6, 0, 0.9, 0.4) both; }
+.crt-fit { position: relative; flex: none; animation: crt-flicker 0.13s steps(2) infinite; }
+.crt-dots, .crt-bloom { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; }
+.crt-bloom { pointer-events: none; filter: blur(5px) saturate(1.25) contrast(1.35); mix-blend-mode: screen; opacity: 0.6; }
+.crt-link { position: absolute; display: block; border-radius: 0.125rem; }
+.crt-link:focus-visible, .crt-power:focus-visible { outline: 2px dashed rgb(var(--crt-ink)); outline-offset: 3px; }
+/* Its clip to the pyramid's shape would cut an outline drawn outside it */
+.crt-link:focus-visible { outline-offset: -4px; }
+.crt-afterglow {
+    position: absolute; top: 50%; left: 50%; width: 3vmin; height: 3vmin; margin: -1.5vmin 0 0 -1.5vmin; border-radius: 9999px; opacity: 0; pointer-events: none;
+    background: radial-gradient(closest-side, #fff, rgb(var(--crt-ink)) 40%, transparent);
+}
+.crt[data-power="off"] .crt-afterglow { animation: crt-afterglow 1.8s 0.45s ease-out both; }
+/* The tube's dark edges and reflection, with a band of light rolling down */
+.crt-glass {
+    position: absolute; inset: 0; overflow: hidden; pointer-events: none; box-shadow: inset 0 0 90px rgb(0 0 0 / 0.65), inset 0 0 14px rgb(0 0 0 / 0.8);
+    background:
+        linear-gradient(165deg, rgb(255 255 255 / 0.07) 0%, rgb(255 255 255 / 0.02) 20%, transparent 36%),
+        radial-gradient(55% 28% at 28% 4%, rgb(255 255 255 / 0.05), transparent 70%),
+        radial-gradient(130% 125% at 50% 50%, transparent 50%, rgb(0 0 0 / 0.38) 76%, rgb(0 0 0 / 0.78) 100%);
+}
+.crt-glass::before {
+    content: ""; position: absolute; inset: 0 0 auto; height: 22%; background: linear-gradient(180deg, transparent, rgb(var(--crt-ink) / 0.045), transparent);
+    animation: crt-roll 7.5s linear infinite;
+}
+.crt[data-power="off"] .crt-glass::before { display: none; }
+.crt-controls { position: absolute; top: 0; right: 0; z-index: 1; display: flex; align-items: center; gap: 0.875rem; padding: 1rem; pointer-events: none; }
+.crt-led { width: 7px; height: 7px; border-radius: 9999px; background: rgb(var(--crt-ink)); box-shadow: 0 0 8px rgb(var(--crt-ink)), inset 0 0 2px #fff; transition: background 0.3s, box-shadow 0.3s; }
+.crt[data-power="off"] .crt-led { background: #3a2a2e; box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.6); }
+.crt-led.is-busy { animation: crt-led 0.12s steps(2) 5; }
+.crt-power {
+    display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 9999px; color: rgb(var(--crt-ink) / 0.85); background: rgb(20 10 13 / 0.55); cursor: pointer; pointer-events: auto;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px rgb(var(--crt-ink) / 0.28), 0 6px 18px rgb(0 0 0 / 0.45); transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.crt-power:active { transform: translateY(1px) scale(0.97); }
+.crt-hint { color: rgb(var(--crt-ink) / 0.6); font-family: ui-monospace, monospace; font-size: 0.625rem; letter-spacing: 0.24em; text-transform: uppercase; user-select: none; }
+.crt[data-power="off"] .crt-hint { visibility: hidden; }
+@media (width < 768px) { .crt-hint { display: none; } }
+@keyframes crt-on {
+    0% { transform: scale(0.002, 0.004); opacity: 0; filter: brightness(4); }
+    12% { transform: scale(1, 0.004); opacity: 1; filter: brightness(4); }
+    46% { transform: scale(1, 1); filter: brightness(1.8); }
+    100% { transform: scale(1, 1); filter: brightness(1); }
+}
+@keyframes crt-off {
+    0% { transform: scale(1, 1); filter: brightness(1); }
+    40% { transform: scale(1, 0.006); filter: brightness(3); }
+    75% { transform: scale(0.004, 0.006); opacity: 1; filter: brightness(5); }
+    100% { transform: scale(0, 0); opacity: 0; }
+}
+@keyframes crt-afterglow { 0% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(0.4); } }
+@keyframes crt-flicker { 0% { opacity: 1; } 100% { opacity: 0.975; } }
+@keyframes crt-roll { 0% { transform: translateY(-100%); } 100% { transform: translateY(460%); } }
+@keyframes crt-led { 0% { opacity: 1; } 100% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+    .crt-picture, .crt[data-power="off"] .crt-picture, .crt-fit, .crt[data-power="off"] .crt-afterglow, .crt-led.is-busy { animation: none; }
+    .crt[data-power="off"] .crt-picture { opacity: 0; }
+    .crt-glass::before { display: none; }
+}

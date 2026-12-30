@@ -18,7 +18,7 @@
     $mine = (bool) $step?->flowStep?->isDecidableBy(auth()->user());
     $decide = $link && $step && $request->canBeDecidedBy(auth()->user());
     $draft = (bool) $request?->subject?->isDraft();
-    $again = $request?->subject_type === 'payment_request' ? " It can be sent again, or cancelled, in Renewal > Payment Requests." : ' It is a draft until it is sent for approval again.';
+    $again = $request?->subject_type === 'payment_request' && $request->subject ? " It can be sent again, or cancelled, in {$request->subject->whereItIs()}." : ' It is a draft until it is sent for approval again.';
     $sent = $request ? 'Sent on '.$request->requested_at->format('d M Y, g:i a').'.' : '';
 
     // [color, icon, heading, text, info: more in an Info tooltip]

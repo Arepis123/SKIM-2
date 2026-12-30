@@ -67,11 +67,17 @@
         <form wire:submit="recordTp" class="modal-form">
             <div>
                 <flux:heading size="lg">CIDB temporary pass received</flux:heading>
-                <flux:text class="card-header-text">Tick the workers whose TP came from CIDB CIMS.</flux:text>
+                <div class="card-header-text">
+                    <flux:text inline>Tick the workers whose TP came from CIDB CIMS.</flux:text>
+                    <x-info about="the green card's expiry date">
+                        <p>Different expiry dates? Record the workers of one date at a time.</p>
+                    </x-info>
+                </div>
             </div>
 
             @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
             <flux:date-picker wire:model="actionDate" label="Date received" :max="today()->toDateString()" />
+            <flux:date-picker wire:model="cardValidUntil" label="Green card valid until" description:trailing="As on the TP. It goes on the workers' records." :min="today()->toDateString()" />
 
             <div class="modal-actions">
                 <flux:modal.close>

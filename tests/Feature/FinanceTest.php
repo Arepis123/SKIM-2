@@ -496,19 +496,26 @@ class FinanceTest extends TestCase
             ['ONLINE TRANSFER', 'RENEWAL PERMIT', 'ADMIN FEE EXT, GREEN CARD', 3, '360.00', '1080.00'],
             ['ONLINE TRANSFER', 'JIM', 'PLKS, FEES, VISA, LEVY (NORMAL)', 3, '2054.50', '6163.50'],
             ['ONLINE TRANSFER', 'INSURANCE', 'IG, FWHS', 3, null, '462.80'],
-            [null, 'OTHERS (SST)', '', null, null, '0.00'],
-            [null, 'OTHERS (NO SST)', '', null, null, '0.00'],
         ], array_map(fn (array $row): array => [$row['paid'], $row['payee'], $row['fees'], $row['workers'], $row['unit'], $row['total']], $receipt->printedRows()));
 
         $this->get(route('finance.receipts.print', $receipt))->assertOk()->assertSeeInOrder([
             'OFFICIAL RECEIPT / INVOICE', 'R - 3', 'MYANMAR', 'Bina Jaya Sdn. Bhd.', '000001-KL', '12, Jalan Bina',
-            // In a row of their own, not beside Others (Finance, 30 Dec 2026)
-            'OTHERS (SST)', 'OTHERS (NO SST)', 'Remarks:', 'Batch 7', 'REF IBG 2026/77', 'DATE 20/12/2026',
+            // In a row of their own, above the service tax (Finance, 30 Dec 2026)
+            'IG, FWHS', 'Remarks:', 'Batch 7', 'REF IBG 2026/77', 'DATE 20/12/2026',
             'Service Tax @ 8%', '86.40', '1,080.00', 'Service Tax @ 0%', '6,626.30', 'Total Before Service Tax (RM)', '7,706.30',
             'Add Service Tax @ 8%', '86.40', 'Total (RM)', '7,792.70',
             'SEVEN THOUSAND, SEVEN HUNDRED AND NINETY-TWO POINT SEVEN RINGGIT MALAYSIA ONLY', 'Prepared By', 'Chong Mei Ling',
-        ])->assertDontSee('CANCELLED')->assertDontSee('Less Discount');
+        ])->assertDontSee('CANCELLED')->assertDontSee('Less Discount')->assertDontSee('OTHERS');
         $this->assertSame(['viewed', 'OR000001-KL'], array_values(ActivityLog::latest('id')->first()->only(['action', 'subject_name'])));
+    }
+
+    /** Finance, 30 Dec 2026: Others is there only with an amount. */
+    public function test_the_printed_receipt_has_only_the_others_row_that_was_paid_with_the_remarks_under_it(): void
+    {
+        $receipt = Receipt::factory()->paying(['excess_payment' => [50]])->create(['remarks' => 'Paid twice']);
+
+        $this->actingAs($this->staff())->get(route('finance.receipts.print', $receipt))->assertOk()
+            ->assertSeeInOrder(['OTHERS (NO SST)', 'EXCESS PAYMENT', '50.00', 'Remarks:', 'Paid twice', 'Service Tax @ 8%'])->assertDontSee('OTHERS (SST)');
     }
 
     public function test_the_printed_receipt_shows_its_cheque_discount_and_cancellation(): void

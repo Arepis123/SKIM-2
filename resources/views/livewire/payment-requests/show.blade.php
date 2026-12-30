@@ -1,4 +1,4 @@
-{{-- Renewal > Payment Requests > details: how much, for whom and why, its workers with their amounts, the
+{{-- Renewal or VDR > Payment Requests > details: how much, for whom and why, its workers with their amounts, the
      proforma invoices and receipts of one for green cards, and its approval; marked paid, sent again and cancelled here --}}
 <div class="list-page">
     @php
@@ -8,11 +8,14 @@
         $toDecide = $request->isInApproval() && $request->approvalRequest?->canBeDecidedBy(auth()->user());
         $eclabPayments = $request->eclabPaymentRefs();
         $severalContractors = $request->contractorName() === null;
+        $number = fn ($renewal) => \App\Models\PaymentRequest::numberOf($renewal);
+        // What each contractor paid CLAB with, before CLAB pays FOMEMA for it
+        $receipts = $request->isVdr() ? $renewals->pluck('receipt_no')->filter()->unique()->values() : null;
     @endphp
 
     <x-breadcrumbs :items="[
-        ['label' => 'Renewal'],
-        ['label' => 'Payment Requests', 'href' => route('payment-requests.index')],
+        ['label' => \App\Models\User::MODULES[$request->module()]],
+        ['label' => 'Payment Requests', 'href' => \App\Models\PaymentRequest::pageIn($request->module(), 'index')],
         ['label' => 'Payment Request Details'],
     ]" />
 
@@ -78,7 +81,7 @@
             @elseif ($stillToCome)
                 <div class="approval-callout">
                     <flux:callout icon="receipt-text" color="amber" :heading="'Still to come from '.$request->requested_by.': '.$stillToCome"
-                        text="Pay CIDB in CIMS first. The TP doesn't wait for this." />
+                        :text="$request->isVdr() ? 'Pay CIDB in CIMS first.' : 'Pay CIDB in CIMS first. The TP doesn\'t wait for this.'" />
                 </div>
             @endif
         </x-callout-stack>
@@ -108,15 +111,21 @@
                     </div>
                 @endif
                 <div>
-                    <flux:text>{{ $request->kindLabel() }} {{ str('renewal')->plural(max(1, $renewals->count())) }}</flux:text>
+                    <flux:text>{{ ucfirst($request->applicationsName(max(1, $renewals->count()))) }}</flux:text>
                     <flux:heading>
                         @forelse ($renewals as $renewal)
-                            <flux:link :href="route($request->isPlks() ? 'renewals.show' : 'outsource-renewals.show', $renewal)" variant="ghost" wire:navigate wire:key="for-{{ $renewal->id }}">{{ $renewal->workorder_no }}</flux:link>{{ $loop->last ? '' : ',' }}
+                            <flux:link :href="$request->applicationPage($renewal)" variant="ghost" wire:navigate wire:key="for-{{ $renewal->id }}">{{ $number($renewal) }}</flux:link>{{ $loop->last ? '' : ',' }}
                         @empty
                             None yet
                         @endforelse
                     </flux:heading>
                 </div>
+                @if ($receipts !== null)
+                    <div>
+                        <flux:text>{{ $receipts->count() > 1 ? 'Official receipts' : 'Official receipt' }}</flux:text>
+                        <flux:heading>{{ $receipts->join(', ') ?: 'None yet' }}</flux:heading>
+                    </div>
+                @endif
             </div>
         </flux:card>
 
@@ -133,7 +142,7 @@
                         @endif
                     @endif
                     @if ($renewals->count() > 1)
-                        <flux:table.column>Renewal</flux:table.column>
+                        <flux:table.column>{{ match (true) { $request->isForReplacements() => 'Replacement', $request->isVdr() => 'Batch', default => 'Renewal' } }}</flux:table.column>
                     @endif
                     @if ($request->isAdvance())
                         <flux:table.column>Proforma invoice</flux:table.column>
@@ -159,7 +168,7 @@
                                 @endif
                             @endif
                             @if ($renewals->count() > 1)
-                                <flux:table.cell>{{ $line->renewal()?->workorder_no ?? '—' }}</flux:table.cell>
+                                <flux:table.cell>{{ $line->renewal() ? $number($line->renewal()) : '—' }}</flux:table.cell>
                             @endif
                             @if ($request->isAdvance())
                                 <flux:table.cell>{{ $line->proformaInvoice() ?? '—' }}</flux:table.cell>
@@ -228,30 +237,31 @@
     @if ($request->isAdvance())
         <flux:modal name="payment-proof" class="save-view-modal" wire:close="resetFiles">
             @if ($canAddProof)
+                @php [$one, $many] = $request->isVdr() ? ['batch', 'batches'] : ['application', 'applications']; @endphp
                 <form wire:submit="saveProof" class="modal-form">
                     <div>
                         <flux:heading size="lg">Add invoice or receipt</flux:heading>
                         <div class="card-header-text">
-                            <flux:text inline>Tick the applications on one proforma invoice.</flux:text>
+                            <flux:text inline>Tick the {{ $many }} on one proforma invoice.</flux:text>
                             <x-info about="the invoice and the receipt">
                                 <p>Paid on more than one invoice? Save them one at a time.</p>
                                 <p>Workers not processed yet are marked Processed GC/TP on the date below.</p>
-                                <p>The receipt can be added later: untick every application to add a receipt only.</p>
+                                <p>The receipt can be added later: untick every {{ $one }} to add a receipt only.</p>
                             </x-info>
                         </div>
                     </div>
 
                     <flux:field>
-                        <flux:checkbox.group wire:model="proofFor" label="Applications">
+                        <flux:checkbox.group wire:model="proofFor" :label="ucfirst($many)">
                             @if ($proofApplications->count() > 1)
                                 <div class="progress-workers-all">
-                                    <flux:checkbox.all :label="'All '.$proofApplications->count().' applications'" />
+                                    <flux:checkbox.all :label="'All '.$proofApplications->count().' '.$many" />
                                 </div>
                             @endif
                             <div class="item-list progress-workers">
                                 @foreach ($proofApplications as $key => $application)
                                     <div class="item-row" wire:key="proof-{{ $key }}">
-                                        <flux:checkbox :value="$key" :label="$application['workorder'].' · '.$application['name']"
+                                        <flux:checkbox :value="$key" :label="($request->isVdr() ? 'Batch ' : '').$application['workorder'].' · '.$application['name']"
                                             :description="count($application['ids']).' '.str('worker')->plural(count($application['ids'])).' · '.($application['invoice'] ?? 'No invoice yet').($application['toProcess'] > 0 ? ' · Not processed yet' : '')" />
                                     </div>
                                 @endforeach

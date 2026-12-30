@@ -69,7 +69,7 @@ class Index extends Component
     #[Url(except: false)]
     public bool $overdue = false;
 
-    /** Outsourced workers due back to CLAB within 60 days, or overdue. */
+    /** Outsourced workers due back to CLAB within 60 days, or overdue (Home, the dashboard and the daily alert open the list on it). */
     #[Url(as: 'due_back', except: false)]
     public bool $dueBack = false;
 
@@ -196,15 +196,6 @@ class Index extends Component
             'overdue' => $this->overdue ? 'Open over '.LocalTransfer::OVERDUE_AFTER.' days' : null,
             'dueBack' => $this->dueBack ? 'Due back to CLAB' : null,
         ]);
-    }
-
-    /** The callout's button: show only the transfers whose workers are due back to CLAB. */
-    public function showDueBack(): void
-    {
-        $this->reset('workerType', ...self::FILTERS['page']);
-        $this->dueBack = true;
-        $this->tab = 'contractors';
-        $this->resetPage();
     }
 
     #[Computed]

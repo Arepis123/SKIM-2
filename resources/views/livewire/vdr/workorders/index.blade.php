@@ -54,23 +54,6 @@
                 </flux:callout>
             </div>
         @endif
-
-        {{-- Outsourced workers whose contract ends within 60 days or has ended --}}
-        @php $dueBatches = $this->dueBackBatches; @endphp
-        @if ($dueBatches->isNotEmpty() && ! $dueBack)
-            @php $overdue = $dueBatches->filter(fn ($batch) => $batch->due_back_at->isPast())->count(); @endphp
-            <div class="approval-callout">
-                <flux:callout :color="$overdue ? 'red' : 'amber'" icon="calendar" inline>
-                    <flux:callout.heading>{{ $dueBatches->count() }} outsource {{ str('batch')->plural($dueBatches->count()) }} due back to CLAB{{ $overdue ? ', '.$overdue.' overdue' : '' }}</flux:callout.heading>
-                    <flux:callout.text>
-                        Their workers' contracts end within 60 days or have ended: {{ $dueBatches->take(4)->map(fn ($batch) => 'batch '.$batch->batch_no.' ('.$batch->due_back_at->format('d M Y').')')->join(', ') }}{{ $dueBatches->count() > 4 ? ', and '.($dueBatches->count() - 4).' more' : '' }}.
-                    </flux:callout.text>
-                    <x-slot name="actions">
-                        <flux:button size="sm" wire:click="showDueBack">Show them</flux:button>
-                    </x-slot>
-                </flux:callout>
-            </div>
-        @endif
     </x-callout-stack>
 
     {{-- Normal and Outsource workorders never mix: the legacy system kept them in separate modules --}}

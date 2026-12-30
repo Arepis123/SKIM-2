@@ -452,7 +452,7 @@ class OutsourceRenewal extends Model
 
     /**
      * Make the new contracts for the renewed workers on lines $ids (all in contractsToMake()), from $startsOn for
-     * $months months: one contract for each contractor, printed as one letter (WorkerContract::onRenewalLetterWith).
+     * $months months: one contract for each contractor, printed as one letter (WorkerContract::onLetterWith).
      * A contract a worker is still on with that contractor ends early that day; the worker's contract end follows,
      * and each renewal's log says which contract was made. Returns each contract with one of its workers' contracts
      * (contract_id) to print the letter by.
@@ -776,21 +776,6 @@ class OutsourceRenewal extends Model
 
             $renewed = count(array_filter($results, fn (array $result) => $result['renewed']));
             $this->syncStage($by, $on, "ePass result: {$renewed} of ".count($results).' '.str('permit')->plural(count($results)).' renewed.');
-        });
-    }
-
-    /**
-     * The CIDB temporary pass (TP CIDB) is in for the workers in $ids.
-     *
-     * @param  list<int|string>  $ids  renewal worker IDs
-     */
-    public function recordTp(User $by, CarbonInterface $on, array $ids): void
-    {
-        $workers = $this->workersAt('gc_processed', $ids);
-
-        DB::transaction(function () use ($by, $on, $workers) {
-            $workers->each->update(['stage' => 'tp_received', 'tp_received_at' => $on, 'tp_received_by' => $by->name]);
-            $this->syncStage($by, $on, 'CIDB temporary pass (TP CIDB) received'.$this->forWhom($workers).'.');
         });
     }
 

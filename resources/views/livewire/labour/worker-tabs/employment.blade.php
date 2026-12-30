@@ -277,7 +277,7 @@
                         <flux:table.cell colspan="5">
                             <div class="table-empty">
                                 <flux:heading>No contract on record</flux:heading>
-                                <flux:text>Contracts are made by an outsource local transfer, VDR batch or renewal.</flux:text>
+                                <flux:text>Contracts are made in an outsource local transfer, VDR batch or renewal, or in <flux:link :href="route('labour.contracts', ['search' => $worker->passport_no])" wire:navigate>Outsource Contracts</flux:link>.</flux:text>
                             </div>
                         </flux:table.cell>
                     </flux:table.row>

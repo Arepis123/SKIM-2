@@ -1,8 +1,9 @@
 {{-- One contractor's card on a new payment request (outsource-renewals.partials.contractor-tables, inside its checkbox
-     group): its tick-all, then a row a worker of a renewal with what the payment is worked out from. $varies: an amount
+     group): its tick-all, then a row a worker of a renewal, or a green card replacement, with what the payment is worked out from. $varies: an amount
      box for each worker ticked ($tickedIds), at workerAmounts.{ID} --}}
 @php
     $plks = $kind === 'plks';
+    $replacements = $kind === 'replacement';
     $fomema = in_array($purpose, \App\Models\PaymentRequest::FOMEMA_PURPOSES, true);
 @endphp
 <div class="card-header contractor-card-header">
@@ -17,8 +18,13 @@
         <flux:table.column class="check-col"><span class="sr-only">Ticked</span></flux:table.column>
         <flux:table.column>Worker</flux:table.column>
         <flux:table.column>Passport no.</flux:table.column>
-        <flux:table.column>New passport no.</flux:table.column>
-        @if ($plks)
+        @unless ($replacements)
+            <flux:table.column>New passport no.</flux:table.column>
+        @endunless
+        @if ($replacements)
+            <flux:table.column>Workorder no.</flux:table.column>
+            <flux:table.column>Reason</flux:table.column>
+        @elseif ($plks)
             <flux:table.column>Renewal</flux:table.column>
             <flux:table.column>Nationality</flux:table.column>
             <flux:table.column align="end">Year of renewal</flux:table.column>
@@ -39,8 +45,15 @@
                 </flux:table.cell>
                 <flux:table.cell variant="strong">{{ $worker->name }}</flux:table.cell>
                 <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
-                <flux:table.cell>{{ $worker->new_passport_no ?? '—' }}</flux:table.cell>
-                @if ($plks)
+                @unless ($replacements)
+                    <flux:table.cell>{{ $worker->new_passport_no ?? '—' }}</flux:table.cell>
+                @endunless
+                @if ($replacements)
+                    <flux:table.cell>
+                        <flux:link :href="route('green-cards.show', $worker)" variant="ghost" target="_blank">{{ $worker->workorder_no }}</flux:link>
+                    </flux:table.cell>
+                    <flux:table.cell>{{ $worker->reasonLabel() }}</flux:table.cell>
+                @elseif ($plks)
                     <flux:table.cell>
                         <flux:link :href="route('renewals.show', $worker->renewal)" variant="ghost" target="_blank">{{ $worker->renewal->workorder_no }}</flux:link>
                         @if ($purpose === 'lanjutan' && $worker->renewal->isSpecialPass())

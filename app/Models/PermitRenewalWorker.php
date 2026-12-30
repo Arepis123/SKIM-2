@@ -112,16 +112,24 @@ class PermitRenewalWorker extends Model
         };
     }
 
-    /**
-     * The workers of renewals still being worked on who may need a payment request for $purpose: Lanjutan
-     * (canBeInPaymentFor() tells who does). For green cards: waitingForGreenCard().
-     *
-     * @return Builder<PermitRenewalWorker>
-     */
-    public static function waitingToBePaidFor(string $purpose): Builder
+    /** @return Builder<self> those whose Lanjutan payment can be asked for (canBeInPaymentFor()), as waitingForGreenCard() is for green cards */
+    public static function waitingForLanjutan(): Builder
     {
-        return self::query()->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress())
-            ->where('stage', $purpose === 'lanjutan' ? 'submitted' : '');
+        return self::notAskedFor('lanjutan')->where('stage', 'submitted')->where('without_lanjutan', false)->whereNull('outcome');
+    }
+
+    /**
+     * Those still to go to FWCMS/JIM with no PLKS FOMEMA checkup asked for that counts (PaymentRequestWorker::scopeCurrentFomema()).
+     * It is asked for before the renewal is opened, so these were left out, or are paid for outside SKIM.
+     *
+     * @return Builder<self>
+     */
+    public static function waitingForFomema(): Builder
+    {
+        return self::query()->whereHas('renewal', fn (Builder $renewal) => $renewal->inProgress()->where('permit_renewals.status', '!=', 'approval_rejected'))
+            ->where(fn (Builder $query) => $query->whereNull('stage')->orWhere('stage', 'approved'))->whereNull('outcome')
+            ->whereNotNull('permit_renewal_workers.worker_id')
+            ->whereNotIn('permit_renewal_workers.worker_id', PaymentRequestWorker::currentFomema('fomema')->whereNotNull('worker_id')->select('worker_id'));
     }
 
     /** Lanjutan once submitted to FWCMS/JIM, or the green card once their permit is renewed. FOMEMA is asked for before the renewal (PaymentRequest::fomemaWorkers). */

@@ -17,10 +17,10 @@ class OutsourceRenewalContractController extends Controller
     {
         abort_if($contract->outsource_renewal_id === null, 404);
 
-        $contracts = WorkerContract::onRenewalLetterWith($contract)
+        $contracts = WorkerContract::onLetterWith($contract)
             ->with(['worker', 'contractor', 'outsourceRenewal'])->orderBy('id')->get();
         ActivityLog::recordAction('viewed', "Contract with {$contract->contractor?->name} (to print)", $contract->outsourceRenewal, 'renewal');
 
-        return view('letters.renewal-contract', ['contracts' => $contracts]);
+        return view('letters.placement-contract', ['contracts' => $contracts]);
     }
 }

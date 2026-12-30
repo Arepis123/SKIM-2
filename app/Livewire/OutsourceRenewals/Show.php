@@ -36,7 +36,7 @@ use Livewire\Component;
  * status list then tick Processed, which sends it for approval (ProcessesRenewals): it is approved in Notifications.
  * Once approved, each worker goes on alone (OutsourceRenewal::pendingSteps()). FOMEMA is recorded on a page of its own
  * (RecordFomema); payment requests are made, paid and cancelled in Renewal > Payment Requests, and only listed here (the
- * user, 29 Dec 2026). A renewed worker with a contractor then gets a new contract, made on the New contracts page (Contracts) and listed on the Details tab. Uploading the ePass to e-CLAB,
+ * user, 29 Dec 2026). A renewed worker with a contractor then gets a new contract, made in Labour > Outsource Contracts and listed on the Details tab. Uploading the ePass to e-CLAB,
  * staff ask the contractors of the workers ticked about their runaway workers (AsksAboutRunaways). On the Documents tab
  * they upload documents to the renewal, each for it only or for some of its workers too (KeepsRenewalDocuments).
  */
@@ -331,7 +331,7 @@ class Show extends Component implements ViewOnlyInModule
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice');
+        $this->reset('actionNote', 'progressIds', 'fwcmsChoices', 'runawayAnswers', 'proformaInvoice', 'cardValidUntil');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -384,9 +384,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function recordTp(): void
     {
-        $workers = $this->validateProgress('gc_processed', 'date received');
-
-        $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
+        $workers = $this->saveTp();
         $this->done('outsource-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: upload the ePass and the TP to e-CLAB.');
     }
 

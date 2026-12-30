@@ -5,8 +5,8 @@ namespace Tests\Feature;
 use App\Jobs\ExportList;
 use App\Livewire\Configuration\ApprovalSteps;
 use App\Livewire\Configuration\FomemaFees;
+use App\Livewire\Labour\OutsourceContracts;
 use App\Livewire\Notifications\Index as Notifications;
-use App\Livewire\OutsourceRenewals\Contracts;
 use App\Livewire\OutsourceRenewals\Create;
 use App\Livewire\OutsourceRenewals\Index;
 use App\Livewire\OutsourceRenewals\RecordEpassResult;
@@ -36,6 +36,7 @@ use App\Models\WorkerContract;
 use App\Notifications\ApprovalRequested;
 use App\Notifications\SystemAlert;
 use App\Support\Lists\OutsourceRenewalList;
+use App\Support\PaymentsToRequest;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -801,7 +802,10 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame(['gc_processed', 'PFHQP26120001234 · Paid by the employer', 'To record TP CIDB'],
             [$renewedLine->fresh()->stage, $renewedLine->fresh()->greenCardDetail(), $renewedLine->fresh()->progressLabel()]);
         $page->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $renewedLine->id, (string) $clabLine->id])
-            ->call('recordTp')->assertHasNoErrors();
+            ->call('recordTp')->assertHasErrors(['cardValidUntil' => 'required'])
+            ->set('cardValidUntil', '2027-12-15')->call('recordTp')->assertHasNoErrors();
+        // The date on the TP is their green card's on their record in Labour
+        $this->assertSame(['2027-12-15', '2027-12-15'], [$renewedLine->labourWorker->fresh()->green_card_expires_at->toDateString(), $clabLine->labourWorker->fresh()->green_card_expires_at->toDateString()]);
         $page->call('startProgress', 'tp_received')->call('complete')->assertHasNoErrors();
         // Uploaded to e-CLAB for the contractor; kept by CLAB for a worker back with CLAB
         $this->assertSame(['eclab', 'clab'], [$renewedLine->fresh()->completed_via, $clabLine->fresh()->completed_via]);
@@ -810,7 +814,7 @@ class OutsourceRenewalTest extends TestCase
         Livewire::actingAs($staff)->test(RecordEpassResult::class, ['renewal' => $renewal->fresh()])->call('submit')->assertHasNoErrors();
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()]);
         $page->call('startProgress', 'epass_received')->call('processGreenCards');
-        $page->call('startProgress', 'gc_processed')->call('recordTp');
+        $page->call('startProgress', 'gc_processed')->set('cardValidUntil', today()->addYear()->toDateString())->call('recordTp');
         $page->call('startProgress', 'tp_received')->call('complete')->assertHasNoErrors();
 
         $renewal->refresh();
@@ -1268,6 +1272,32 @@ class OutsourceRenewalTest extends TestCase
             ->assertSet('tab', 'plks')->assertSeeHtml('href="'.route('renewals.create').'"');
     }
 
+    public function test_the_outsource_tab_lists_workorders_whose_fomema_lanjutan_or_green_card_payment_is_not_asked_for(): void
+    {
+        $contractor = $this->contractor('Mega Bina Sdn. Bhd.');
+        $workers = array_map(fn (string $name) => $this->worker($contractor, $name, 40), ['Abdul Karim', 'Rahim Uddin', 'Nur Islam', 'Sohel Rana', 'Babul Akter', 'Jamal Hossain']);
+        $checkup = $this->renewal([$workers[0], $workers[1]]);
+        $this->line($checkup, $workers[0])->update(['fomema_status' => 'registered', 'fomema_registered_at' => '2026-12-01']);
+        $unfit = $this->renewal([$workers[2]], 'approved', [], ['fomema_registered_at' => '2026-11-01', 'fomema_status' => 'unfit']);
+        $lanjutan = $this->renewal([$workers[3]], 'submitted', [], ['fwcms_submitted_at' => '2026-12-05']);
+        $card = $this->renewal([$workers[4]], 'epass_received', [], ['outcome' => 'renewed', 'epass_received_at' => '2026-12-06']);
+        $this->renewal([$workers[5]], 'approval_rejected')->workers()->update(['fomema_registered_at' => '2026-12-01', 'fomema_status' => 'registered']);
+        $rows = fn (string $list) => array_map(fn (array $row) => [$row['workorder_no'], $row['note'], $row['workers'], $row['since']->toDateString()], PaymentsToRequest::of('outsource')[$list]['rows']);
+
+        $this->assertSame([[$unfit->workorder_no, null, 1, '2026-11-01'], [$checkup->workorder_no, null, 1, '2026-12-01']], $rows('fomema'));
+        $this->assertSame([[$lanjutan->workorder_no, null, 1, '2026-12-05']], $rows('lanjutan'));
+        $this->assertSame([[$card->workorder_no, null, 1, '2026-12-06']], $rows('green_card'));
+
+        // An appeal is asked for on its own, once it is recorded
+        $unfit->requestPayment($this->staff(), 'fomema', [$unfit->workers->sole()->id => null]);
+        $this->assertSame([$checkup->workorder_no], array_column($rows('fomema'), 0));
+        $unfit->workers()->update(['fomema_status' => 'appealed', 'fomema_appealed_at' => '2026-12-08']);
+        $this->assertSame([[$checkup->workorder_no, null, 1, '2026-12-01'], [$unfit->workorder_no, 'Appeal', 1, '2026-12-08']], $rows('fomema'));
+
+        Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'outsource'])->test(RenewalDashboard::class)
+            ->assertSeeHtml(e($unfit->paymentPage('fomema_appeal')))->assertSeeHtml(e($lanjutan->paymentPage('lanjutan')))->assertSeeHtml(e($card->paymentPage('green_card')));
+    }
+
     public function test_the_outsource_tab_follows_every_worker_from_due_to_a_new_contract_and_lists_those_closest_to_their_permit_end(): void
     {
         $this->travelTo(Carbon::parse('2026-12-10'));
@@ -1353,21 +1383,26 @@ class OutsourceRenewalTest extends TestCase
         // On top of the callouts: before where the renewal stands
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal])
             ->assertSeeInOrder(['New contracts to make for Abdul Karim, Jamal Hossain and Rahim Uddin', 'Completed on'])
-            ->assertSee(route('outsource-renewals.contracts', ['renewal' => $renewal->id]));
+            ->assertSee(route('labour.contracts', ['tab' => 'renewed', 'search' => $renewal->workorder_no]));
+        // Told, with no button, where they may not change Labour: contracts are made there
+        Livewire::actingAs(User::factory()->create(['role' => User::ROLE_STAFF, 'view_only_modules' => ['labour']]))->test(Show::class, ['renewal' => $renewal])
+            ->assertSee('New contracts to make')->assertDontSee('Make contracts');
 
-        // Every renewed worker with a contractor comes ticked; one back with CLAB needs no contract
-        $page = Livewire::actingAs($staff)->withQueryParams(['renewal' => $renewal->id])->test(Contracts::class)
-            ->assertSee('Abdul Karim')->assertDontSee('Nur Islam')
+        // The link lists its renewed workers with a contractor, not another renewal's; one back with CLAB needs no contract
+        $this->renewed([$this->worker($megaBina, 'Sohel Rana', 20)]);
+        $page = Livewire::actingAs($staff)->withQueryParams(['tab' => 'renewed', 'search' => $renewal->workorder_no])->test(OutsourceContracts::class)
+            ->assertSee('Abdul Karim')->assertDontSee(['Nur Islam', 'Sohel Rana'])
             // The contract Abdul Karim is on: when it ends
             ->assertSee('04 Jan 2027');
-        $lines = array_map(fn (Worker $w) => (string) $this->line($renewal, $w)->id, [$karim, $rahim, $jamal]);
-        $this->assertEqualsCanonicalizing($lines, $page->get('workerIds'));
+        $lines = array_map(fn (Worker $w) => "renewed-{$this->line($renewal, $w)->id}", [$karim, $rahim, $jamal]);
+        $page->call('pickAll')->call('startMaking');
+        $this->assertEqualsCanonicalizing($lines, $page->get('picked'));
 
         // Not before the ePass came
-        $page->set('startsOn', today()->subDays(6)->toDateString())->call('submit')->assertHasErrors('startsOn');
+        $page->set('startsOn', today()->subDays(6)->toDateString())->call('make')->assertHasErrors('startsOn');
         $this->assertSame(0, WorkerContract::whereNotNull('outsource_renewal_id')->count());
 
-        $page->set('startsOn', today()->toDateString())->set('months', '12')->call('submit')->assertHasNoErrors();
+        $page->set('startsOn', today()->toDateString())->set('months', '12')->call('make')->assertHasNoErrors();
 
         // One contract for each contractor, a year from today
         $made = WorkerContract::whereNotNull('outsource_renewal_id')->get()->keyBy('worker_id');
@@ -1378,11 +1413,11 @@ class OutsourceRenewalTest extends TestCase
         $this->assertSame('2027-12-19', $karim->fresh()->contract_expires_at->toDateString());
         // The contract Abdul Karim was on ends early today
         $this->assertSame(['2026-12-20', 'Renewed: new contract from 20 Dec 2026.'], [$old->fresh()->ended_at->toDateString(), $old->fresh()->end_reason]);
-        $this->assertSame(0, OutsourceRenewal::journeyCounts()['contract']);
+        $this->assertSame(1, OutsourceRenewal::journeyCounts()['contract']);
         $this->assertSame(2, $renewal->logs()->where('remarks', 'like', 'New contract %')->count());
 
         // Made already: a stale page can't make it twice
-        $page->set('workerIds', [$lines[0]])->call('submit')->assertHasErrors('workerIds');
+        $page->set('picked', [$lines[0]])->call('make')->assertHasErrors('picked');
         $this->assertSame(3, WorkerContract::whereNotNull('outsource_renewal_id')->count());
 
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
@@ -1405,12 +1440,12 @@ class OutsourceRenewalTest extends TestCase
         $worker = $this->worker($contractor, 'Abdul Karim', 20, ['entered_at' => '2014-06-21']);
         $renewal = $this->renewed([$worker]);
 
-        $page = Livewire::actingAs($this->staff())->test(Contracts::class)
+        $page = Livewire::actingAs($this->staff())->withQueryParams(['tab' => 'renewed'])->test(OutsourceContracts::class)
             ->assertSee('13-year limit 20 Jun 2027')
-            ->call('submit')->assertHasErrors('months');
+            ->call('pickAll')->call('startMaking')->call('make')->assertHasErrors('months');
         $this->assertSame(0, WorkerContract::count());
 
-        $page->set('months', '6')->call('submit')->assertHasNoErrors();
+        $page->set('months', '6')->call('make')->assertHasNoErrors();
         $this->assertSame([6, '2027-06-19'], [WorkerContract::sole()->period_months, WorkerContract::sole()->ends_at->toDateString()]);
         $this->assertSame($renewal->id, WorkerContract::sole()->outsource_renewal_id);
     }
@@ -1493,7 +1528,7 @@ class OutsourceRenewalTest extends TestCase
         $renewal = $this->renewal([$this->worker($contractor, 'Abdul Karim', 40)]);
         $management = User::factory()->create(['role' => User::ROLE_MANAGEMENT]);
 
-        $changes = [route('outsource-renewals.create'), route('outsource-renewals.contracts'), route('outsource-renewals.fomema', $renewal), route('payment-requests.create')];
+        $changes = [route('outsource-renewals.create'), route('outsource-renewals.fomema', $renewal), route('payment-requests.create')];
 
         foreach ([route('outsource-renewals.index'), route('outsource-renewals.show', $renewal), route('outsource-renewals.workers', $renewal), ...$changes] as $url) {
             $this->actingAs($management)->get($url)->assertForbidden();

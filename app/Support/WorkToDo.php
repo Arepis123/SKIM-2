@@ -68,9 +68,10 @@ class WorkToDo
             if ($user->canOpen('renewal')) {
                 $parts[] = self::toTick('permit_renewal', $notReturned(PermitRenewal::waitingFor($user), 'permit_renewal'), $limit);
                 $parts[] = self::toTick('outsource_renewal', $notReturned(OutsourceRenewal::waitingFor($user), 'outsource_renewal'), $limit);
-                $parts[] = self::toTick('payment_request', PaymentRequest::toPayBy($user), $limit);
-                $parts[] = self::toTick('payment_request', PaymentRequest::receiptToComeFrom($user), $limit);
             }
+            // Renewal's and VDR's, each only for those who may change its module
+            $parts[] = self::toTick('payment_request', PaymentRequest::toPayBy($user), $limit);
+            $parts[] = self::toTick('payment_request', PaymentRequest::receiptToComeFrom($user), $limit);
         }
 
         return [

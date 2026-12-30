@@ -854,7 +854,7 @@ class PermitRenewalTest extends TestCase
         $this->assertSame('Processed GC/TP for Aung Min, proforma invoice PFHQP26120001234.', $renewal->logs()->value('remarks'));
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
             ->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $first])
-            ->call('recordTp')->assertHasNoErrors()->assertSee('Next: Notify contractor');
+            ->set('cardValidUntil', today()->addYear()->toDateString())->call('recordTp')->assertHasNoErrors()->assertSee('Next: Notify contractor');
         foreach (['handOver', 'uploadToEclab'] as $notYet) {
             Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call($notYet)->assertStatus(400);
         }
@@ -1027,9 +1027,12 @@ class PermitRenewalTest extends TestCase
         $page->assertSee('Next: Record CIDB temporary pass · Aung Min')
             ->call('startProgress', 'gc_processed')->assertSet('progressIds', [(string) $aung])
             ->set('actionDate', today()->subDays(2)->toDateString())->call('recordTp')->assertHasErrors('actionDate')
-            ->set('actionDate', today()->toDateString())->call('recordTp')->assertHasNoErrors();
+            ->set('actionDate', today()->toDateString())->set('cardValidUntil', today()->toDateString())->call('recordTp')->assertHasErrors(['cardValidUntil' => 'after'])
+            ->set('cardValidUntil', $validUntil = today()->addYear()->toDateString())->call('recordTp')->assertHasNoErrors();
         $this->assertSame(['tp_received', 'jim_received', 'paid'], $stages());
-        $this->assertSame('CIDB temporary pass (TP CIDB) received for Aung Min.', $renewal->logs()->value('remarks'));
+        $this->assertSame('CIDB temporary pass (TP CIDB) received for Aung Min. Green card valid until '.today()->addYear()->format('d M Y').'.', $renewal->logs()->value('remarks'));
+        // The date on the TP goes on the record of the worker it came for, no one else's
+        $this->assertSame([$validUntil, null], [PermitRenewalWorker::find($aung)->labourWorker->green_card_expires_at?->toDateString(), PermitRenewalWorker::find($kyaw)->labourWorker->green_card_expires_at?->toDateString()]);
 
         // Told and handed back alone: the others don't wait
         $page->call('startProgress', 'tp_received')->set('toldVia', 'phone')->call('tellContractor')->assertHasNoErrors()
@@ -1047,7 +1050,7 @@ class PermitRenewalTest extends TestCase
 
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])
             ->call('startProgress', 'jim_received')->call('processGreenCards')->assertHasNoErrors()
-            ->call('startProgress', 'gc_processed')->call('recordTp')->assertHasNoErrors()
+            ->call('startProgress', 'gc_processed')->set('cardValidUntil', today()->addYear()->toDateString())->call('recordTp')->assertHasNoErrors()
             ->call('startProgress', 'tp_received')->assertSet('progressIds', [(string) $kyaw, (string) $thura])->set('toldVia', 'phone')->call('tellContractor')->assertHasNoErrors()
             ->call('startProgress', 'contractor_told')->call('handOver')->assertHasNoErrors();
 
@@ -1108,7 +1111,7 @@ class PermitRenewalTest extends TestCase
         $page = Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal]);
 
         $page->call('startProgress', 'jim_received')->call('processGreenCards')->assertHasNoErrors()
-            ->call('startProgress', 'gc_processed')->call('recordTp')->assertHasNoErrors()->assertSee('Next: Upload to e-CLAB');
+            ->call('startProgress', 'gc_processed')->set('cardValidUntil', today()->addYear()->toDateString())->call('recordTp')->assertHasNoErrors()->assertSee('Next: Upload to e-CLAB');
         Livewire::actingAs($staff)->test(Show::class, ['renewal' => $renewal->fresh()])->call('tellContractor')->assertStatus(400);
         $page->call('startProgress', 'tp_received')->call('uploadToEclab')->assertHasNoErrors();
 

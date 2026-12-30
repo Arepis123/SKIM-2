@@ -1,7 +1,8 @@
-{{-- The renewals a payment request is for ($renewals): the first two, linked, and how many more; a PLKS FOMEMA one has none yet --}}
+{{-- The renewals, VDR batches or green card replacements a payment request ($request) is for: the first two, linked, and how many more; a PLKS FOMEMA one has none yet --}}
+@php $renewals = $request->renewals(); @endphp
 @forelse ($renewals->take(2) as $renewal)
     <div wire:key="renewal-{{ $renewal->id }}">
-        <flux:link :href="route($renewal instanceof \App\Models\PermitRenewal ? 'renewals.show' : 'outsource-renewals.show', $renewal)" variant="ghost" wire:navigate>{{ $renewal->workorder_no }}</flux:link>
+        <flux:link :href="$request->applicationPage($renewal)" variant="ghost" wire:navigate>{{ \App\Models\PaymentRequest::numberOf($renewal) }}</flux:link>
     </div>
 @empty
     None yet

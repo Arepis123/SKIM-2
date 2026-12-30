@@ -24,7 +24,7 @@ class ApprovalFlow extends Model
     /**
      * The kinds of application that need approval, by type (a subject's morph alias, or "payment_" and a payment
      * request's purpose), grouped by module in menu order: what it is called, the module its approvers need to open
-     * (User::MODULES), and where it is.
+     * (User::MODULES), and where it is. A payment's steps are the same for a renewal's and VDR's.
      *
      * @var array<string, array{label: string, module: string, where: string}>
      */
@@ -35,10 +35,10 @@ class ApprovalFlow extends Model
         'vdr_batch' => ['label' => 'VDR batch', 'module' => 'vdr', 'where' => 'VDR'],
         'permit_renewal' => ['label' => 'PLKS renewal', 'module' => 'renewal', 'where' => 'Renewal, PLKS'],
         'outsource_renewal' => ['label' => 'Outsource renewal', 'module' => 'renewal', 'where' => 'Renewal, Outsource'],
-        'payment_lanjutan' => ['label' => 'Lanjutan payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
-        'payment_fomema' => ['label' => 'FOMEMA checkup payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
-        'payment_fomema_appeal' => ['label' => 'FOMEMA appeal payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
-        'payment_green_card' => ['label' => 'Green card payment', 'module' => 'renewal', 'where' => 'Renewal, Payment Requests'],
+        'payment_lanjutan' => ['label' => 'Lanjutan or PLKS payment', 'module' => 'renewal', 'where' => 'Renewal and VDR, Payment Requests'],
+        'payment_fomema' => ['label' => 'FOMEMA checkup payment', 'module' => 'renewal', 'where' => 'Renewal and VDR, Payment Requests'],
+        'payment_fomema_appeal' => ['label' => 'FOMEMA appeal payment', 'module' => 'renewal', 'where' => 'Renewal and VDR, Payment Requests'],
+        'payment_green_card' => ['label' => 'Green card payment', 'module' => 'renewal', 'where' => 'Renewal and VDR, Payment Requests'],
     ];
 
     protected function casts(): array

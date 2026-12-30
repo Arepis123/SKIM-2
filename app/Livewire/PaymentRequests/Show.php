@@ -18,7 +18,7 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 
 /**
- * Payment request details: its workers with their amounts, the renewals they are in, the contractor's e-CLAB payment (a
+ * Payment request details, of Renewal or VDR: its workers with their amounts, the renewals (replacements, VDR batches) they are in, the contractor's e-CLAB payment (a
  * PLKS FOMEMA one) or the proforma invoices and receipts (one for green cards), and its approval. Approved, those on the
  * Mark as paid list mark it paid here, for green cards the money transferred; staff then pay CIDB, and add the invoice
  * and the receipt (saveProof()). One returned for correction is sent again, and one no longer wanted cancelled.
@@ -54,7 +54,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function viewOnlyModule(): string
     {
-        return PaymentRequest::MODULE;
+        return $this->paymentRequest->module();
     }
 
     public function viewOnlyActions(): array
@@ -67,8 +67,10 @@ class Show extends Component implements ViewOnlyInModule
         return [];
     }
 
-    public function mount(PaymentRequest $paymentRequest): void
+    /** $module: renewal or vdr (User::MODULES), from the route: one of the other isn't found there. */
+    public function mount(PaymentRequest $paymentRequest, ?string $module = null): void
     {
+        abort_if($module !== null && $module !== $paymentRequest->module(), 404);
         $this->paymentRequest = $paymentRequest;
 
         if (session()->has('toast')) {
@@ -90,7 +92,7 @@ class Show extends Component implements ViewOnlyInModule
 
     private function canSendAgain(): bool
     {
-        return $this->paymentRequest->isDraft() && auth()->user()->canEdit(PaymentRequest::MODULE) && $this->paymentRequest->goesOn();
+        return $this->paymentRequest->isDraft() && auth()->user()->canEdit($this->paymentRequest->module()) && $this->paymentRequest->goesOn();
     }
 
     /** One returned for correction goes to its approval steps again, from the first. */
@@ -125,7 +127,7 @@ class Show extends Component implements ViewOnlyInModule
 
         Flux::modal('payment-paid')->close();
         Flux::toast(variant: 'success', text: "Payment request {$this->paymentRequest->reference_no} ".match (true) {
-            $this->paymentRequest->purpose === 'lanjutan' => 'paid. Its workers wait for Immigration\'s result.',
+            $this->paymentRequest->purpose === 'lanjutan' => $this->paymentRequest->isVdr() ? 'paid. Its workers wait for their PLKS.' : 'paid. Its workers wait for Immigration\'s result.',
             $this->paymentRequest->isAdvance() => "transferred to {$this->paymentRequest->requested_by}. Next: they pay CIDB in CIMS.",
             default => 'paid.',
         });
@@ -134,18 +136,23 @@ class Show extends Component implements ViewOnlyInModule
     // ----- Green cards: the proforma invoices and the receipts -----
 
     /**
-     * The applications on the request, one for each proforma invoice if an application has more, with how many of its
-     * workers are still to be marked Processed GC/TP.
+     * The applications on the request (a replacement by its worker), one for each proforma invoice if an application has
+     * more, with how many of its workers are still to be marked Processed GC/TP. Without a VDR worker who left, whose green
+     * card will not come.
      *
      * @return Collection<string, array{name: string, workorder: string, invoice: ?string, ids: list<int>, toProcess: int}>
      */
     private function proofApplications(): Collection
     {
-        return $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->renewalWorker() !== null)
+        return $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->renewalWorker() !== null && ($line->isInvoiceToCome() || $line->proformaInvoice() !== null))
             ->groupBy(fn (PaymentRequestWorker $line) => "r{$line->renewal()->id}-".substr(md5((string) $line->proformaInvoice()), 0, 8))
             ->map(fn (Collection $lines) => [
-                'name' => $this->paymentRequest->isPlks() ? $lines->first()->contractorName() : $lines->first()->renewal()->batchLabel(),
-                'workorder' => $lines->first()->renewal()->workorder_no,
+                'name' => match ($this->paymentRequest->kind) {
+                    'plks', 'vdr' => $lines->first()->contractorName(),
+                    'outsource' => $lines->first()->renewal()->batchLabel(),
+                    default => $lines->first()->name,
+                },
+                'workorder' => PaymentRequest::numberOf($lines->first()->renewal()),
                 'invoice' => $lines->first()->proformaInvoice(),
                 'ids' => $lines->map(fn (PaymentRequestWorker $line) => $line->renewalWorker()->id)->values()->all(),
                 'toProcess' => $lines->filter(fn (PaymentRequestWorker $line) => $line->isGreenCardToProcess())->count(),
@@ -172,6 +179,7 @@ class Show extends Component implements ViewOnlyInModule
         $applications = $this->proofApplications();
         $ticked = $applications->only($this->proofFor);
         $this->proformaInvoice = trim($this->proformaInvoice);
+        [$one, $many] = $this->paymentRequest->isVdr() ? ['a batch', 'batches'] : ['an application', 'applications'];
 
         $this->validate([
             'proofFor' => ['array', Rule::requiredIf($this->proformaInvoice !== '')],
@@ -182,10 +190,10 @@ class Show extends Component implements ViewOnlyInModule
             'files' => ['array', Rule::requiredIf($this->proofFor === []), 'max:'.self::MAX_FILES],
             'files.*' => self::receiptRules(),
         ], [
-            'proofFor.required' => 'Tick the applications on this invoice.',
-            'proofFor.*.in' => 'The invoice of an application ticked was changed since. Close this and try again.',
-            'proformaInvoice.required' => 'Key in the proforma invoice no., or untick the applications to add a receipt only.',
-            'files.required' => 'Choose a receipt, or tick the applications on an invoice.',
+            'proofFor.required' => "Tick the {$many} on this invoice.",
+            'proofFor.*.in' => "The invoice of {$one} ticked was changed since. Close this and try again.",
+            'proformaInvoice.required' => "Key in the proforma invoice no., or untick the {$many} to add a receipt only.",
+            'files.required' => "Choose a receipt, or tick the {$many} on an invoice.",
         ], ['proformaInvoice' => 'proforma invoice no.', 'processedOn' => 'date processed', 'files.*' => 'file']);
 
         $this->paymentRequest->addProof(auth()->user(), $this->proformaInvoice, $ticked->sum('toProcess') > 0 ? Carbon::parse($this->processedOn) : null,
@@ -201,7 +209,7 @@ class Show extends Component implements ViewOnlyInModule
     /** "the receipt", "the proforma invoice of 3 workers", or both: what a request whose money is transferred waits for. */
     private function stillToCome(): string
     {
-        $without = $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->proformaInvoice() === null)->count();
+        $without = $this->paymentRequest->lines->filter(fn (PaymentRequestWorker $line) => $line->isInvoiceToCome())->count();
 
         return collect([
             $without === 0 ? null : 'the proforma invoice'.($without < $this->paymentRequest->workers_count ? " of {$without} ".str('worker')->plural($without) : ''),
@@ -259,7 +267,7 @@ class Show extends Component implements ViewOnlyInModule
     public function render(): View
     {
         $this->paymentRequest->load('contractor', 'renewal', 'files', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor',
-            'lines.outsourceRenewalWorker.labourWorker.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.renewal',
+            'lines.outsourceRenewalWorker.labourWorker.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.renewal', 'lines.greenCardReplacement.contractor', 'lines.vdrBatchWorker.batch.workorder.contractor',
             ...collect(['approvalRequest', 'approvalRequests'])->crossJoin(['requester', ...ApprovalRequest::WITH_APPROVERS])->map(fn (array $path) => implode('.', $path)));
 
         return view('livewire.payment-requests.show', [

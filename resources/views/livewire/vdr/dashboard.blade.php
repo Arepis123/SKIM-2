@@ -1,5 +1,5 @@
 {{-- VDR > Dashboard, a tab each. Overview: the key figures, then workers who arrived each month, batches at each stage,
-     CLAB's quotas and the client quotas expiring or expired; everything links to All VDRs or the Quota page, filtered.
+     payments to request, CLAB's quotas and the client quotas expiring or expired; everything links to All VDRs or the Quota page, filtered.
      Summary and Summary by Details: the workers' CVs, eVisas and PLKS (VdrProgress). Then the valid quotas, CLAB's and
      the contractors' own. Only the tab shown is worked out. --}}
 <div class="list-page">
@@ -60,6 +60,8 @@
 
                         <x-breakdown :rows="$this->stageRows" />
                     </flux:card>
+
+                    @include('livewire.renewals.partials.payments-to-request', ['kind' => 'vdr', 'lists' => $this->paymentsToRequest('vdr')])
 
                     <flux:card size="sm" class="flex flex-col gap-3">
                         <div class="card-header">

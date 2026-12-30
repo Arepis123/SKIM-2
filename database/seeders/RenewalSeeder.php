@@ -765,7 +765,7 @@ class RenewalSeeder extends Seeder
             return;
         }
         if ($ids = $this->at($renewal, 'gc_processed')) {
-            $renewal->recordTp($this->officer(), $t, $ids);
+            $renewal->recordTp($this->officer(), $t, $t->copy()->addYear(), $ids);
         }
         $times['tp_received'] = $t;
 

@@ -21,8 +21,9 @@ use Illuminate\Support\Facades\Notification;
 
 /**
  * A payment request (the legacy "Payment request form for Immigration"): what CLAB pays out for the workers of its
- * renewals, asked for in Renewal > Payment Requests. (What a contractor pays CLAB is a payment advice.) It is for one kind
- * of renewal (KINDS) and one purpose (PURPOSES; the user, 29 Dec 2026):
+ * renewals, asked for in Renewal > Payment Requests, or of its VDR batches, in VDR > Payment Requests (the user, 30 Dec
+ * 2026). (What a contractor pays CLAB is a payment advice.) It is for one kind (KINDS): renewals of one kind, green cards
+ * replaced outside one (GreenCardReplacement), or VDR batches; and for one purpose (PURPOSES; the user, 29 Dec 2026):
  *
  * - FOMEMA, a checkup or an appeal. An outsource renewal's workers, once it is started there; for a PLKS renewal, before
  *   there is one, Normal workers of one contractor or several (the user, 30 Dec 2026). Each contractor pays for its own
@@ -34,11 +35,17 @@ use Illuminate\Support\Facades\Notification;
  *   (Processed GC/TP), then give the proforma invoice and the receipt (addProof()). Paid here means
  *   transferred: until both are in, the receipt is to come (isReceiptToCome()), but the TP doesn't wait for it.
  *
- * An outsource request is for the workers of one renewal, but for green cards; a PLKS one, or one for green cards, can be
- * for those of several.
+ * VDR goes the same way (askForVdr()): FOMEMA from a worker's arrival, their first PLKS, called so there and not Lanjutan,
+ * once they are submitted to JIM, and their new green card once the PLKS is received. The contractor paid CLAB for all of
+ * it with the VDR, so no e-CLAB payment is asked for.
+ *
+ * An outsource request is for the workers of one renewal, but for green cards; a PLKS or VDR one, or one for green cards,
+ * can be for those of several.
  * A checkup and a green card are a set amount a worker, kept in Configuration > Renewal, a checkup with a convenience fee
  * a request; an appeal is each worker's own amount, by the tests FOMEMA ask for, and so is a PLKS Lanjutan, by their
- * nationality and year (lanjutanAmount()); an outsource Lanjutan is one amount a worker, keyed in. Each worker's amount is
+ * nationality and year (lanjutanAmount()), a first PLKS, by their nationality (firstPermitAmount()), and a green card
+ * replacement, by its reason (GreenCardReplacement::fee());
+ * an outsource Lanjutan is one amount a worker, keyed in. Each worker's amount is
  * kept with them on the request (PaymentRequestWorker), the fee on the request. One request is at most LIMIT (CLAB's
  * rule), so the workers are split over as many as it takes (split()); a worker is never on two open requests for one
  * purpose. Every approval is in SKIM, with no printed sign-off (the user, 19 Dec 2026): asking for one sends it to its
@@ -46,7 +53,7 @@ use Illuminate\Support\Facades\Notification;
  * FOMEMA and green cards are approved by Finance, Lanjutan by Operation, Finance, HOU Operation (the form's General
  * Manager) and the CEO. One returned for correction is sent again as it is, or cancelled for another; one rejected ends
  * like one cancelled. Once approved, Finance pay it, and those on the Mark as paid list mark it paid
- * (StatusLists), which moves the workers of a Lanjutan one on (PaysForWorkers).
+ * (paidList()), which moves the workers of a Lanjutan or PLKS one on (PaysForWorkers, VdrBatch::lanjutanPaid()).
  */
 class PaymentRequest extends Model
 {
@@ -54,25 +61,45 @@ class PaymentRequest extends Model
 
     protected $guarded = [];
 
-    /** The module (User::MODULES) its staff open. */
-    public const MODULE = 'renewal';
-
     /** The most one payment request may be for, in RM (the user, 19 Dec 2026). */
     public const LIMIT = 50000;
 
-    /** The kind of renewal its workers are in, or are paid for ahead of. */
-    public const KINDS = ['plks' => 'PLKS', 'outsource' => 'Outsource'];
+    /** The kind of renewal its workers are in, or are paid for ahead of; green cards replaced outside one; or VDR batches. */
+    public const KINDS = ['plks' => 'PLKS', 'outsource' => 'Outsource', 'replacement' => 'GC replacement', 'vdr' => 'VDR'];
+
+    /**
+     * The modules (User::MODULES) with payment requests, each with the KINDS on its Payment Requests page, the route
+     * names of that page start with, and the list of who marks them paid (a StatusLists::LISTS key).
+     */
+    private const MODULES = [
+        'renewal' => ['kinds' => ['plks', 'outsource', 'replacement'], 'routes' => 'payment-requests', 'paid' => 'payment.mark_paid'],
+        'vdr' => ['kinds' => ['vdr'], 'routes' => 'vdr.payment-requests', 'paid' => 'vdr_payment.mark_paid'],
+    ];
+
+    /**
+     * What a request of each kind is for: worker, who it takes; pointer, the column of its lines pointing to them; page, the
+     * route of the renewal or VDR batch they are in, or the replacement; and what one is called ("PLKS renewal 100250/12/26").
+     */
+    private const KIND_OF = [
+        'plks' => ['worker' => PermitRenewalWorker::class, 'pointer' => 'permit_renewal_worker_id', 'page' => 'renewals.show', 'called' => 'PLKS renewal'],
+        'outsource' => ['worker' => OutsourceRenewalWorker::class, 'pointer' => 'outsource_renewal_worker_id', 'page' => 'outsource-renewals.show', 'called' => 'outsource renewal'],
+        'replacement' => ['worker' => GreenCardReplacement::class, 'pointer' => 'green_card_replacement_id', 'page' => 'green-cards.show', 'called' => 'green card replacement'],
+        'vdr' => ['worker' => VdrBatchWorker::class, 'pointer' => 'vdr_batch_worker_id', 'page' => 'vdr.batches.show', 'called' => 'VDR batch'],
+    ];
 
     /**
      * amount: 'set' (SET_AMOUNTS, with REQUEST_FEES), 'each' (a worker's own) or 'same' (one amount a worker, keyed in);
-     * a PLKS Lanjutan is each worker's own too (amountsVary()). choice: a FOMEMA payment's kind (FOMEMA_PURPOSES).
+     * a PLKS Lanjutan, a first PLKS and a green card replacement are each worker's own too (amountsVary()). choice: a FOMEMA payment's kind (FOMEMA_PURPOSES).
      */
     public const PURPOSES = [
         'fomema' => ['label' => 'FOMEMA checkup', 'choice' => 'Checkup', 'description' => 'The FOMEMA medical checkup, paid to FOMEMA', 'amount' => 'set'],
         'fomema_appeal' => ['label' => 'FOMEMA appeal', 'choice' => 'Appeal', 'description' => 'An appeal checkup for workers FOMEMA found unfit', 'amount' => 'each'],
         'lanjutan' => ['label' => 'Lanjutan', 'description' => 'The permit extension, paid to Immigration by FPX on FWCMS', 'amount' => 'same'],
-        'green_card' => ['label' => 'Green card', 'description' => 'The green card renewal: the money is transferred to you, to pay CIDB in CIMS', 'amount' => 'set'],
+        'green_card' => ['label' => 'Green card', 'description' => 'The green card: the money is transferred to you, to pay CIDB in CIMS', 'amount' => 'set'],
     ];
+
+    /** What a purpose is called for VDR instead: there is no permit to extend yet, so it is for the first one. */
+    private const VDR_PURPOSES = ['lanjutan' => ['label' => 'PLKS', 'description' => 'The first work permit (PLKS), paid to Immigration once the workers are submitted to JIM']];
 
     /** The setting holding the amount a worker, in RM, of a purpose whose amount is set (Configuration > Renewal > FOMEMA Fees, Green Card Fee). */
     public const SET_AMOUNTS = ['fomema' => Setting::FOMEMA_CHECKUP_FEE, 'green_card' => Setting::GREEN_CARD_FEE];
@@ -90,9 +117,10 @@ class PaymentRequest extends Model
     public const GREEN_CARD_WITH = [
         PermitRenewalWorker::class => ['renewal.contractor'],
         OutsourceRenewalWorker::class => ['renewal', 'contractor', 'labourWorker.contractor'],
+        GreenCardReplacement::class => ['contractor'],
     ];
 
-    /** A worker paid for this many months back or less is marked so when FOMEMA is asked for again (latestFomemaFor()). */
+    /** A worker paid for this many months back or less, and not renewed since, is marked so when FOMEMA is asked for again (latestFomemaFor()). */
     public const PAID_MONTHS = 12;
 
     public const STAGES = [
@@ -117,6 +145,65 @@ class PaymentRequest extends Model
     {
         return ['amount_per_worker' => 'decimal:2', 'fee' => 'decimal:2', 'total_amount' => 'decimal:2', 'paid_at' => 'date', 'cancelled_at' => 'date'];
     }
+
+    // ----- The module it is in: Renewal, or VDR -----
+
+    /** @return array<string, string> the KINDS on $module's Payment Requests page */
+    public static function kindsIn(string $module): array
+    {
+        return array_intersect_key(self::KINDS, array_flip(self::MODULES[$module]['kinds']));
+    }
+
+    /** The module (User::MODULES) its staff open. */
+    public function module(): string
+    {
+        return self::moduleOf($this->kind);
+    }
+
+    public static function moduleOf(string $kind): string
+    {
+        return collect(self::MODULES)->search(fn (array $module) => in_array($kind, $module['kinds'], true));
+    }
+
+    /** Requests of $module. */
+    public function scopeInModule(Builder $query, string $module): Builder
+    {
+        return $query->whereIn('payment_requests.kind', self::MODULES[$module]['kinds']);
+    }
+
+    /**
+     * A page of $module's payment requests: index, create, or show with $parameters.
+     *
+     * @param  mixed  $parameters  as route() takes them
+     */
+    public static function pageIn(string $module, string $page, mixed $parameters = []): string
+    {
+        return route(self::MODULES[$module]['routes'].'.'.$page, $parameters);
+    }
+
+    /**
+     * Its page, in its module.
+     *
+     * @param  array<string, string>  $query
+     */
+    public function page(array $query = []): string
+    {
+        return self::pageIn($this->module(), 'show', [$this, ...$query]);
+    }
+
+    /** "Renewal > Payment Requests": where it is, in a sentence. */
+    public function whereItIs(): string
+    {
+        return User::MODULES[$this->module()].' > Payment Requests';
+    }
+
+    /** The list of who marks $module's paid (a StatusLists::LISTS key). */
+    public static function paidList(string $module): string
+    {
+        return self::MODULES[$module]['paid'];
+    }
+
+    // ----- Who it is for -----
 
     /** The outsource renewal it is for; a PLKS one, or one for green cards, is for those of its workers (renewals()). */
     public function renewal(): BelongsTo
@@ -166,17 +253,17 @@ class PaymentRequest extends Model
         return $this->belongsToMany(OutsourceRenewalWorker::class, 'payment_request_workers')->using(PaymentRequestWorker::class)->withPivot('amount')->orderBy('outsource_renewal_workers.name');
     }
 
-    /** @return list<int> the IDs of its workers in their renewals (OutsourceRenewalWorker, or PermitRenewalWorker) */
+    /** @return list<int> the IDs of its workers in their renewals (OutsourceRenewalWorker, or PermitRenewalWorker) or VDR batches (VdrBatchWorker), or of their replacements */
     public function renewalWorkerIds(): array
     {
-        return $this->lines->pluck($this->isPlks() ? 'permit_renewal_worker_id' : 'outsource_renewal_worker_id')->filter()->values()->all();
+        return $this->lines->pluck(self::KIND_OF[$this->kind]['pointer'])->filter()->values()->all();
     }
 
-    /** @return Collection<int, OutsourceRenewal|PermitRenewal> the renewals its workers are in: none for a PLKS FOMEMA one */
+    /** @return Collection<int, OutsourceRenewal|PermitRenewal|GreenCardReplacement|VdrBatch> the renewals or VDR batches its workers are in, or their replacements: none for a PLKS FOMEMA one */
     public function renewals(): Collection
     {
         return $this->renewal ? collect([$this->renewal])
-            : $this->loadMissing('lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal')->lines
+            : $this->loadMissing('lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal', 'lines.greenCardReplacement', 'lines.vdrBatchWorker.batch.workorder')->lines
                 ->map(fn (PaymentRequestWorker $line) => $line->renewal())->filter()->unique('id')->values();
     }
 
@@ -185,9 +272,58 @@ class PaymentRequest extends Model
         return $this->kind === 'plks';
     }
 
+    /** Green cards replaced outside a renewal. */
+    public function isForReplacements(): bool
+    {
+        return $this->kind === 'replacement';
+    }
+
+    public function isVdr(): bool
+    {
+        return $this->kind === 'vdr';
+    }
+
     public function kindLabel(): string
     {
         return self::KINDS[$this->kind] ?? $this->kind;
+    }
+
+    /** "9 normal workers", "2 outsource workers", or "1 worker" for a green card replaced or VDR, normal or outsource. */
+    public function workersLabel(): string
+    {
+        return $this->workers_count.match ($this->kind) {
+            'plks' => ' normal ',
+            'outsource' => ' outsource ',
+            default => ' ',
+        }.str('worker')->plural($this->workers_count);
+    }
+
+    /** What its workers are in, named for $count of them: "PLKS renewal", "outsource renewals", "green card replacements", "VDR batches". */
+    public function applicationsName(int $count = 1): string
+    {
+        return str(self::KIND_OF[$this->kind]['called'])->plural($count)->value();
+    }
+
+    /** The page of a renewal or VDR batch its workers are in, or of a replacement (renewals()). */
+    public function applicationPage(OutsourceRenewal|PermitRenewal|GreenCardReplacement|VdrBatch $application): string
+    {
+        return route(self::KIND_OF[$this->kind]['page'], $application);
+    }
+
+    /** What one of renewals() goes by: "100250/12/26", or "569", a VDR batch's own no. */
+    public static function numberOf(OutsourceRenewal|PermitRenewal|GreenCardReplacement|VdrBatch $application): string
+    {
+        return $application instanceof VdrBatch ? (string) $application->batch_no : $application->workorder_no;
+    }
+
+    /** @return array<string, array<string, string>> the PURPOSES a request of $kind (a KINDS key) can be for, as they are called there: a replacement, its green card only */
+    public static function purposesFor(string $kind): array
+    {
+        return match ($kind) {
+            'replacement' => array_intersect_key(self::PURPOSES, ['green_card' => true]),
+            'vdr' => array_replace_recursive(self::PURPOSES, self::VDR_PURPOSES),
+            default => self::PURPOSES,
+        };
     }
 
     public function isForFomema(): bool
@@ -208,24 +344,28 @@ class PaymentRequest extends Model
      */
     public static function forList(): array
     {
-        return ['contractor', 'renewal', 'files', 'lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal',
+        return ['contractor', 'renewal', 'files', 'lines.permitRenewalWorker.renewal', 'lines.outsourceRenewalWorker.renewal', 'lines.greenCardReplacement', 'lines.vdrBatchWorker.batch.workorder',
             ...array_map(fn (string $relation) => "approvalRequest.{$relation}", ApprovalRequest::WITH_APPROVERS)];
     }
 
-    /** Requests for one contractor's workers, alone or with others': as they were asked for, or as the renewals have them. */
+    /** Requests for one contractor's workers, alone or with others': as they were asked for, or as the renewals and VDR workorders have them. */
     public function scopeForContractor(Builder $query, int $contractorId): Builder
     {
         return $query->where(fn (Builder $q) => $q->where('payment_requests.contractor_id', $contractorId)
             ->orWhereHas('lines', fn (Builder $line) => $line->where('payment_request_workers.contractor_id', $contractorId)
                 ->orWhereHas('permitRenewalWorker.renewal', fn (Builder $renewal) => $renewal->where('contractor_id', $contractorId))
+                ->orWhereHas('greenCardReplacement', fn (Builder $replacement) => $replacement->where('contractor_id', $contractorId))
+                ->orWhereHas('vdrBatchWorker.batch.workorder', fn (Builder $workorder) => $workorder->where('contractor_id', $contractorId))
                 ->orWhereHas('outsourceRenewalWorker', fn (Builder $worker) => $worker->where('contractor_id', $contractorId)
                     ->orWhereHas('labourWorker', fn (Builder $labour) => $labour->where('contractor_id', $contractorId)))));
     }
 
-    /** Requests approved and to pay, for $user to mark paid: on the Mark as paid list, or a Super Admin. */
+    /** Requests approved and to pay, for $user to mark paid: on their module's Mark as paid list, or a Super Admin. */
     public function scopeToPayBy(Builder $query, User $user): Builder
     {
-        return StatusLists::allows('payment.mark_paid', $user) ? $query->where('payment_requests.status', 'approved') : $query->whereRaw('1 = 0');
+        $kinds = collect(self::MODULES)->filter(fn (array $module) => StatusLists::allows($module['paid'], $user))->pluck('kinds')->flatten()->all();
+
+        return $query->where('payment_requests.status', 'approved')->whereIn('payment_requests.kind', $kinds);
     }
 
     /** Green card requests whose money was transferred, still without a receipt, or the proforma invoice of every worker (isReceiptToCome()). */
@@ -234,13 +374,17 @@ class PaymentRequest extends Model
         return $query->where('payment_requests.purpose', 'green_card')->where('payment_requests.status', 'paid')
             ->where(fn (Builder $q) => $q->whereDoesntHave('files')
                 ->orWhereHas('lines.permitRenewalWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice'))
-                ->orWhereHas('lines.outsourceRenewalWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice')));
+                ->orWhereHas('lines.outsourceRenewalWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice'))
+                ->orWhereHas('lines.greenCardReplacement', fn (Builder $replacement) => $replacement->whereNull('proforma_invoice'))
+                ->orWhereHas('lines.vdrBatchWorker', fn (Builder $worker) => $worker->whereNull('proforma_invoice')->whereNull('no_green_card_at')));
     }
 
     /** Those of them $user asked for, so gives the invoice and the receipt for. */
     public function scopeReceiptToComeFrom(Builder $query, User $user): Builder
     {
-        return $user->canEdit(self::MODULE) ? $query->receiptToCome()->where('payment_requests.requested_user_id', $user->id) : $query->whereRaw('1 = 0');
+        $kinds = collect(self::MODULES)->filter(fn (array $module, string $key) => $user->canEdit($key))->pluck('kinds')->flatten()->all();
+
+        return $query->receiptToCome()->where('payment_requests.requested_user_id', $user->id)->whereIn('payment_requests.kind', $kinds);
     }
 
     /** Requests in approval that wait for $user's decision, as an approver or their stand-in. */
@@ -274,10 +418,10 @@ class PaymentRequest extends Model
         return $amount !== null ? (float) $amount : null;
     }
 
-    /** The amount a worker of $purpose when it is set (SET_AMOUNTS, as Configuration has it now), else null: it is keyed in. */
-    public static function setAmount(string $purpose): ?float
+    /** The amount a worker of $purpose when it is set (SET_AMOUNTS, as Configuration has it now), else null: it is keyed in, or each worker's own ($kind: a KINDS key). */
+    public static function setAmount(string $purpose, string $kind = 'outsource'): ?float
     {
-        return isset(self::SET_AMOUNTS[$purpose]) ? (float) Setting::valueOf(self::SET_AMOUNTS[$purpose]) : null;
+        return isset(self::SET_AMOUNTS[$purpose]) && ! self::amountsVary($purpose, $kind) ? (float) Setting::valueOf(self::SET_AMOUNTS[$purpose]) : null;
     }
 
     /** The fee on each request for $purpose (REQUEST_FEES, as Configuration has it now), or 0. */
@@ -286,10 +430,10 @@ class PaymentRequest extends Model
         return isset(self::REQUEST_FEES[$purpose]) ? (float) Setting::valueOf(self::REQUEST_FEES[$purpose]) : 0.0;
     }
 
-    /** Whether each worker's amount for $purpose is their own: a FOMEMA appeal, and Lanjutan on a PLKS request (a KINDS key). */
+    /** Whether each worker's amount for $purpose is their own: a FOMEMA appeal, Lanjutan on a PLKS request (a KINDS key), a first PLKS, and a green card replaced. */
     public static function amountsVary(string $purpose, string $kind = 'outsource'): bool
     {
-        return (self::PURPOSES[$purpose]['amount'] ?? null) === 'each' || ($purpose === 'lanjutan' && $kind === 'plks');
+        return (self::PURPOSES[$purpose]['amount'] ?? null) === 'each' || ($purpose === 'lanjutan' && in_array($kind, ['plks', 'vdr'], true)) || $kind === 'replacement';
     }
 
     /**
@@ -305,6 +449,21 @@ class PaymentRequest extends Model
 
         return $visa === null || $year === null ? null : round($fees->rate('jim_plks') + $fees->rate('jim_fees') + (float) $visa['amount']
             + $fees->rate($year > 10 ? ReceiptFees::FROM_YEAR_11['jim_levy'] : 'jim_levy') + ($specialPass ? $fees->rate('jim_special_pass') : 0), 2);
+    }
+
+    /**
+     * What Immigration charge for a new worker's first permit, in RM, as Configuration > Finance has the fees now: their
+     * fees on a VDR receipt, which the contractor pays CLAB with (Receipt::usualFees()): the PLKS, processing and the visa
+     * of their nationality, and the levy where VDR receipts have it. Null when SKIM can't tell: no visa fee for the
+     * nationality. Staff can change it on the request.
+     */
+    public static function firstPermitAmount(?string $nationality, bool $outsource): ?float
+    {
+        $fees = ReceiptFees::current();
+        $amounts = collect(Receipt::usualFees($outsource ? 'vdr_outsource' : 'vdr_case', $nationality))
+            ->filter(fn (string $fee) => str_starts_with($fee, 'jim_'))->map(fn (string $fee) => $fees->suggest($fee, 1, $nationality)['amount'] ?? null);
+
+        return $amounts->contains(null) ? null : round($amounts->sum(), 2);
     }
 
     /**
@@ -339,15 +498,15 @@ class PaymentRequest extends Model
      * whose workers are all one contractor's keeps the contractor.
      *
      * @param  array<int|string, float|string|null>  $amounts  each worker's amount by ID, whatever it says where the amount is set
-     * @param  Closure(list<int>): Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|Worker>  $workers  given the IDs
+     * @param  Closure(list<int>): Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement|VdrBatchWorker|Worker>  $workers  given the IDs
      * @param  array<string, mixed>  $details  more of the request's columns
      * @param  array<int, array<string, mixed>>  $lines  more columns of each worker on it (PaymentRequestWorker), by ID
      * @return Collection<int, PaymentRequest>
      */
     public static function ask(User $by, string $kind, string $purpose, array $amounts, Closure $workers, array $details = [], array $lines = []): Collection
     {
-        abort_unless(isset(self::KINDS[$kind], self::PURPOSES[$purpose]) && $amounts !== [], 400);
-        $set = self::setAmount($purpose);
+        abort_unless(isset(self::KINDS[$kind], self::purposesFor($kind)[$purpose]) && $amounts !== [], 400);
+        $set = self::setAmount($purpose, $kind);
         $fee = self::requestFee($purpose);
         $amounts = collect($amounts)->mapWithKeys(fn ($amount, $id) => [(int) $id => round((float) ($set ?? $amount), 2)]);
         $varies = self::amountsVary($purpose, $kind);
@@ -375,7 +534,7 @@ class PaymentRequest extends Model
     /**
      * One request, for these workers at these amounts, by worker ID, with more columns of each.
      *
-     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|Worker>  $workers
+     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement|VdrBatchWorker|Worker>  $workers
      * @param  array<int, float>  $amounts
      * @param  array<string, mixed>  $details
      * @param  array<int, array<string, mixed>>  $lines
@@ -395,20 +554,22 @@ class PaymentRequest extends Model
             'requested_by' => $by->name,
         ] + $details);
 
-        $request->lines()->createMany($workers->map(fn (Model $worker) => match (true) {
-            $worker instanceof OutsourceRenewalWorker => ['outsource_renewal_worker_id' => $worker->id, 'worker_id' => $worker->worker_id],
-            $worker instanceof PermitRenewalWorker => ['permit_renewal_worker_id' => $worker->id, 'worker_id' => $worker->worker_id],
-            default => ['worker_id' => $worker->id],
-        } + ['name' => $worker->name, 'passport_no' => $worker->passport_no, 'amount' => $amounts[$worker->id]] + ($lines[$worker->id] ?? []))->all());
+        $request->lines()->createMany($workers->map(fn (Model $worker) => ($worker instanceof Worker
+            ? ['worker_id' => $worker->id]
+            : [self::KIND_OF[$request->kind]['pointer'] => $worker->id, 'worker_id' => $worker->worker_id]
+        ) + ['name' => $worker->name, 'passport_no' => $worker->passport_no, 'amount' => $amounts[$worker->id]] + ($lines[$worker->id] ?? []))->all());
         $request->logRequested($by);
 
         return $request;
     }
 
-    /** Asked for, on the tracking log of each renewal: who it is for there, when its workers are in more than one. */
+    /** Asked for, on the tracking log of each renewal or VDR batch: who it is for there, when its workers are in more than one. A replacement has none. */
     private function logRequested(User $by): void
     {
-        $this->loadMissing('lines.permitRenewalWorker.renewal.workers', 'lines.outsourceRenewalWorker.renewal.workers');
+        if ($this->isForReplacements()) {
+            return;
+        }
+        $this->loadMissing('lines.permitRenewalWorker.renewal.workers', 'lines.outsourceRenewalWorker.renewal.workers', 'lines.vdrBatchWorker.batch.workers');
         $renewals = $this->renewals();
         $contractor = ($name = $this->contractorName()) ? " ({$name})" : '';
 
@@ -416,25 +577,45 @@ class PaymentRequest extends Model
             $here = $renewals->count() === 1 ? $this->lines : $this->lines->filter(fn (PaymentRequestWorker $line) => $line->renewal()->is($renewal));
             $this->logOn($renewal, "{$this->purposeLabel()}, {$this->amountLabel()}".($renewals->count() === 1
                 ? $renewal->forWhom($here).$contractor
-                : " for {$this->workers_count} workers of {$renewals->count()} renewals, {$here->count()} of them here".$contractor).'.', $by->name);
+                : " for {$this->workers_count} workers of {$renewals->count()} ".($this->isVdr() ? 'batches' : 'renewals').", {$here->count()} of them here".$contractor).'.', $by->name);
         }
     }
 
     /**
      * Ask for the money to pay CIDB for the green cards of the workers in $ids, of any renewals of one kind still going on
-     * (IsPaidForInRenewal::waitingForGreenCard()). Finance transfer it to $by.
+     * (IsPaidForInRenewal::waitingForGreenCard()), or of replacements. Finance transfer it to $by.
      *
-     * @param  list<int|string>  $ids  renewal worker IDs
+     * @param  list<int|string>  $ids  renewal worker IDs, or replacement IDs
+     * @param  array<int|string, float|string|null>  $amounts  each replacement's own amount, by ID; a renewal's is set
      * @return Collection<int, PaymentRequest>
      */
-    public static function askForGreenCards(User $by, string $kind, array $ids): Collection
+    public static function askForGreenCards(User $by, string $kind, array $ids, array $amounts = []): Collection
     {
-        $worker = $kind === 'plks' ? PermitRenewalWorker::class : OutsourceRenewalWorker::class;
+        abort_unless(isset(self::KIND_OF[$kind]) && $kind !== 'vdr', 400);
+        $worker = self::KIND_OF[$kind]['worker'];
 
-        return self::ask($by, $kind, 'green_card', array_fill_keys($ids, null), function (array $ids) use ($worker) {
+        return self::ask($by, $kind, 'green_card', array_replace(array_fill_keys($ids, null), $amounts), function (array $ids) use ($worker) {
             $worker::whereKey($ids)->lockForUpdate()->pluck('id');
 
             return $worker::waitingForGreenCard()->whereKey($ids)->with(self::GREEN_CARD_WITH[$worker])->orderBy('name')->orderBy('id')->get();
+        });
+    }
+
+    /**
+     * Ask for a payment of $purpose for the workers in $ids, of any VDR batches, who wait for it
+     * (VdrBatchWorker::waitingToBePaidFor()). For green cards, Finance transfer the money to $by.
+     *
+     * @param  list<int|string>  $ids  batch worker IDs
+     * @param  array<int|string, float|string|null>  $amounts  each worker's amount, by ID, where it isn't set
+     * @return Collection<int, PaymentRequest>
+     */
+    public static function askForVdr(User $by, string $purpose, array $ids, array $amounts = []): Collection
+    {
+        return self::ask($by, 'vdr', $purpose, array_replace(array_fill_keys($ids, null), $amounts), function (array $ids) use ($purpose) {
+            // Under the batches' own locks (VdrBatch::recording()), so nothing is recorded of the workers meanwhile, nor are they asked for twice
+            VdrBatch::whereIn('id', VdrBatchWorker::whereKey($ids)->select('vdr_batch_id'))->orderBy('id')->lockForUpdate()->pluck('id');
+
+            return VdrBatchWorker::waitingToBePaidFor($purpose)->whereKey($ids)->with('batch.workorder.contractor')->orderBy('vdr_batch_id')->orderBy('name')->orderBy('id')->get();
         });
     }
 
@@ -485,7 +666,8 @@ class PaymentRequest extends Model
 
     /**
      * The PLKS requests for $purpose that workers are on, not rejected or cancelled, by worker ID, the latest of each: one
-     * not paid yet, which keeps them off another, or one paid in the last PAID_MONTHS months, which only says so.
+     * not paid yet, which keeps them off another, or one paid for their next renewal, which only says so
+     * (PaymentRequestWorker::scopeCurrentFomema()).
      *
      * @param  iterable<int, int>  $workerIds
      * @return Collection<int, PaymentRequest>
@@ -493,10 +675,7 @@ class PaymentRequest extends Model
     public static function latestFomemaFor(string $purpose, iterable $workerIds): Collection
     {
         return PaymentRequestWorker::query()->whereIn('worker_id', $workerIds)
-            ->whereHas('paymentRequest', fn (Builder $request) => $request->where('kind', 'plks')->where('purpose', $purpose)
-                ->where(fn (Builder $q) => $q->whereIn('status', self::OPEN_STAGES)
-                    ->orWhere(fn (Builder $q) => $q->where('status', 'paid')->whereDate('paid_at', '>=', today()->subMonthsNoOverflow(self::PAID_MONTHS)->toDateString()))))
-            ->with('paymentRequest')->orderBy('payment_request_id')->get()
+            ->currentFomema($purpose)->with('paymentRequest')->orderBy('payment_request_id')->get()
             ->mapWithKeys(fn (PaymentRequestWorker $line) => [$line->worker_id => $line->paymentRequest]);
     }
 
@@ -504,7 +683,7 @@ class PaymentRequest extends Model
 
     public function purposeLabel(): string
     {
-        return self::PURPOSES[$this->purpose]['label'] ?? $this->purpose;
+        return self::purposesFor($this->kind)[$this->purpose]['label'] ?? $this->purpose;
     }
 
     /** "RM 49,320.00". */
@@ -560,10 +739,10 @@ class PaymentRequest extends Model
         return in_array($this->status, self::DROPPED_STAGES, true);
     }
 
-    /** Approved and not paid: the Mark as paid list's members (StatusLists), or a Super Admin, mark it paid once they pay it. */
+    /** Approved and not paid: its module's Mark as paid list's members (paidList()), or a Super Admin, mark it paid once they pay it. */
     public function canMarkPaid(User $user): bool
     {
-        return $this->status === 'approved' && StatusLists::allows('payment.mark_paid', $user);
+        return $this->status === 'approved' && StatusLists::allows(self::paidList($this->module()), $user);
     }
 
     /** Whether it can still be sent, paid or cancelled: an outsource renewal's stops with it (paymentsGoOn()). */
@@ -576,20 +755,20 @@ class PaymentRequest extends Model
     public function isReceiptToCome(): bool
     {
         return $this->isAdvance() && $this->status === 'paid'
-            && ($this->files->isEmpty() || $this->lines->contains(fn (PaymentRequestWorker $line) => $line->proformaInvoice() === null));
+            && ($this->files->isEmpty() || $this->lines->contains(fn (PaymentRequestWorker $line) => $line->isInvoiceToCome()));
     }
 
     /** Whether $user can add the proforma invoices and the receipts, or put them right: once the money is transferred. */
     public function canAddProof(User $user): bool
     {
-        return $this->isAdvance() && $this->status === 'paid' && $user->canEdit(self::MODULE);
+        return $this->isAdvance() && $this->status === 'paid' && $user->canEdit($this->module());
     }
 
     /**
-     * What $by gives once CIDB is paid in CIMS: the $proformaInvoice of the workers in $ids, of any renewals on this
-     * request, and CIDB's receipts. Those of them not processed yet are now, on $on (Processed GC/TP).
+     * What $by gives once CIDB is paid in CIMS: the $proformaInvoice of the workers in $ids, of any renewals, VDR batches or
+     * replacements on this request, and CIDB's receipts. Those of them not processed yet are now, on $on (Processed GC/TP).
      *
-     * @param  list<int>  $ids  renewal worker IDs
+     * @param  list<int>  $ids  renewal or batch worker IDs, or replacement IDs
      * @param  list<UploadedFile>  $receipts
      */
     public function addProof(User $by, string $proformaInvoice, ?CarbonInterface $on, array $ids, array $receipts): void
@@ -598,6 +777,14 @@ class PaymentRequest extends Model
 
         DB::transaction(function () use ($by, $proformaInvoice, $on, $ids, $receipts) {
             foreach ($ids === [] ? [] : $this->renewals() as $renewal) {
+                if ($renewal instanceof GreenCardReplacement) {
+                    if (in_array($renewal->id, $ids, true)) {
+                        $renewal->nextStep() === 'gc_transferred' ? $renewal->processGreenCard($by, $on, $proformaInvoice) : $renewal->update(['proforma_invoice' => $proformaInvoice]);
+                    }
+
+                    continue;
+                }
+
                 $workers = $renewal->load('workers.paymentRequests')->workers->whereIn('id', $ids);
                 $toProcess = $renewal->workersAtStep('gc_transferred')->whereIn('id', $ids);
                 $processed = $workers->whereNotIn('id', $toProcess->pluck('id'));
@@ -616,7 +803,7 @@ class PaymentRequest extends Model
         $this->proofAdded();
     }
 
-    /** An invoice or a receipt was added, here or on a renewal: once all are in, the notice to who asked is done with. */
+    /** An invoice or a receipt was added, here, on a renewal or on a VDR batch: once all are in, the notice to who asked is done with. */
     public function proofAdded(): void
     {
         if (! $this->unsetRelations()->isReceiptToCome()) {
@@ -625,8 +812,8 @@ class PaymentRequest extends Model
     }
 
     /**
-     * Paid on $on ($paymentRef: the FPX or bank ref., if any). A Lanjutan payment moves its workers on (PaysForWorkers); the
-     * money for green cards is with who asked for it now, who is told.
+     * Paid on $on ($paymentRef: the FPX or bank ref., if any). A Lanjutan or PLKS payment moves its workers on; the money
+     * for green cards is with who asked for it now, who is told.
      */
     public function markPaid(User $by, CarbonInterface $on, ?string $paymentRef): void
     {
@@ -637,7 +824,7 @@ class PaymentRequest extends Model
             $this->update(['status' => 'paid', 'paid_at' => $on, 'paid_by' => $by->name, 'payment_ref' => $paymentRef]);
             $this->logEvent(($this->isAdvance() ? "Money transferred to {$this->requested_by}" : 'Paid').($paymentRef ? " (ref. {$paymentRef})" : '').'.', $by->name);
             if ($this->purpose === 'lanjutan') {
-                $this->renewals()->each(fn (OutsourceRenewal|PermitRenewal $renewal) => $renewal->lanjutanPaid($this, $by, $on));
+                $this->renewals()->each(fn (OutsourceRenewal|PermitRenewal|VdrBatch $renewal) => $renewal->lanjutanPaid($this, $by, $on));
             }
             $this->closeNotices();
             if ($this->isAdvance() && $this->requester?->isNot($by)) {
@@ -650,7 +837,7 @@ class PaymentRequest extends Model
     /** Still open, by staff who may change the module. */
     public function canCancel(User $user): bool
     {
-        return $this->isOpen() && $user->canEdit(self::MODULE) && $this->goesOn();
+        return $this->isOpen() && $user->canEdit($this->module()) && $this->goesOn();
     }
 
     /**
@@ -673,7 +860,7 @@ class PaymentRequest extends Model
 
     // ----- Approval (GoesForApproval) -----
 
-    /** Its kind of application goes by its purpose, PLKS or outsource: a FOMEMA checkup, an appeal, Lanjutan and green cards each have their steps. */
+    /** Its kind of application goes by its purpose, in Renewal or VDR: a FOMEMA checkup, an appeal, Lanjutan (or a first PLKS) and green cards each have their steps. */
     public function approvalFlowType(): string
     {
         return "payment_{$this->purpose}";
@@ -732,7 +919,7 @@ class PaymentRequest extends Model
     public function approvedByAll(User $by, ?string $note): void
     {
         $this->update(['status' => 'approved']);
-        Notification::send(StatusLists::members('payment.mark_paid'), new PaymentRequestNotice($this, "{$this->approvalName()} approved, to pay",
+        Notification::send(StatusLists::members(self::paidList($this->module())), new PaymentRequestNotice($this, "{$this->approvalName()} approved, to pay",
             "{$this->summaryLine()} Next: ".lcfirst($this->howToPay()).', then mark it '.($this->isAdvance() ? 'transferred' : 'paid').'.', 'green'));
     }
 
@@ -740,7 +927,7 @@ class PaymentRequest extends Model
     public function howToPay(): string
     {
         return match ($this->purpose) {
-            'lanjutan' => 'Pay it by FPX on FWCMS',
+            'lanjutan' => $this->isVdr() ? 'Pay it to Immigration' : 'Pay it by FPX on FWCMS',
             'green_card' => "Transfer it to {$this->requested_by}",
             default => 'Pay it',
         };
@@ -755,7 +942,7 @@ class PaymentRequest extends Model
 
     public function onceRejected(): ?string
     {
-        return ($this->renewal?->isOpen() ?? true) ? 'Its workers can go on another request, in Renewal > Payment Requests.' : null;
+        return ($this->renewal?->isOpen() ?? true) ? "Its workers can go on another request, in {$this->whereItIs()}." : null;
     }
 
     /** Nothing in it can be changed, so one no longer wanted is cancelled instead. */
@@ -772,7 +959,7 @@ class PaymentRequest extends Model
 
     public function howToSendAgain(): string
     {
-        return 'send it for approval again in Renewal > Payment Requests, or cancel it and ask again';
+        return "send it for approval again in {$this->whereItIs()}, or cancel it and ask again";
     }
 
     public function approvalName(): string
@@ -782,7 +969,9 @@ class PaymentRequest extends Model
 
     /**
      * "Lanjutan, RM 49,320.00 for 24 workers (outsource renewal 100260/12/26).", "FOMEMA checkup, … for 2 workers of Mega
-     * Bina Sdn. Bhd. (e-CLAB payment OR-L-123456-1234).", "… for 9 workers of 5 contractors (5 e-CLAB payments)."
+     * Bina Sdn. Bhd. (e-CLAB payment OR-L-123456-1234).", "… for 9 workers of 5 contractors (5 e-CLAB payments).", "Green
+     * card, RM 60.00 for 1 worker of Mega Bina Sdn. Bhd. (green card replacement 100391/12/26).", "PLKS, RM 4,110.00 for 2
+     * workers of Mega Bina Sdn. Bhd. (VDR batch 569)."
      */
     public function summaryLine(): string
     {
@@ -791,10 +980,10 @@ class PaymentRequest extends Model
             .(($for = $this->forLabel()) ? " ({$for})" : '').'.';
     }
 
-    /** "3 contractors", for a PLKS FOMEMA request of more than one, else null. */
+    /** "3 contractors", for a PLKS FOMEMA or a VDR request of more than one, else null. */
     public function contractorsLabel(): ?string
     {
-        $count = $this->lines->pluck('contractor_id')->filter()->unique()->count();
+        $count = $this->lines->map(fn (PaymentRequestWorker $line) => $line->contractor_id ?? $line->vdrBatchWorker?->batch->workorder->contractor_id)->filter()->unique()->count();
 
         return $count > 1 ? "{$count} contractors" : null;
     }
@@ -802,28 +991,35 @@ class PaymentRequest extends Model
     /** What it is for, in a sentence: "outsource renewal 100260/12/26", "PLKS renewals 100250/12/26 and 100251/12/26", "e-CLAB payment OR-L-123456-1234" or "5 e-CLAB payments" for a PLKS FOMEMA one. */
     public function forLabel(): string
     {
-        $renewals = $this->renewals()->pluck('workorder_no');
-        $kind = $this->isPlks() ? 'PLKS' : 'outsource';
+        $renewals = $this->renewals()->map(fn (OutsourceRenewal|PermitRenewal|GreenCardReplacement|VdrBatch $renewal) => self::numberOf($renewal));
         $payments = $this->eclabPaymentRefs();
 
         return match (true) {
             $payments->count() > 3 => "{$payments->count()} e-CLAB payments",
             $payments->isNotEmpty() => 'e-CLAB '.str('payment')->plural($payments->count()).' '.$payments->join(', ', ' and '),
             $renewals->isEmpty() => '',
-            $renewals->count() > 3 => "{$renewals->count()} {$kind} renewals",
-            default => "{$kind} ".str('renewal')->plural($renewals->count()).' '.$renewals->join(', ', ' and '),
+            $renewals->count() > 3 => "{$renewals->count()} {$this->applicationsName($renewals->count())}",
+            default => $this->applicationsName($renewals->count()).' '.$renewals->join(', ', ' and '),
         };
     }
 
-    /** On the tracking log of each renewal its workers are in. */
+    /** On the tracking log of each renewal or VDR batch its workers are in. A replacement has none: this request is on its page. */
     private function logEvent(string $remarks, string $by): void
     {
-        $this->renewals()->each(fn (OutsourceRenewal|PermitRenewal $renewal) => $this->logOn($renewal, $remarks, $by));
+        if ($this->isForReplacements()) {
+            return;
+        }
+
+        $this->renewals()->each(fn (OutsourceRenewal|PermitRenewal|VdrBatch $renewal) => $this->logOn($renewal, $remarks, $by));
     }
 
-    private function logOn(OutsourceRenewal|PermitRenewal $renewal, string $remarks, string $by): void
+    private function logOn(OutsourceRenewal|PermitRenewal|VdrBatch $renewal, string $remarks, string $by): void
     {
-        $log = $renewal instanceof PermitRenewal ? PermitRenewalLog::class : OutsourceRenewalLog::class;
+        $log = match (true) {
+            $renewal instanceof VdrBatch => VdrLog::class,
+            $renewal instanceof PermitRenewal => PermitRenewalLog::class,
+            default => OutsourceRenewalLog::class,
+        };
         $log::event($renewal, "Payment request {$this->reference_no}: {$remarks}", $by);
     }
 

@@ -562,11 +562,10 @@ class VdrTest extends TestCase
             WorkerContract::where('vdr_batch_id', $batch->id)->orderBy('worker_id')->get()
                 ->map(fn ($contract) => [$contract->worker_id, $contract->contractor_id, $contract->period_months, $contract->starts_at->toDateString(), $contract->ends_at->toDateString()])->all());
 
-        // Within 60 days of the end: due back to CLAB, on the batch, All VDRs, Home and the worker's page
+        // Within 60 days of the end: due back to CLAB, on the batch, All VDRs' filter, Home and the worker's page
         $this->travel(11)->months();
         $this->assertSame([$batch->id], VdrBatch::dueBackToClab()->pluck('id')->all());
         Livewire::test(BatchShow::class, ['batch' => $batch])->assertSee('Workers due back to CLAB by '.$end->format('d M Y'));
-        Livewire::test(Index::class)->assertSee('1 outsource batch due back to CLAB');
         Livewire::withQueryParams(['due_back' => 1])->test(Index::class)->assertSee(['Due back to CLAB', 'Mmiit Resources']);
         $this->assertContains('1 VDR batch due back to CLAB', array_column(MenuAlerts::summary($staff), 'label'));
         Livewire::test(WorkerDetails::class, ['worker' => $labour[0]])->set('tab', 'employment')
@@ -1310,8 +1309,9 @@ class VdrTest extends TestCase
             ->assertSeeInOrder(['VDR application', $batch->workorder->workorder_no, (string) $batch->batch_no, 'CLAB', 'Indonesia', 'KDN/21001/QB2610000', 'BPA/FWCMS/RDAW1000000001', '26CV0000001'])
             ->assertSee(route('vdr.batches.show', $batch));
 
-        // Submitted to JIM, then the PLKS of each, filled in with what Labour has already; their green cards complete the batch
+        // Submitted to JIM and paid for, then the PLKS of each, filled in with what Labour has already; their green cards complete the batch
         $page->call('startProgress', 'jim')->call('submitToJim')->assertHasNoErrors();
+        $batch->workers()->whereNotNull('jim_submitted_at')->update(['plks_paid_at' => today()]);
         $labour[1]->update(['permit_no' => 'EP900516228180525F09', 'permit_expires_at' => today()->addMonths(11)]);
         $tooLate = Livewire::actingAs($staff)->test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])->assertSet("entries.{$budi}", 'EP900516228180525F09');
         Livewire::actingAs($staff)->test(RecordStage::class, ['batch' => $batch->fresh(), 'stage' => 'plks'])
@@ -1324,7 +1324,7 @@ class VdrTest extends TestCase
             ->set("permitExpiry.{$agus}", today()->addYear()->subDay()->toDateString())
             ->call('submit')->assertHasNoErrors();
         $this->assertSame(['jim_received', null], [$batch->fresh()->status, $batch->fresh()->completed_at]);
-        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])->call('startProgress', 'green-card')
+        Livewire::actingAs($staff)->test(BatchShow::class, ['batch' => $batch->fresh()])->assertSee('Paid by the employer')->call('startProgress', 'green-card-payment')->assertSet('greenCardStep', 'employer')
             ->set('progressIds', [(string) $agus, (string) $budi])->call('recordGreenCards')->assertHasNoErrors()
             ->call('startProgress', 'green-card')->assertSet('greenCardStep', 'received')->set('progressIds', [(string) $agus, (string) $budi])->call('recordGreenCards')->assertHasNoErrors();
         $this->assertSame(['completed', today()->toDateString()], [$batch->fresh()->status, $batch->fresh()->completed_at->toDateString()]);

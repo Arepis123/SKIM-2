@@ -367,7 +367,7 @@ class Show extends Component implements ViewOnlyInModule
         $step = collect($this->renewal->pendingSteps())->firstWhere('stage', $stage);
         abort_unless(isset($step['modal']), 400);
 
-        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice');
+        $this->reset('actionNote', 'toldVia', 'handoverType', 'progressIds', 'jimChoices', 'runawayAnswers', 'proformaInvoice', 'cardValidUntil');
         $this->resetValidation();
         $this->progressStage = $stage;
         $this->actionDate = today()->toDateString();
@@ -414,9 +414,7 @@ class Show extends Component implements ViewOnlyInModule
 
     public function recordTp(): void
     {
-        $workers = $this->validateProgress('gc_processed', 'date received');
-
-        $this->renewal->recordTp(auth()->user(), Carbon::parse($this->actionDate), $workers->pluck('id')->all());
+        $workers = $this->saveTp();
         $this->done('renewal-tp', 'CIDB temporary pass recorded for '.$this->workerCount($workers).'. Next: '.($this->renewal->isFromEclab()
             ? 'upload the ePass and the temporary pass to e-CLAB.'
             : 'notify the contractor that the ePass and the passports are ready.'));

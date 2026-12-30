@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Vdr;
 
+use App\Livewire\Concerns\ListsPaymentsToRequest;
 use App\Livewire\Concerns\VdrFigures;
 use App\Models\ActivityLog;
 use App\Models\VdrBatch;
@@ -24,7 +25,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * VDR > Dashboard, a tab each (TABS). Overview is the module on one screen: the key figures, workers who arrived each
- * month (and those who did not turn up), batches at each stage, CLAB's quotas and the client quotas expiring or expired.
+ * month (and those who did not turn up), batches at each stage, the payments still to be asked for, CLAB's quotas and the client quotas expiring or expired.
  * Each links to All VDRs or the Quota page, already filtered. Summary counts the workers' CVs, eVisas and PLKS,
  * processed, printed and not printed yet, by the date they were submitted and how long that took (VdrProgress), of the
  * batches applied for in the period chosen; its figures open Summary by Details, the workers themselves, exported as
@@ -34,7 +35,7 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 #[Title('VDR Dashboard')]
 class Dashboard extends Component
 {
-    use VdrFigures, WithPagination;
+    use ListsPaymentsToRequest, VdrFigures, WithPagination;
 
     /** The tabs, with the quota kind (VdrQuota::KINDS) of those about quotas. */
     public const TABS = [
@@ -81,6 +82,11 @@ class Dashboard extends Component
             $this->mount();
             $this->resetPage();
         }
+    }
+
+    protected function paymentKinds(): array
+    {
+        return ['vdr'];
     }
 
     public function clearFilters(): void

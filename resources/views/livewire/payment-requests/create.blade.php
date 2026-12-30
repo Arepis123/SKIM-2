@@ -1,13 +1,16 @@
-{{-- Renewal > Payment Requests > New: PLKS or outsource and what for, then the workers to tick (of the renewals; for a PLKS
-     FOMEMA request, the Normal workers of each contractor added, with its e-CLAB payment; green cards, application by application),
-     then the requests SKIM will make --}}
+{{-- Renewal > Payment Requests > New: PLKS, outsource or green cards replaced, and what for, then the workers to tick (of the
+     renewals; for a PLKS FOMEMA request, the Normal workers of each contractor added, with its e-CLAB payment; green cards,
+     application by application), then the requests SKIM will make. VDR > Payment Requests > New: what for, then its batches --}}
 <div class="list-page">
     @php
-        $payments = \App\Models\PaymentRequest::PURPOSES;
+        $vdr = $this->isForVdr();
+        $kinds = \App\Models\PaymentRequest::kindsIn($module);
+        $payments = \App\Models\PaymentRequest::purposesFor($kind);
         $plksFomema = $this->isPlksFomema();
         $greenCards = $this->isForGreenCards();
+        $replacements = $this->isForReplacements();
         $varies = $this->amountsVary();
-        $setAmount = \App\Models\PaymentRequest::setAmount($purpose);
+        $setAmount = \App\Models\PaymentRequest::setAmount($purpose, $kind);
         $requestFee = \App\Models\PaymentRequest::requestFee($purpose);
         $tickedIds = $this->picked();
         $plan = $this->plan;
@@ -17,8 +20,8 @@
     @endphp
 
     <x-breadcrumbs :items="[
-        ['label' => 'Renewal'],
-        ['label' => 'Payment Requests', 'href' => route('payment-requests.index')],
+        ['label' => \App\Models\User::MODULES[$module]],
+        ['label' => 'Payment Requests', 'href' => \App\Models\PaymentRequest::pageIn($module, 'index')],
         ['label' => 'New Payment Request'],
     ]" />
 
@@ -33,11 +36,13 @@
             <flux:text class="card-header-text">{{ $payments[$purpose]['description'] }}.</flux:text>
 
             <div class="form-grid card-form">
-                <flux:radio.group wire:model.live="kind" variant="segmented" label="Renewal type">
-                    @foreach (\App\Models\PaymentRequest::KINDS as $key => $label)
-                        <flux:radio :value="$key" :label="$label" wire:key="kind-{{ $key }}" />
-                    @endforeach
-                </flux:radio.group>
+                @if (count($kinds) > 1)
+                    <flux:radio.group wire:model.live="kind" variant="segmented" label="Type">
+                        @foreach ($kinds as $key => $label)
+                            <flux:radio :value="$key" :label="$label" wire:key="kind-{{ $key }}" />
+                        @endforeach
+                    </flux:radio.group>
+                @endif
 
                 <flux:select wire:model.live="purpose" label="For">
                     @foreach ($payments as $key => $meta)
@@ -60,7 +65,7 @@
                         <flux:error name="contractorIds" />
                         <flux:error name="ticks" :deep="false" />
                     </flux:field>
-                @elseif (! $greenCards)
+                @elseif (! $greenCards && ! $replacements && ! $vdr)
                     <flux:field class="span-2" wire:key="renewal-{{ $kind }}">
                         <flux:label :badge="$kind === 'plks' ? 'Optional' : null">{{ \App\Models\PaymentRequest::KINDS[$kind] }} renewal</flux:label>
                         <flux:select wire:model.live="renewalId" variant="combobox" :filter="false"
@@ -80,15 +85,18 @@
                 @if ($setAmount !== null)
                     <flux:field class="span-2">
                         <flux:label>Amount</flux:label>
-                        <flux:text>{{ $rm($setAmount) }} a worker{{ $requestFee > 0 ? ', with a '.$rm($requestFee).' convenience fee on each request' : '' }}{{ $greenCards ? ', transferred to you once approved' : '' }}.</flux:text>
+                        <flux:text>{{ $rm($setAmount) }} a worker{{ $requestFee > 0 ? ', with a '.$rm($requestFee).' convenience fee on each request' : '' }}{{ $purpose === 'green_card' ? ', transferred to you once approved' : '' }}.</flux:text>
                     </flux:field>
                 @elseif ($varies)
                     <flux:field class="span-2">
                         <flux:label>Amount</flux:label>
                         <flux:text>
-                            {{ $purpose === 'lanjutan'
-                                ? 'Each worker\'s PLKS, processing, visa and levy, by nationality and year of renewal, and the Special Pass on a Special Pass renewal. Change one in the list if Immigration charge otherwise.'
-                                : 'Key in each worker\'s amount in the list: it depends on the appeal tests FOMEMA ask for.' }}
+                            {{ match (true) {
+                                $vdr && $purpose === 'lanjutan' => 'Each worker\'s PLKS, processing and visa, by nationality, with the levy for Bangladesh. Change one in the list if Immigration charge otherwise.',
+                                $purpose === 'lanjutan' => 'Each worker\'s PLKS, processing, visa and levy, by nationality and year of renewal, and the Special Pass on a Special Pass renewal. Change one in the list if Immigration charge otherwise.',
+                                $purpose === 'green_card' => 'By the reason for the new card, transferred to you once approved. Change one in the list if CIDB charge otherwise.',
+                                default => 'Key in each worker\'s amount in the list: it depends on the appeal tests FOMEMA ask for.',
+                            } }}
                         </flux:text>
                     </flux:field>
                 @else
@@ -108,6 +116,10 @@
         @elseif ($this->groups === [])
             <flux:card size="sm">
                 <flux:text>{{ match (true) {
+                    $vdr && $purpose === 'lanjutan' => 'No worker waits for a PLKS payment. One shows here once submitted to JIM.',
+                    $vdr && $purpose === 'green_card' => 'No worker waits for a green card payment. One shows here once their PLKS is received from JIM.',
+                    $vdr => 'No worker waits for this payment. One shows here from their arrival until their PLKS is received.',
+                    $replacements => 'No green card replacement waits for a payment. Open one in Renewal > Green Card first.',
                     $kind === 'outsource' && ! $renewal && ! $greenCards => 'Choose the renewal to see its workers.',
                     $greenCards => 'No worker waits for a green card payment. One shows here once their permit is renewed ('.($kind === 'plks' ? 'Received from JIM' : 'ePass received').').',
                     $purpose === 'lanjutan' => 'No worker submitted to FWCMS/JIM waits for a Lanjutan request.',
@@ -117,11 +129,11 @@
                     default => 'Every worker registered on FOMEMA is on a checkup request already.',
                 } }}</flux:text>
             </flux:card>
-        @elseif ($greenCards)
-            @include('livewire.payment-requests.partials.green-card-applications', ['applications' => $this->shownApplications()])
+        @elseif ($greenCards || $vdr)
+            @include('livewire.payment-requests.partials.applications', ['applications' => $this->shownApplications()])
         @else
             @include('livewire.outsource-renewals.partials.contractor-tables', ['groups' => $this->groups, 'scope' => "{$kind}-{$purpose}-{$renewalId}", 'live' => true,
-                'table' => 'livewire.payment-requests.partials.worker-table'])
+                'table' => 'livewire.payment-requests.partials.worker-table', 'hint' => $replacements ? 'Tick those to pay CIDB for.' : null])
             @if ($notRegistered = $this->unregistered)
                 <flux:text size="sm">{{ $notRegistered }} {{ str('worker')->plural($notRegistered) }} not registered on FOMEMA yet {{ $notRegistered === 1 ? 'is' : 'are' }} left out: request for them once registered.</flux:text>
             @endif

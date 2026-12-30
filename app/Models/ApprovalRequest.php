@@ -77,7 +77,7 @@ class ApprovalRequest extends Model
         VdrBatch::class => ['workorder.contractor', 'workorder.quota', 'workers'],
         PermitRenewal::class => ['contractor', 'workers'],
         OutsourceRenewal::class => ['workers.contractor'],
-        PaymentRequest::class => ['renewal', 'contractor', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor'],
+        PaymentRequest::class => ['renewal', 'contractor', 'lines.contractor', 'lines.permitRenewalWorker.renewal.contractor', 'lines.outsourceRenewalWorker.contractor', 'lines.outsourceRenewalWorker.labourWorker.contractor', 'lines.greenCardReplacement.contractor', 'lines.vdrBatchWorker.batch.workorder.contractor'],
     ];
 
     protected function casts(): array
@@ -202,7 +202,8 @@ class ApprovalRequest extends Model
      */
     public static function returnedTo(User $user): Collection
     {
-        $types = array_keys(array_filter(self::TYPES, fn (array $type) => $user->canEdit($type['module'])));
+        // A payment request is Renewal's or VDR's: by the request itself, below
+        $types = array_keys(array_filter(self::TYPES, fn (array $type, string $key) => $key === 'payment_request' || $user->canEdit($type['module']), ARRAY_FILTER_USE_BOTH));
 
         return static::query()->where('requested_by', $user->id)->where('status', 'returned')->whereIn('subject_type', $types)
             ->whereNotExists(fn (QueryBuilder $later) => $later->from('approval_requests as later')
@@ -210,7 +211,7 @@ class ApprovalRequest extends Model
                 ->whereColumn('later.round', '>', 'approval_requests.round'))
             ->with(self::withDetails())->orderBy('decided_at')->orderBy('id')->get()
             // Not one cancelled since
-            ->filter(fn (self $request) => (bool) $request->subject?->isDraft())->values();
+            ->filter(fn (self $request) => $request->subject?->isDraft() && $user->canEdit((string) $request->module()))->values();
     }
 
     /** Not a request: what one for $subject (a TYPES kind) would call it, for one not sent for approval yet. */
@@ -250,7 +251,10 @@ class ApprovalRequest extends Model
             ->orWhereHasMorph('subject', [PaymentRequest::class], fn ($s) => $s->where('reference_no', 'like', $like)
                 ->orWhereHas('contractor', $named)->orWhereHas('lines.contractor', $named)
                 ->orWhereHas('renewal', fn ($r) => $r->where('workorder_no', 'like', $like))
-                ->orWhereHas('lines.permitRenewalWorker.renewal', fn ($r) => $r->where('workorder_no', 'like', $like))));
+                ->orWhereHas('lines.permitRenewalWorker.renewal', fn ($r) => $r->where('workorder_no', 'like', $like))
+                ->orWhereHas('lines.greenCardReplacement', fn ($r) => $r->where('workorder_no', 'like', $like)->orWhereHas('contractor', $named))
+                ->orWhereHas('lines.vdrBatchWorker.batch', fn ($b) => $b->where('batch_no', 'like', $like)
+                    ->orWhereHas('workorder', fn ($w) => $w->where('workorder_no', 'like', $like)->orWhereHas('contractor', $named)))));
     }
 
     public function typeLabel(): string
@@ -263,9 +267,13 @@ class ApprovalRequest extends Model
         return self::TYPES[$this->subject_type]['icon'] ?? 'clipboard-check';
     }
 
-    /** The module the application belongs to (User::MODULES): its record opens for those who open it. */
+    /** The module the application belongs to (User::MODULES): its record opens for those who open it. A payment request's is Renewal or VDR. */
     public function module(): ?string
     {
+        if ($this->subject_type === 'payment_request' && $this->subject) {
+            return $this->subject->module();
+        }
+
         return self::TYPES[$this->subject_type]['module'] ?? null;
     }
 
@@ -375,7 +383,7 @@ class ApprovalRequest extends Model
             'vdr_batch' => "{$s->workers->count()} new ".($s->workorder->isOutsource() ? 'outsource ' : '').str('worker')->plural($s->workers->count())." from {$s->country} for {$s->workorder->contractor->name}, workorder {$s->workorder->workorder_no}",
             'permit_renewal' => "{$s->workers->count()} work ".str('permit')->plural($s->workers->count())." to renew for {$s->contractor->name}, workorder {$s->workorder_no}",
             'outsource_renewal' => "{$s->workers->whereNull('outcome')->count()} outsource work ".str('permit')->plural($s->workers->whereNull('outcome')->count())." to renew, {$s->nationality}, {$s->batchLabel()}, workorder {$s->workorder_no}",
-            'payment_request' => "{$s->purposeLabel()} payment of {$s->amountLabel()} for {$s->workers_count} ".($s->isPlks() ? 'normal' : 'outsource').' '.str('worker')->plural($s->workers_count).", {$s->forLabel()}",
+            'payment_request' => "{$s->purposeLabel()} payment of {$s->amountLabel()} for {$s->workersLabel()}, {$s->forLabel()}",
             default => '',
         };
     }
@@ -399,7 +407,7 @@ class ApprovalRequest extends Model
             // Its reference is the workorder number, already in the Reference column
             'permit_renewal' => [$s->contractor->name, [$s->workers->count().' '.str('permit')->plural($s->workers->count()), $s->isSpecialPass() ? 'Special Pass' : null]],
             'outsource_renewal' => ['Outsource · '.$s->nationality, [$s->workers->whereNull('outcome')->count().' '.str('permit')->plural($s->workers->whereNull('outcome')->count()), $s->batchLabel()]],
-            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$workers($s->workers_count, $s->isPlks() ? 'normal' : 'outsource'), $s->renewal ? "WO {$s->renewal->workorder_no}" : $s->forLabel()]],
+            'payment_request' => ["{$s->purposeLabel()} · {$s->amountLabel()}", [$s->workersLabel(), $s->renewal ? "WO {$s->renewal->workorder_no}" : $s->forLabel()]],
             default => ['', []],
         };
 
@@ -441,7 +449,7 @@ class ApprovalRequest extends Model
             'vdr_batch' => route('vdr.batches.show', $s),
             'permit_renewal' => route('renewals.show', $s),
             'outsource_renewal' => route('outsource-renewals.show', $s),
-            'payment_request' => route('payment-requests.show', $s),
+            'payment_request' => $s->page(),
             default => null,
         };
     }

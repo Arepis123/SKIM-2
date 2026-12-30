@@ -9,7 +9,7 @@ use Flux\Flux;
 use Livewire\Component;
 
 /**
- * Configuration > Renewal > FOMEMA Fees: what a FOMEMA checkup payment request, PLKS or outsource, is for, the
+ * Configuration > Renewal > FOMEMA Fees: what a FOMEMA checkup payment request, of a renewal or VDR, is for, the
  * checkup a worker and FOMEMA's convenience fee on each request (PaymentRequest::setAmount(), requestFee()). A change
  * applies to requests asked for after it; those already asked for keep their amounts. An appeal's amount is keyed in
  * for each worker, so it has none here.

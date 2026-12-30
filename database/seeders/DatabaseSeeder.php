@@ -48,7 +48,7 @@ class DatabaseSeeder extends Seeder
 
         $this->seedApprovalSetup();
 
-        $this->call([ContractorSeeder::class, AddressSeeder::class, CidbSeeder::class, DirectorSeeder::class, ContractorRecordsSeeder::class, OperationsSeeder::class, WorkerProfileSeeder::class, LabourSeeder::class, LocalTransferSeeder::class, NotificationSeeder::class, VdrSeeder::class, ClabReturnSeeder::class, WorkerContractSeeder::class, RenewalSeeder::class, ReceiptSeeder::class, PaymentAdviceSeeder::class, SignInSeeder::class, ActivityLogSeeder::class]);
+        $this->call([ContractorSeeder::class, AddressSeeder::class, CidbSeeder::class, DirectorSeeder::class, ContractorRecordsSeeder::class, OperationsSeeder::class, WorkerProfileSeeder::class, LabourSeeder::class, LocalTransferSeeder::class, NotificationSeeder::class, VdrSeeder::class, ClabReturnSeeder::class, WorkerContractSeeder::class, RenewalSeeder::class, GreenCardReplacementSeeder::class, VdrPaymentRequestSeeder::class, ReceiptSeeder::class, PaymentAdviceSeeder::class, SignInSeeder::class, ActivityLogSeeder::class]);
 
         // What ended in the demo data is ticked as done, as its last step does.
         VdrBatch::closeOffEnded();
@@ -74,7 +74,7 @@ class DatabaseSeeder extends Seeder
         }
 
         $staff = ['aida', 'faizal', 'lim', 'chong'];
-        $members = ['vdr.received' => ['aida'], 'vdr.processed' => ['faizal'], 'renewal.processed' => ['aida'], 'outsource.processed' => ['aida'], 'payment.mark_paid' => ['chong']];
+        $members = ['vdr.received' => ['aida'], 'vdr.processed' => ['faizal'], 'renewal.processed' => ['aida'], 'outsource.processed' => ['aida'], 'payment.mark_paid' => ['chong'], 'vdr_payment.mark_paid' => ['chong']];
         foreach (array_keys(StatusLists::LISTS) as $list) {
             if (StatusListMember::where('list_key', $list)->doesntExist()) {
                 foreach ($members[$list] ?? $staff as $who) {

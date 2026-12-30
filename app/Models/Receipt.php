@@ -288,28 +288,28 @@ class Receipt extends Model
     }
 
     /**
-     * A row for each payee with fees, and always the two Others: before CLAB's service tax, which has its own rows below,
-     * but with an insurer's SST in it. A unit price is given where the workers divide the total to the sen.
+     * A row for each payee with fees: before CLAB's service tax, which has its own rows below, but with an insurer's SST in
+     * it. Legacy's always had the two Others, empty or not; Finance don't need them then (30 Dec 2026). A unit price is
+     * given where the workers divide the total to the sen.
      *
-     * @return list<array{payee: string, paid: ?string, fees: string, workers: ?int, unit: ?string, total: string}>
+     * @return list<array{payee: string, paid: string, fees: string, workers: ?int, unit: ?string, total: string}>
      */
     public function printedRows(): array
     {
         $payees = collect(ReceiptFees::PAYEES)->map(fn (string $label, string $key) => $this->lines->filter(fn (ReceiptLine $line): bool => $line->payee() === $label));
         $order = array_flip(array_keys(ReceiptFees::all()));
 
-        return $payees->filter(fn ($lines, string $key): bool => $lines->isNotEmpty() || in_array($key, ['others_sst', 'others'], true))
+        return $payees->filter->isNotEmpty()
             ->map(function ($lines, string $key) use ($order): array {
                 $total = ReceiptFees::sen(self::totals($lines->keyBy('fee')->map->only(['amount', 'sst'])->all(), 0)['amount']);
-                $paid = $lines->isNotEmpty();
 
                 return [
                     'payee' => mb_strtoupper(ReceiptFees::PAYEES[$key]),
-                    'paid' => $paid ? mb_strtoupper((isset(self::METHODS[$this->paid_by]['ref']) ? $this->payment_ref : null) ?? $this->methodLabel()) : null,
+                    'paid' => mb_strtoupper((isset(self::METHODS[$this->paid_by]['ref']) ? $this->payment_ref : null) ?? $this->methodLabel()),
                     'fees' => $lines->sortBy(fn (ReceiptLine $line): int => $order[$line->fee] ?? PHP_INT_MAX)
                         ->map(fn (ReceiptLine $line): string => $line->printed())->implode(', '),
-                    'workers' => $paid ? $this->workers_count : null,
-                    'unit' => $paid && $key !== 'insurance' ? $this->unitPrice($total) : null,
+                    'workers' => $this->workers_count,
+                    'unit' => $key !== 'insurance' ? $this->unitPrice($total) : null,
                     'total' => ReceiptFees::rm($total),
                 ];
             })->values()->all();

@@ -90,8 +90,6 @@ class MenuAlerts
         $vdrTicks = $user->canOpen('vdr') ? VdrBatch::waitingFor($user)->count() : 0;
         $plksTicks = $user->canOpen('renewal') ? PermitRenewal::waitingFor($user)->count() : 0;
         $outsourceTicks = $user->canOpen('renewal') ? OutsourceRenewal::waitingFor($user)->count() : 0;
-        $toPay = $user->canOpen('renewal') ? PaymentRequest::toPayBy($user)->count() : 0;
-        $receiptsToCome = $user->canOpen('renewal') ? PaymentRequest::receiptToComeFrom($user)->count() : 0;
 
         return array_values(array_filter([
             $vdrTicks ? [
@@ -112,18 +110,8 @@ class MenuAlerts
                 'color' => 'amber',
                 'url' => route('outsource-renewals.index', ['waiting' => 1]),
             ] : null,
-            $toPay ? [
-                'label' => self::count($toPay, 'payment').' to pay',
-                'title' => 'Approved, to pay and mark as paid',
-                'color' => 'amber',
-                'url' => route('payment-requests.index', ['status' => 'approved']),
-            ] : null,
-            $receiptsToCome ? [
-                'label' => self::count($receiptsToCome, 'green card receipt').' to come from you',
-                'title' => 'Money transferred to you: pay CIDB, then add the proforma invoice and the receipt',
-                'color' => 'amber',
-                'url' => route('payment-requests.index', ['status' => 'receipt_from_me']),
-            ] : null,
+            ...self::payments($user, 'vdr', 'VDR '),
+            ...self::payments($user, 'renewal'),
             // Each by itself, to its own page: no list shows only these
             ...ApprovalRequest::returnedTo($user)->map(fn (ApprovalRequest $request): array => [
                 'label' => "{$request->title()} returned to you",
@@ -139,6 +127,33 @@ class MenuAlerts
                 'url' => route('notifications', ['tab' => 'approvals']),
             ] : null,
         ]));
+    }
+
+    /**
+     * $module's payment requests waiting for the user, to pay or to give a receipt for, each count to its own list; $which
+     * says whose they are ("VDR ").
+     *
+     * @return list<?array{label: string, title: string, color: string, url: string}>
+     */
+    private static function payments(User $user, string $module, string $which = ''): array
+    {
+        $toPay = PaymentRequest::inModule($module)->toPayBy($user)->count();
+        $receiptsToCome = PaymentRequest::inModule($module)->receiptToComeFrom($user)->count();
+
+        return [
+            $toPay ? [
+                'label' => self::count($toPay, "{$which}payment").' to pay',
+                'title' => 'Approved, to pay and mark as paid',
+                'color' => 'amber',
+                'url' => PaymentRequest::pageIn($module, 'index', ['status' => 'approved']),
+            ] : null,
+            $receiptsToCome ? [
+                'label' => self::count($receiptsToCome, "{$which}green card receipt").' to come from you',
+                'title' => 'Money transferred to you: pay CIDB, then add the proforma invoice and the receipt',
+                'color' => 'amber',
+                'url' => PaymentRequest::pageIn($module, 'index', ['status' => 'receipt_from_me']),
+            ] : null,
+        ];
     }
 
     /**

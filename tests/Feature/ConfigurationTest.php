@@ -16,6 +16,7 @@ use App\Livewire\Labour\EditWorker;
 use App\Models\ActivityLog;
 use App\Models\ClabSystem;
 use App\Models\Contractor;
+use App\Models\GreenCardReplacement;
 use App\Models\HomeBox;
 use App\Models\ListOption;
 use App\Models\PaymentRequest;
@@ -254,15 +255,16 @@ class ConfigurationTest extends TestCase
         Livewire::actingAs(User::factory()->create())->test(FomemaFees::class)->assertForbidden();
     }
 
-    public function test_the_green_card_fee_starts_at_the_users_rate_and_super_admin_change_it(): void
+    public function test_the_green_card_fees_start_at_the_users_rates_and_super_admin_change_them(): void
     {
         $admin = $this->superAdmin();
         $this->actingAs($admin)->get(route('configuration', 'green-card-fee'))->assertOk()->assertSee('Green Card Fee');
 
-        Livewire::actingAs($admin)->test(GreenCardFee::class)->assertSet('fee', '35.00')
-            ->set('fee', '0')->call('save')->assertHasErrors(['fee' => 'gt'])
-            ->set('fee', '60')->call('save')->assertHasNoErrors()->assertSet('fee', '60.00');
-        $this->assertSame([60.0, 0.0], [PaymentRequest::setAmount('green_card'), PaymentRequest::requestFee('green_card')]);
+        Livewire::actingAs($admin)->test(GreenCardFee::class)->assertSet('fee', '35.00')->assertSet('lostFee', '60.00')->assertSet('newPassportFee', '35.00')
+            ->set('fee', '0')->set('lostFee', '')->call('save')->assertHasErrors(['fee' => 'gt', 'lostFee' => 'required'])
+            ->set('fee', '40')->set('lostFee', '75')->set('newPassportFee', '45')->call('save')->assertHasNoErrors()->assertSet('fee', '40.00');
+        $this->assertSame([40.0, 0.0], [PaymentRequest::setAmount('green_card'), PaymentRequest::requestFee('green_card')]);
+        $this->assertSame([75.0, 45.0], [(new GreenCardReplacement(['reason' => 'lost']))->fee(), (new GreenCardReplacement(['reason' => 'new_passport']))->fee()]);
 
         Livewire::actingAs(User::factory()->create())->test(GreenCardFee::class)->assertForbidden();
     }

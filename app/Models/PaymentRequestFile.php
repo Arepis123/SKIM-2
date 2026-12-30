@@ -40,7 +40,7 @@ class PaymentRequestFile extends Model
 
     public function canBeDeletedBy(User $user): bool
     {
-        return $user->isSuperAdmin() || ($user->canEdit(PaymentRequest::MODULE) && $this->uploaded_by_id === $user->id);
+        return $user->isSuperAdmin() || ($user->canEdit($this->paymentRequest->module()) && $this->uploaded_by_id === $user->id);
     }
 
     /** The file, its download kept in the Activity Logs. */

@@ -866,7 +866,7 @@ class LocalTransferTest extends TestCase
             ->call('startContract')->assertSet('contractMonths', '12');
         $page->set('contractMonths', '13')->call('generateContract')->assertHasErrors(['contractMonths' => 'max']);
         $page->set('contractMonths', '6')->call('generateContract')->assertHasNoErrors();
-        $end = today()->addMonths(6)->subDay()->toDateString();
+        $end = today()->addMonthsNoOverflow(6)->subDay()->toDateString();
         $this->assertSame([6, $end], [$transfer->fresh()->contract_months, $transfer->fresh()->contract_ends_at->toDateString()]);
         $this->get(route('local-transfers.contract', $transfer))->assertSee('for a period of 6 months')->assertSee('Approved by Datuk Hamid on');
 
@@ -1002,9 +1002,7 @@ class LocalTransferTest extends TestCase
         $this->assertSame(['soon', 'overdue', null, null, null], [$soon->returnTone(), $overdue->returnTone(), $returned->returnTone(), $later->returnTone(), $renewed->returnTone()]);
 
         $staff = $this->staff();
-        Livewire::actingAs($staff)->test(Index::class)
-            ->assertSee('2 outsource transfers due back to CLAB, 1 overdue')
-            ->call('showDueBack')->assertSet('dueBack', true)
+        Livewire::actingAs($staff)->withQueryParams(['due_back' => 1])->test(Index::class)->assertSet('dueBack', true)
             ->assertSee([$soon->reference_no, $overdue->reference_no, 'Overdue to CLAB'])->assertDontSee([$returned->reference_no, $later->reference_no, $renewed->reference_no, $normal->reference_no])
             ->set('dueBack', false)->set('workerType', 'normal')
             ->assertSee($normal->reference_no)->assertDontSee($soon->reference_no);

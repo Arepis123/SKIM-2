@@ -2,8 +2,10 @@
 
 namespace App\Livewire\Concerns;
 
+use App\Models\GreenCardReplacement;
 use App\Models\OutsourceRenewalWorker;
 use App\Models\PermitRenewalWorker;
+use App\Models\VdrBatchWorker;
 use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
@@ -11,7 +13,8 @@ use Illuminate\Validation\Rule;
 /**
  * A page whose renewal workers are ticked a contractor at a time (Record FOMEMA, a new payment request): each contractor's
  * workers are a list of their own, with its own tick-all, as staff often do one contractor's workers at a time (the user,
- * 23 Dec 2026). The ticks are kept by contractor, keyed 'c' and its ID ('c0' for none).
+ * 23 Dec 2026). The ticks are kept by contractor, keyed 'c' and its ID ('c0' for none). A green card replacement is ticked
+ * as its worker is.
  */
 trait PicksWorkersByContractor
 {
@@ -19,12 +22,12 @@ trait PicksWorkersByContractor
     public array $ticks = [];
 
     /**
-     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>  $workers
-     * @return array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>}> $workers by the contractor they are with now, by name
+     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement>  $workers
+     * @return array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement>}> $workers by the contractor they are with now, by name
      */
     protected static function byContractor(Collection $workers): array
     {
-        return $workers->groupBy(fn (OutsourceRenewalWorker|PermitRenewalWorker $w) => 'c'.($w->currentContractor()?->id ?? 0))
+        return $workers->groupBy(fn (OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement $w) => 'c'.($w->currentContractor()?->id ?? 0))
             ->map(fn (Collection $group) => ['name' => $group->first()->contractorName(), 'workers' => $group->values()])
             ->sortBy('name')->all();
     }
@@ -33,7 +36,7 @@ trait PicksWorkersByContractor
      * What starts ticked: every worker of one contractor, or of several with $tickAll; else none, so staff choose the
      * contractor (the user, 23 Dec 2026).
      *
-     * @param  array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>}>  $groups  byContractor()
+     * @param  array<string, array{name: string, workers: Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement>}>  $groups  byContractor()
      * @return array<string, list<string>>
      */
     protected static function ticksFor(array $groups, bool $tickAll = false): array
@@ -52,7 +55,7 @@ trait PicksWorkersByContractor
     /**
      * The rules for the ticks: at least one, each one of $workers still.
      *
-     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker>  $workers
+     * @param  Collection<int, OutsourceRenewalWorker|PermitRenewalWorker|GreenCardReplacement|VdrBatchWorker>  $workers
      */
     protected function tickRules(Collection $workers): array
     {

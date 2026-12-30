@@ -1,7 +1,7 @@
 {{--
     The terms of CLAB's outsource contract and the signatures, shared by the local transfer contract
-    (letters/outsource-contract), the VDR batch contract (letters/vdr-contract) and the renewal contract
-    (letters/renewal-contract). Needs $returnBy: the contract's last day. Placeholder wording: replace it with CLAB's
+    (letters/outsource-contract), the VDR batch contract (letters/vdr-contract) and the contract of workers already with
+    the contractor, renewed or not (letters/placement-contract). Needs $returnBy: the contract's last day. Placeholder wording: replace it with CLAB's
     official contract text.
 --}}
 <p>Both parties agree that:</p>

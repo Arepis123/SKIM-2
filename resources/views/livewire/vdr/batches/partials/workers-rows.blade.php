@@ -50,7 +50,11 @@
                 <flux:table.cell>{{ $worker->passport_no }}</flux:table.cell>
                 <flux:table.cell>
                     @if ($standing = $worker->standing($batch))
-                        <flux:badge size="sm" :color="$standing['color']" inset="top bottom">{{ $standing['label'] }}</flux:badge>
+                        @php $payment = $batch->isWithFwcms() ? $worker->paymentStanding() : null; @endphp
+                        <flux:badge size="sm" :color="$standing['color']" :inset="$payment ? null : 'top bottom'">{{ $standing['label'] }}</flux:badge>
+                        @if ($payment)
+                            <flux:text size="sm">{{ $payment }}</flux:text>
+                        @endif
                     @else
                         —
                     @endif

@@ -57,7 +57,7 @@ class Index extends Component
     #[Url(except: false)]
     public bool $waiting = false;
 
-    /** Workorders with an outsource batch whose workers are due back with CLAB within 60 days, or overdue. */
+    /** Workorders with an outsource batch whose workers are due back with CLAB within 60 days, or overdue (Home and the daily alert open the list on it). */
     #[Url(as: 'due_back', except: false)]
     public bool $dueBack = false;
 
@@ -154,21 +154,6 @@ class Index extends Component
         $this->reset('workerType', ...self::FILTERS);
         $this->waiting = true;
         $this->resetPage();
-    }
-
-    /** The callout's button: only the workorders with outsourced workers due back to CLAB. */
-    public function showDueBack(): void
-    {
-        $this->reset('workerType', ...self::FILTERS);
-        $this->dueBack = true;
-        $this->resetPage();
-    }
-
-    /** Outsource batches whose workers are due back with CLAB within 60 days, or overdue, soonest first. */
-    #[Computed]
-    public function dueBackBatches()
-    {
-        return VdrBatch::dueBackToClab()->withDueBack()->orderBy('due_back_at')->get();
     }
 
     /**

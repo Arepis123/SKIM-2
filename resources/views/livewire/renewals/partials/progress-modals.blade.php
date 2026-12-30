@@ -72,6 +72,7 @@
                     <flux:text inline>Tick the workers whose TP came.</flux:text>
                     <x-info about="the CIDB temporary pass">
                         <p>The TP CIDB (Perakuan Pendaftaran Personel Binaan), from CIDB CIMS.</p>
+                        <p>Different expiry dates? Record the workers of one date at a time.</p>
                         <p>Next, {{ $fromEclab ? 'upload the ePass and the TP to e-CLAB.' : 'notify the contractor that the ePass and the passports are ready.' }}</p>
                     </x-info>
                 </div>
@@ -79,6 +80,7 @@
 
             @include('livewire.renewals.partials.progress-workers', ['stepWorkers' => $step['workers']])
             <flux:date-picker wire:model="actionDate" label="Date received" :max="today()->toDateString()" />
+            <flux:date-picker wire:model="cardValidUntil" label="Green card valid until" description:trailing="As on the TP. It goes on the workers' records." :min="today()->toDateString()" />
 
             <div class="modal-actions">
                 <flux:modal.close>
